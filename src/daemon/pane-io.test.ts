@@ -175,8 +175,18 @@ describe("tryCapturePane", () => {
     }
   });
 
+  it("returns an empty string, not null, when tmux succeeds with no output", async () => {
+    const { restore } = withTmux({ out: "" });
+    try {
+      expect(await tryCapturePane("%4")).toBe("");
+    } finally {
+      restore();
+    }
+  });
+
   it("returns null when tmux exits nonzero, so a failed read is not an empty pane", async () => {
-    const { restore } = withTmux({ code: 1 });
+    // Nonempty stdout, so the exit code alone decides failure.
+    const { restore } = withTmux({ code: 1, out: "❯ \n" });
     try {
       expect(await tryCapturePane("%4")).toBeNull();
     } finally {
@@ -196,7 +206,7 @@ describe("tryCapturePane", () => {
 
 describe("capturePane", () => {
   it("keeps folding a failed capture to an empty string for its other callers", async () => {
-    const { restore } = withTmux({ code: 1 });
+    const { restore } = withTmux({ code: 1, out: "❯ \n" });
     try {
       expect(await capturePane("%4")).toBe("");
     } finally {

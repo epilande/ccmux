@@ -41,9 +41,11 @@ let mockCapturePane: (paneId: string, lines?: number) => Promise<string | null>;
 // loads pane-classify after this file's tests would otherwise see the stale
 // stub from the last test instead of real behavior.
 let realDetectPaneState: typeof mockDetectPaneState | undefined;
-// The real `tryCapturePane`, not `capturePane`: both exports below route
-// through `mockCapturePane`, and the real `capturePane` calls the (leaked,
-// mocked) `tryCapturePane`, so restoring to it would recurse forever.
+// Only `tryCapturePane` is stubbed. The real `capturePane` stays, and Bun's
+// mock.module rebinds its internal call to the stub, so the terminal-rule
+// path still reads `mockCapturePane` through the production fold of null to
+// "". A second stub of `capturePane` would let a test pass against a copy of
+// that fold instead of the real one.
 let realTryCapturePane: typeof mockCapturePane | undefined;
 
 mock.module("./pane-classify", () => {
@@ -61,8 +63,6 @@ mock.module("./pane-io", () => {
   realTryCapturePane = actual.tryCapturePane;
   return {
     ...actual,
-    capturePane: async (...args: Parameters<typeof mockCapturePane>) =>
-      (await mockCapturePane(...args)) ?? "",
     tryCapturePane: (...args: Parameters<typeof mockCapturePane>) =>
       mockCapturePane(...args),
   };
