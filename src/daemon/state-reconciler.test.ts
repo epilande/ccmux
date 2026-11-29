@@ -32,8 +32,8 @@ mock.module("../lib/config", () => ({
 let mockDetectPaneState: (
   paneId: string,
   pane?: TmuxPane,
-) => Promise<PaneDetectionResult>;
-let mockCapturePane: (paneId: string, lines?: number) => Promise<string>;
+) => Promise<PaneDetectionResult | null>;
+let mockCapturePane: (paneId: string, lines?: number) => Promise<string | null>;
 
 // Captured during the mock-factory's first run so we can hand the real
 // implementations back to the let-bindings in afterAll. Bun's mock.module
@@ -41,7 +41,12 @@ let mockCapturePane: (paneId: string, lines?: number) => Promise<string>;
 // loads pane-classify after this file's tests would otherwise see the stale
 // stub from the last test instead of real behavior.
 let realDetectPaneState: typeof mockDetectPaneState | undefined;
-let realCapturePane: typeof mockCapturePane | undefined;
+// Only `tryCapturePane` is stubbed. The real `capturePane` stays, and Bun's
+// mock.module rebinds its internal call to the stub, so the terminal-rule
+// path still reads `mockCapturePane` through the production fold of null to
+// "". A second stub of `capturePane` would let a test pass against a copy of
+// that fold instead of the real one.
+let realTryCapturePane: typeof mockCapturePane | undefined;
 
 mock.module("./pane-classify", () => {
   const actual = require("./pane-classify");
@@ -55,17 +60,17 @@ mock.module("./pane-classify", () => {
 
 mock.module("./pane-io", () => {
   const actual = require("./pane-io");
-  realCapturePane = actual.capturePane;
+  realTryCapturePane = actual.tryCapturePane;
   return {
     ...actual,
-    capturePane: (...args: Parameters<typeof mockCapturePane>) =>
+    tryCapturePane: (...args: Parameters<typeof mockCapturePane>) =>
       mockCapturePane(...args),
   };
 });
 
 afterAll(() => {
   if (realDetectPaneState) mockDetectPaneState = realDetectPaneState;
-  if (realCapturePane) mockCapturePane = realCapturePane;
+  if (realTryCapturePane) mockCapturePane = realTryCapturePane;
 });
 
 import {
@@ -244,6 +249,31 @@ describe("reconcileAll", () => {
   });
 
   describe("native Claude: stale working pane inspection", () => {
+    // An unreadable pane is not an empty one. When tmux cannot answer (its
+    // socket file deleted under a live server, so `panes` is [] while the
+    // agent's pid is still alive), detection has no verdict. Reading the
+    // failed capture as "active" used to idle a mid-turn session and mark it
+    // unread, a false "finished".
+    it("leaves a stale working session alone when the pane could not be read", async () => {
+      mockDetectPaneState = async () => null;
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("working");
+    });
+
     it("downgrades stale working session when pane shows idle", async () => {
       mockDetectPaneState = async () => ({
         state: "idle",
@@ -353,6 +383,22 @@ describe("reconcileAll", () => {
   });
 
   describe("pane-tracked Claude: fallback", () => {
+    it("leaves a working row alone when the pane could not be read", async () => {
+      mockDetectPaneState = async () => null;
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(makeDeps(sessionManager), makeSnapshot({ panes: [] }));
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
     it("derives state from pane inspection for pane-tracked Claude", async () => {
       mockDetectPaneState = async () => ({
         state: "working",
@@ -1213,6 +1259,41 @@ describe("reconcileAll", () => {
       expect(sessionManager.getSession(id)!.status).toBe("working");
     });
 
+    it("keeps working through a silent stretch when tmux cannot capture the pane", async () => {
+      // A failed capture is not "no indicator on screen". Read as one, the
+      // stale-log synthetic idle ended a live turn whenever capture-pane
+      // failed while list-panes still answered.
+      mockCapturePane = async () => null;
+
+      const now = Date.now();
+      const staleMtime = now - PANE_IDLE_THRESHOLD_MS - 1_000;
+      const id = makeSession(sessionManager, {
+        agentType: "codex",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%2",
+        lastActivityAt: new Date(staleMtime).toISOString(),
+      });
+      sessionManager.setLogPath(
+        id,
+        "/Users/test/.codex/sessions/2026/07/03/rollout-x.jsonl",
+      );
+
+      await reconcileAll(
+        makeDeps(sessionManager, {
+          agents: [codexAgent],
+          logAdapters: logAdapterMap("codex"),
+          now: () => now,
+          getLogFileMtime: () => staleMtime,
+        }),
+        makeSnapshot({
+          panes: [fakePane({ paneId: "%2", tty: "ttys002" })],
+        }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
     it("clears stale permission fields when log is fresher than marker and no rule matches (regression: Issue 1 Layer B)", async () => {
       // Regression: after an approval resolved and the Stop hook
       // moved the marker back to idle, a subsequent log write made the log
@@ -1471,6 +1552,61 @@ describe("reconcileAll", () => {
       // is distrusted and the pane is captured again.
       await reconcileAll(deps, makeSnapshot({ panes: [pane] }));
       expect(captureCalls).toBe(2);
+    });
+
+    it("leaves a sourceless row alone when tmux cannot capture the pane", async () => {
+      // No marker and no log: the capture is the only evidence, and the
+      // cascade's empty default is idle. A failed read must not reach it.
+      mockCapturePane = async () => null;
+
+      const id = makeSession(sessionManager, {
+        agentType: "cursor",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%2",
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager, { agents: [gatedAgent] }),
+        makeSnapshot({
+          panes: [
+            fakePane({ paneId: "%2", tty: "ttys002", windowActivity: 12345 }),
+          ],
+        }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
+    it("does not cache a failed capture as a rule miss", async () => {
+      // A quiet pane keeps its windowActivity, so a cached miss from the
+      // failed read would be replayed until the pane printed something.
+      let captureCalls = 0;
+      let content: string | null = null;
+      mockCapturePane = async () => {
+        captureCalls++;
+        return content;
+      };
+
+      const id = makeSession(sessionManager, {
+        agentType: "cursor",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%2",
+      });
+
+      const deps = makeDeps(sessionManager, { agents: [gatedAgent] });
+      const snapshot = makeSnapshot({
+        panes: [
+          fakePane({ paneId: "%2", tty: "ttys002", windowActivity: 12345 }),
+        ],
+      });
+      await reconcileAll(deps, snapshot);
+
+      content = "Allow command?";
+      await reconcileAll(deps, snapshot);
+      expect(captureCalls).toBe(2);
+      expect(sessionManager.getSession(id)!.status).toBe("waiting");
     });
 
     it("always captures when windowActivity is null (safe fallback)", async () => {
@@ -2061,9 +2197,7 @@ describe("reconcileAll", () => {
     });
 
     it("keeps waiting when the pane cannot be read (fail-open)", async () => {
-      mockCapturePane = async () => {
-        throw new Error("pane is gone");
-      };
+      mockCapturePane = async () => null;
       const id = makeSession(sessionManager, {
         trackingMode: "native",
         status: "waiting",
