@@ -188,11 +188,78 @@ Enter to select · ↑/↓ to navigate · Esc to cancel`;
     });
   });
 
-  it("detects working from each Claude spinner glyph plus a duration", () => {
-    for (const glyph of ["·", "✢", "✳", "✶", "✻", "✽"]) {
-      expect(classifyPaneContent(`${glyph} Thinking… (12s)`).state).toBe(
-        "working",
-      );
+  // Claude Code's spinner tables, copied from the 2.1.322, 2.1.325 and 2.1.328
+  // binaries (the `var l=[...],g=[...],p=[...]` chunk). Each plays forward then
+  // reversed. `default` is every TERM except xterm-ghostty, so it is the one
+  // that renders under tmux, and its ASCII `*` frame went unrecognized: a
+  // stale-log capture landing on it read as `active` and idled a live turn.
+  // Literal here, not imported, so dropping a frame from the source constant
+  // fails this test instead of silently shrinking both sides.
+  const CLAUDE_SPINNER_TABLES: Record<string, string[]> = {
+    default: ["·", "✢", "*", "✶", "✻", "✽"],
+    ghostty: ["·", "✢", "✳", "✶", "✻", "✻"],
+    legacyMacos: ["·", "✢", "✳", "✶", "✻", "✽"],
+  };
+
+  it("detects working on every frame of every Claude spinner table", () => {
+    for (const [table, frames] of Object.entries(CLAUDE_SPINNER_TABLES)) {
+      for (const frame of [...frames, ...frames.toReversed()]) {
+        expect({
+          table,
+          frame,
+          state: classifyPaneContent(
+            `${frame} Ruminating… (1m 35s · ↓ 2.3k tokens)`,
+          ).state,
+        }).toEqual({ table, frame, state: "working" });
+      }
+    }
+  });
+
+  it("detects working on the ASCII * frame in a full tmux capture", () => {
+    const content = [
+      "● Running the full suite now.",
+      "  ⎿  $ bun test",
+      "* Ruminating… (1m 35s · ↓ 2.3k tokens · thinking with medium effort)",
+      "─".repeat(120),
+      "❯",
+      "─".repeat(120),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+    expect(classifyPaneContent(content).state).toBe("working");
+  });
+
+  it("does not read an indented or glued * as the spinner", () => {
+    for (const line of [
+      "  * step one (5m)",
+      "*Ruminating… (12s)",
+      "** (12s)",
+    ]) {
+      expect(classifyPaneContent(line).state).toBe("active");
+    }
+  });
+
+  // `prefersReducedMotion` swaps the cycle for a static `●` (2.1.328 `qRr`).
+  // On Linux `●` is ALSO the assistant-message bullet at column 0, so it only
+  // counts in the spinner's own shape: a message ending in `…`, then a
+  // parenthesized Claude duration closed by `·` or `)`.
+  it("detects working on the reduced-motion ● spinner", () => {
+    for (const line of [
+      "● Ruminating… (1m 35s · ↓ 2.3k tokens)",
+      "● Ruminating… (45s)",
+      "● Running tests…\n(2h 3m · ↓ 12k tokens)",
+    ]) {
+      expect(classifyPaneContent(line).state).toBe("working");
+    }
+  });
+
+  it("does not read a Linux assistant bullet as the reduced-motion spinner", () => {
+    for (const line of [
+      "● Ran the suite · 3 files (4s)",
+      "● Bash(sleep 30)",
+      "● Polling every 30s… (5m max)",
+      "● Done (12s)",
+    ]) {
+      expect(classifyPaneContent(line).state).toBe("active");
     }
   });
 

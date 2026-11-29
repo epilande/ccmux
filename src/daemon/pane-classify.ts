@@ -256,9 +256,35 @@ export function showsIdleClaudeComposer(
 }
 
 /**
- * Claude's in-turn status line: a spinner glyph from the
- * `·✢✳✶✻✽` cycle plus elapsed time in parentheses, e.g.
- * `· Mustering… (9m 19s · ↓ 23.1k tokens)`. The post-turn
+ * Every frame Claude Code's animated spinner can draw, as the union of its
+ * three tables (read from the 2.1.322 to 2.1.328 binaries; each plays forward
+ * then reversed):
+ *
+ * - default, every TERM except xterm-ghostty, so the one under tmux:
+ *   `· ✢ * ✶ ✻ ✽`. Its ASCII `*` is a real frame, not a fallback; missing it
+ *   read one capture in six as "nothing in flight" and ended live turns.
+ * - xterm-ghostty: `· ✢ ✳ ✶ ✻ ✻`
+ * - older macOS builds: `· ✢ ✳ ✶ ✻ ✽`
+ *
+ * A new frame belongs here, not hand-added to a regex below.
+ */
+const CLAUDE_SPINNER_FRAMES = ["·", "✢", "✳", "✶", "✻", "✽", "*"] as const;
+
+/**
+ * The static glyph Claude draws in place of the cycle under
+ * `prefersReducedMotion`. On Linux it is also the assistant-message bullet at
+ * column 0, which is why it gets the stricter {@link REDUCED_MOTION_STATUS_RE}
+ * instead of joining {@link CLAUDE_SPINNER_FRAMES}.
+ */
+const CLAUDE_REDUCED_MOTION_FRAME = "●";
+
+function regexCharClass(chars: readonly string[]): string {
+  return `[${chars.map((c) => c.replace(/[\\\]^-]/g, "\\$&")).join("")}]`;
+}
+
+/**
+ * Claude's in-turn status line: a spinner frame plus elapsed time in
+ * parentheses, e.g. `· Mustering… (9m 19s · ↓ 23.1k tokens)`. The post-turn
  * `✻ Baked for 28s` has no parenthesized duration and must not match.
  * `[\s\S]{0,80}?` lets a wrap sit between the glyph and the duration.
  *
@@ -268,14 +294,34 @@ export function showsIdleClaudeComposer(
  * output are indented by two). Without the anchor `·` — Claude's universal
  * chrome separator — matches ordinary output such as
  * `⎿  Ran 12 tests · 3 files (4s)` or a user statusline, which would pin a
- * finished session at `working` and swallow its Finished notification.
+ * finished session at `working` and swallow its Finished notification. The
+ * same anchor keeps an indented markdown `* item (5m)` from reading as the
+ * ASCII frame.
  */
-const WORKING_STATUS_RE = /^[·✢✳✶✻✽] [\s\S]{0,80}?\(\s*\d+\s*[hms]\b/m;
+const WORKING_STATUS_RE = new RegExp(
+  `^${regexCharClass(CLAUDE_SPINNER_FRAMES)} [\\s\\S]{0,80}?\\(\\s*\\d+\\s*[hms]\\b`,
+  "m",
+);
+
+/**
+ * The reduced-motion status line, in the spinner's own full shape: the
+ * message ends in `…` (Claude appends it to every verb and task form), then a
+ * parenthesized Claude duration (`45s`, `1m 35s`, `2h 3m`) closed by the
+ * block's `·` separator or its `)`. A Linux assistant line such as
+ * `● Ran the suite · 3 files (4s)` or `● Polling every 30s… (5m max)` fails
+ * one of those, so it does not pin a finished turn at `working`.
+ */
+const REDUCED_MOTION_STATUS_RE = new RegExp(
+  `^${CLAUDE_REDUCED_MOTION_FRAME} [^\\n]{1,80}?…\\s*\\(\\s*\\d+[hms](?:\\s+\\d+[hms])*\\s*[·)]`,
+  "m",
+);
 
 function hasWorkingStatusLine(content: string): boolean {
   const text = stripAnsi(content).replace(/\n+$/, "");
   const window = text.split("\n").slice(-15).join("\n");
-  return WORKING_STATUS_RE.test(window);
+  return (
+    WORKING_STATUS_RE.test(window) || REDUCED_MOTION_STATUS_RE.test(window)
+  );
 }
 
 /**

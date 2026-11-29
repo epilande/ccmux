@@ -274,6 +274,39 @@ describe("reconcileAll", () => {
       expect(session.status).toBe("working");
     });
 
+    // The reported false "finished": log quiet for more than 30s, a static ✳
+    // title, and the capture landing on the ASCII `*` frame of Claude's
+    // default (tmux) spinner table. Runs the REAL detectPaneState, so this is
+    // the idle write itself, not just the classifier.
+    it("keeps a stale working session working when the pane shows the * spinner frame", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        [
+          "● Running the full suite now.",
+          "  ⎿  $ bun test",
+          "* Ruminating… (1m 35s · ↓ 2.3k tokens)",
+          "❯",
+        ].join("\n");
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({
+          processes: [fakeProcess()],
+          panes: [fakePane({ paneTitle: "✳ Claude Code" })],
+        }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
     it("downgrades stale working session when pane shows idle", async () => {
       mockDetectPaneState = async () => ({
         state: "idle",
@@ -2630,6 +2663,31 @@ describe("reconcileAll", () => {
       expect(session.status).toBe("idle");
       expect(session.attentionType).toBeNull();
       expect(session.pendingTool).toBeNull();
+    });
+
+    // Same `active` -> idle net as the native stale-pane loop, so the same
+    // ASCII `*` frame must not end a live turn here either.
+    it("pane-tracked Claude: keeps a working row working on the * spinner frame", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        ["⎿  $ bun test", "* Ruminating… (1m 35s · ↓ 2.3k tokens)", "❯"].join(
+          "\n",
+        );
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane({ paneTitle: "✳ Claude Code" })] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
     });
 
     // The arm re-detects every tick past the 30s guard, so the branch must be
