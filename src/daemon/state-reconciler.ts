@@ -26,7 +26,7 @@ import {
 import { isPaneTrackedSession, isBackgroundSession } from "./sessions";
 import { resolveDeadProcessState } from "./status-machine";
 import { matchTerminalRule } from "./terminal-detector";
-import { capturePane, tryCapturePane } from "./pane-io";
+import { tryCapturePane } from "./pane-io";
 import { tmuxArgv } from "../lib/tmux-exec";
 import { detectPaneState, showsIdleClaudeComposer } from "./pane-classify";
 import { normalizeTty } from "./pane-discovery";
@@ -827,8 +827,8 @@ async function reconcilePaneTrackedClaudeSession(
  * Per-session cache of the last `matchTerminalRule` result keyed by the
  * `TmuxPane.windowActivity` timestamp at which the capture ran. When tmux
  * reports the same activity timestamp on the next tick, no pane in this
- * window has produced new output, so we skip the subprocess `capturePane`
- * call and reuse the previously-derived terminal source. The cache is
+ * window has produced new output, so we skip the `tmux capture-pane`
+ * subprocess and reuse the previously-derived terminal source. The cache is
  * intentionally NOT a state cache (marker/log sources still flow through
  * the cascade every tick); only the terminal-rule contribution is
  * amortized.
@@ -925,7 +925,7 @@ async function reconcilePaneTrackedAgentSession(
   const agent = deps.agents.find((a) => a.name === session.agentType);
   if (!agent) return;
 
-  // Gate `capturePane` (and the rule match) on `TmuxPane.windowActivity`.
+  // Gate the pane capture (and the rule match) on `TmuxPane.windowActivity`.
   // Tmux advances this timestamp whenever any pane in the window writes
   // new output; an unchanged value means no new content can have produced
   // a different rule match, so we reuse the cached result and avoid the
@@ -933,6 +933,7 @@ async function reconcilePaneTrackedAgentSession(
   // react to fresh marker / log sources.
   let ruleMatch: ReturnType<typeof matchTerminalRule>;
   let fromCache = false;
+  let captureFailed = false;
   const cached = terminalRuleCache.get(session.id);
   if (
     pane.windowActivity !== null &&
@@ -946,11 +947,16 @@ async function reconcilePaneTrackedAgentSession(
     ruleMatch = cached.ruleMatch;
     fromCache = true;
   } else {
-    ruleMatch = await captureTerminalRule(session, agent, pane);
+    const read = await captureTerminalRule(session, agent, pane);
+    captureFailed = read === null;
+    ruleMatch = read?.ruleMatch ?? null;
   }
 
   const { sources, metadata, suspectPermissionUpgrade } =
-    collectPaneTrackedSources(deps, session, ruleMatch);
+    collectPaneTrackedSources(deps, session, ruleMatch, { captureFailed });
+  // A pane tmux could not capture is no evidence, and with no other source
+  // the cascade's empty default is `idle`. Leave the row as it is.
+  if (captureFailed && sources.length === 0) return;
 
   // The collector withheld a permission match its guard finds suspect. What
   // it cannot know is whether the widget is on screen RIGHT NOW — and since
@@ -958,7 +964,7 @@ async function reconcilePaneTrackedAgentSession(
   // settles it. Confined to this branch, so routine ticks pay nothing.
   if (suspectPermissionUpgrade) {
     const live = fromCache
-      ? await captureTerminalRule(session, agent, pane)
+      ? ((await captureTerminalRule(session, agent, pane))?.ruleMatch ?? null)
       : ruleMatch;
     if (live?.status === "waiting" && live.attentionType === "permission") {
       sources.push(terminalSource(live, { upgradeOnly: sources.length > 0 }));
@@ -976,14 +982,19 @@ async function reconcilePaneTrackedAgentSession(
  * decides whether a later tick may trust it). Shared by the windowActivity-
  * gated path above and the suspect-permission recapture beside it, so both
  * feed the cache identically.
+ *
+ * Null when tmux could not capture the pane, and nothing is cached then. A
+ * failed read folded to "" would match no rule, and that cached miss would be
+ * replayed for as long as a quiet pane's windowActivity stays put.
  */
 async function captureTerminalRule(
   session: Session,
   agent: AgentDef,
   pane: TmuxPane,
-): Promise<ReturnType<typeof matchTerminalRule>> {
+): Promise<{ ruleMatch: ReturnType<typeof matchTerminalRule> } | null> {
   const capturedAtMs = Date.now();
-  const content = await capturePane(session.tmuxPane!, 50);
+  const content = await tryCapturePane(session.tmuxPane!, 50);
+  if (content === null) return null;
   const ruleMatch = matchTerminalRule(content, agent);
   if (pane.windowActivity !== null) {
     terminalRuleCache.set(session.id, {
@@ -992,7 +1003,7 @@ async function captureTerminalRule(
       ruleMatch,
     });
   }
-  return ruleMatch;
+  return { ruleMatch };
 }
 
 /**
@@ -1004,6 +1015,10 @@ async function captureTerminalRule(
  * WITHHELD by `dropsStalePermissionTerminalUpgrade`. Staying pure and sync is
  * the point: deciding whether that match is a live widget or a stale one needs
  * a fresh pane capture, which is the caller's job, not this function's.
+ *
+ * `captureFailed` says `ruleMatch` is null because tmux could not capture the
+ * pane, not because nothing matched. It withholds the stale-log synthetic
+ * idle, which would otherwise read the unread pane as one with no indicator.
  */
 export function collectPaneTrackedSources(
   deps: Pick<
@@ -1017,6 +1032,7 @@ export function collectPaneTrackedSources(
   >,
   session: Session,
   ruleMatch: ReturnType<typeof matchTerminalRule>,
+  options: { captureFailed?: boolean } = {},
 ): {
   sources: CascadeSource[];
   metadata: MarkerSourceMetadata;
@@ -1084,14 +1100,20 @@ export function collectPaneTrackedSources(
         terminalSource(ruleMatch, { upgradeOnly: sources.length > 0 }),
       );
     }
-  } else if (!marker && hasLinkedLog && isLinkedLogSilent(deps, session)) {
+  } else if (
+    !options.captureFailed &&
+    !marker &&
+    hasLinkedLog &&
+    isLinkedLogSilent(deps, session)
+  ) {
     // Stale-log convergence. A hookless session's log source
     // echoes its frozen `working` and the upgrade-only terminal source can
     // never downgrade it, so a log that stops appending would deadlock. With
     // no rule match (no working/waiting indicator on screen) and a silent
     // log, a fresh idle baseline safely breaks the cascade tie to idle.
     // Marker-backed sessions are excluded: hooks own their state, not this
-    // synthetic source.
+    // synthetic source. So is a failed capture: "no indicator on screen" is
+    // exactly what it cannot show.
     sources.push({
       name: "terminal",
       timestamp: deps.now(),

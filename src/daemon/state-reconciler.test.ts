@@ -1259,6 +1259,41 @@ describe("reconcileAll", () => {
       expect(sessionManager.getSession(id)!.status).toBe("working");
     });
 
+    it("keeps working through a silent stretch when tmux cannot capture the pane", async () => {
+      // A failed capture is not "no indicator on screen". Read as one, the
+      // stale-log synthetic idle ended a live turn whenever capture-pane
+      // failed while list-panes still answered.
+      mockCapturePane = async () => null;
+
+      const now = Date.now();
+      const staleMtime = now - PANE_IDLE_THRESHOLD_MS - 1_000;
+      const id = makeSession(sessionManager, {
+        agentType: "codex",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%2",
+        lastActivityAt: new Date(staleMtime).toISOString(),
+      });
+      sessionManager.setLogPath(
+        id,
+        "/Users/test/.codex/sessions/2026/07/03/rollout-x.jsonl",
+      );
+
+      await reconcileAll(
+        makeDeps(sessionManager, {
+          agents: [codexAgent],
+          logAdapters: logAdapterMap("codex"),
+          now: () => now,
+          getLogFileMtime: () => staleMtime,
+        }),
+        makeSnapshot({
+          panes: [fakePane({ paneId: "%2", tty: "ttys002" })],
+        }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
     it("clears stale permission fields when log is fresher than marker and no rule matches (regression: Issue 1 Layer B)", async () => {
       // Regression: after an approval resolved and the Stop hook
       // moved the marker back to idle, a subsequent log write made the log
@@ -1517,6 +1552,61 @@ describe("reconcileAll", () => {
       // is distrusted and the pane is captured again.
       await reconcileAll(deps, makeSnapshot({ panes: [pane] }));
       expect(captureCalls).toBe(2);
+    });
+
+    it("leaves a sourceless row alone when tmux cannot capture the pane", async () => {
+      // No marker and no log: the capture is the only evidence, and the
+      // cascade's empty default is idle. A failed read must not reach it.
+      mockCapturePane = async () => null;
+
+      const id = makeSession(sessionManager, {
+        agentType: "cursor",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%2",
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager, { agents: [gatedAgent] }),
+        makeSnapshot({
+          panes: [
+            fakePane({ paneId: "%2", tty: "ttys002", windowActivity: 12345 }),
+          ],
+        }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
+    it("does not cache a failed capture as a rule miss", async () => {
+      // A quiet pane keeps its windowActivity, so a cached miss from the
+      // failed read would be replayed until the pane printed something.
+      let captureCalls = 0;
+      let content: string | null = null;
+      mockCapturePane = async () => {
+        captureCalls++;
+        return content;
+      };
+
+      const id = makeSession(sessionManager, {
+        agentType: "cursor",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%2",
+      });
+
+      const deps = makeDeps(sessionManager, { agents: [gatedAgent] });
+      const snapshot = makeSnapshot({
+        panes: [
+          fakePane({ paneId: "%2", tty: "ttys002", windowActivity: 12345 }),
+        ],
+      });
+      await reconcileAll(deps, snapshot);
+
+      content = "Allow command?";
+      await reconcileAll(deps, snapshot);
+      expect(captureCalls).toBe(2);
+      expect(sessionManager.getSession(id)!.status).toBe("waiting");
     });
 
     it("always captures when windowActivity is null (safe fallback)", async () => {
