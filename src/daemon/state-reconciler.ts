@@ -559,7 +559,11 @@ function detectToolExecution(
  *   tool use]` text array an interrupt writes, and the turn enders
  *   (`end_turn`, `turn_duration`, `stop_hook_summary`).
  * - A marker sets it only alongside `waiting` (`nativeMarkerSource`), and this
- *   loop reads `working` rows only.
+ *   loop reads `working` rows only. The one path that carries a marker's
+ *   value onto a `working` row is `detectToolExecution`, which promotes a
+ *   `waiting` Bash permission row while a shell child is running, keeping
+ *   `pendingTool: "Bash"`. That is an approved command mid-run, and the
+ *   command's own `tool_result` (or the interrupt entry) clears it.
  * - A Claude that exits takes the dead-process path above, and one with no
  *   PID takes the mtime net, both before this check and neither gated on it.
  *
