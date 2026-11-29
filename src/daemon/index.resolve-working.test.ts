@@ -19,6 +19,8 @@ import { Daemon } from "./index";
 import { SessionManager } from "./sessions";
 import * as paneIo from "./pane-io";
 import { reconcileAll } from "./state-reconciler";
+import { Notifier } from "./notifier";
+import type { NotificationPayload } from "../lib/notify";
 import type { ProcessInfo, TmuxPane } from "../types/session";
 
 function fakePane(overrides: Partial<TmuxPane> = {}): TmuxPane {
@@ -166,6 +168,79 @@ describe("reconcileAll: native Claude state resolution", () => {
     }
 
     expect(sessionManager.getSession(sessionId)!.status).toBe("working");
+  });
+
+  // The outage's other half: once capture works again, the turn's real end
+  // still has to notify, and only once. Fake timers, so the finished debounce
+  // fires on demand.
+  it("fires one finished notification when capture recovers after an outage", async () => {
+    const daemon = new Daemon();
+    const sessionManager = (
+      daemon as unknown as { sessionManager: SessionManager }
+    ).sessionManager;
+    const sessionId = createStaleClaudeSession(sessionManager, "working");
+
+    const delivered: NotificationPayload[] = [];
+    const timers = new Map<number, () => void>();
+    let nextTimer = 1;
+    let clock = 0;
+    const notifier = new Notifier({
+      sessionManager,
+      getActivePaneId: async () => null,
+      isTerminalFrontmost: async () => false,
+      getPrefs: async () => ({
+        notifications: { enabled: true, events: ["waiting", "finished"] },
+      }),
+      buildContext: async () => ({ body: null }),
+      buildFinishedContext: async () => null,
+      deliver: async (payload) => {
+        delivered.push(payload);
+      },
+      now: () => clock,
+      setTimer: (fn) => {
+        timers.set(nextTimer, fn);
+        return nextTimer++;
+      },
+      clearTimer: (handle) => timers.delete(handle as number),
+    });
+    notifier.start();
+    clock = 60_000; // past the startup grace window
+    const fireTimers = async () => {
+      const due = [...timers.values()];
+      timers.clear();
+      for (const fn of due) fn();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const scan = (panes: TmuxPane[]) =>
+      reconcileAll(makeDeps(sessionManager), {
+        processes: [fakeClaudeProcess(12345)],
+        panes,
+        processTree: { findShellDescendants: () => [] },
+      });
+
+    try {
+      const outage = spyOn(paneIo, "tryCapturePane").mockResolvedValue(null);
+      try {
+        await scan([]);
+        await scan([]);
+      } finally {
+        outage.mockRestore();
+      }
+      await fireTimers();
+      expect(sessionManager.getSession(sessionId)!.status).toBe("working");
+      expect(delivered).toHaveLength(0);
+
+      // Restored, and Claude has reached its idle prompt.
+      await withIdlePromptPane(async () => {
+        await scan([fakePane()]);
+        await scan([fakePane()]);
+      });
+      expect(sessionManager.getSession(sessionId)!.status).toBe("idle");
+      await fireTimers();
+      expect(delivered.map((p) => p.event)).toEqual(["finished"]);
+    } finally {
+      notifier.stop();
+    }
   });
 
   it("downgrades working sessions with no lastActivityAt when pane indicates not working", async () => {
