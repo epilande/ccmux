@@ -542,6 +542,27 @@ function detectToolExecution(
  * Phase 2 (targeted): Capture pane content to distinguish plan approval vs idle.
  *   Only runs for stale "working" sessions identified in Phase 1.
  *
+ * A pending tool vetoes the `active` -> idle write and nothing else. The
+ * capture still runs, so a permission prompt, question or plan approval still
+ * upgrades the row, and a shell in the foreground (`idle`) still ends it.
+ * `active` means one capture showed no spinner line Claude-shaped enough to
+ * recognize, which a single unrecognized frame, a narrow pane that drops the
+ * duration, or a future spinner change can all produce. A log whose last word
+ * is a `tool_use` with no result says the turn is mid-tool, and the stale-pane
+ * window is exactly when that log goes quiet (a long foreground command).
+ *
+ * The veto cannot pin a row at `working`, because nothing leaves `pendingTool`
+ * set on a native `working` row once the turn is over:
+ * - Every way Claude closes a tool call writes a transcript entry that clears
+ *   it (`status-machine.ts`): the `tool_result`, the rejection result for a
+ *   denied or escaped permission prompt, the `[Request interrupted by user for
+ *   tool use]` text array an interrupt writes, and the turn enders
+ *   (`end_turn`, `turn_duration`, `stop_hook_summary`).
+ * - A marker sets it only alongside `waiting` (`nativeMarkerSource`), and this
+ *   loop reads `working` rows only.
+ * - A Claude that exits takes the dead-process path above, and one with no
+ *   PID takes the mtime net, both before this check and neither gated on it.
+ *
  * Dead process -> idle. No PID -> mtime safety net.
  */
 async function resolveNativeClaudeStates(
@@ -559,6 +580,7 @@ async function resolveNativeClaudeStates(
     id: string;
     paneId: string;
     wasWorking: boolean;
+    toolInFlight: boolean;
   }> = [];
 
   for (const session of deps.sessionManager.getSessions()) {
@@ -624,6 +646,7 @@ async function resolveNativeClaudeStates(
       id: session.id,
       paneId: session.tmuxPane,
       wasWorking: session.status === "working",
+      toolInFlight: session.pendingTool !== null,
     });
   }
 
@@ -632,14 +655,15 @@ async function resolveNativeClaudeStates(
   }
 
   const results = await Promise.all(
-    stalePaneSessions.map(async ({ id, paneId, wasWorking }) => ({
+    stalePaneSessions.map(async ({ id, paneId, wasWorking, toolInFlight }) => ({
       id,
       wasWorking,
+      toolInFlight,
       detection: await detectPaneState(paneId, paneById.get(paneId)),
     })),
   );
 
-  for (const { id, detection, wasWorking } of results) {
+  for (const { id, detection, wasWorking, toolInFlight } of results) {
     // No verdict (tmux could not capture the pane): leave the row as it is.
     if (!detection) continue;
     const { state, attentionType, pendingTool } = detection;
@@ -663,7 +687,11 @@ async function resolveNativeClaudeStates(
         attentionType: null,
         pendingTool: null,
       });
-    } else if (state === "active" && wasWorking) {
+    } else if (state === "active" && wasWorking && !toolInFlight) {
+      // A pending tool vetoes only this branch: `active` is "no spinner
+      // recognized in one capture", which is weak evidence next to a log that
+      // says a tool_use has no result yet. Why it cannot pin the row: the doc
+      // on this function.
       deps.sessionManager.updateSession(id, {
         status: "idle",
         attentionType: null,
@@ -800,8 +828,18 @@ async function reconcilePaneTrackedClaudeSession(
   // `active` = the turn ended (or the permission was answered) and the pane
   // shows a live Claude with nothing in flight. Only `working`/`waiting` rows
   // are downgraded; an already-idle row gets no write at all.
+  //
+  // A `working` row with a pending tool keeps working, the same veto as the
+  // native stale-pane loop (see `resolveNativeClaudeStates`). It is scoped to
+  // `working` on purpose: on a `waiting` row `pendingTool` names the tool the
+  // PROMPT asked about (pane rules and markers both write it), and `active` is
+  // how an answered prompt clears in `claude-no-hooks` mode, where nothing else
+  // ever will. The one write in this arm that sets `working` also clears it.
+  const toolInFlight =
+    session.status === "working" && session.pendingTool !== null;
   if (
     state === "active" &&
+    !toolInFlight &&
     (session.status === "working" || session.status === "waiting")
   ) {
     deps.sessionManager.updateSession(session.id, {

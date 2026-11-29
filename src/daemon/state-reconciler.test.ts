@@ -307,6 +307,86 @@ describe("reconcileAll", () => {
       expect(sessionManager.getSession(id)!.status).toBe("working");
     });
 
+    // The status machine holds `working, pendingTool: "Bash"` for the whole
+    // of a long foreground command, while the log is silent. One capture with
+    // no spinner recognized (here a pane too narrow for the duration) is not
+    // enough to end that turn.
+    it("keeps a quiet working session working while a tool is pending", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        ["● Running the full suite now.", "* Ruminating…", "❯"].join("\n");
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: "Bash",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("working");
+      expect(session.pendingTool).toBe("Bash");
+    });
+
+    // The veto is on the idle write only: the capture still runs, so a prompt
+    // that appears mid-tool still surfaces.
+    it("still upgrades a working session with a pending tool to waiting", async () => {
+      mockDetectPaneState = async () => ({
+        state: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+      });
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: "Bash",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("waiting");
+      expect(session.attentionType).toBe("permission");
+    });
+
+    // Once the tool_result clears `pendingTool`, the same capture ends the
+    // turn as before, so the veto cannot outlive the tool.
+    it("idles a stale working session on active once pendingTool clears", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        ["● Running the full suite now.", "* Ruminating…", "❯"].join("\n");
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: null,
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
+    });
+
     it("downgrades stale working session when pane shows idle", async () => {
       mockDetectPaneState = async () => ({
         state: "idle",
@@ -2690,6 +2770,85 @@ describe("reconcileAll", () => {
       expect(sessionManager.getSession(id)!.status).toBe("working");
     });
 
+    it("pane-tracked Claude: keeps a working row with a pending tool working on active", async () => {
+      mockDetectPaneState = async () => ({
+        state: "active",
+        attentionType: null,
+        pendingTool: null,
+      });
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "working",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane()] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
+    it("pane-tracked Claude: idles a working row on active once pendingTool clears", async () => {
+      mockDetectPaneState = async () => ({
+        state: "active",
+        attentionType: null,
+        pendingTool: null,
+      });
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "working",
+        pendingTool: null,
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane()] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
+    });
+
+    // On a waiting row `pendingTool` names the tool the prompt asked about,
+    // not one in flight. Vetoing there would leave an answered prompt pinned
+    // at `waiting` in no-hooks mode, where `active` is the only thing that
+    // ever clears it.
+    it("pane-tracked Claude: still clears an answered prompt whose row carries a pendingTool", async () => {
+      mockDetectPaneState = async () => ({
+        state: "active",
+        attentionType: null,
+        pendingTool: null,
+      });
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+    });
+
     // The arm re-detects every tick past the 30s guard, so the branch must be
     // gated on the current status: an unconditional write would churn
     // `lastActivityAt` and reorder the picker on every scan.
@@ -4010,9 +4169,11 @@ describe("native cascade (Claude + Codex)", () => {
   });
 
   it("pane-tracked Claude routes through the pane reconciler (native cascade arm skips it)", async () => {
+    // No pending tool: a `working` row with one keeps working on `active`
+    // (the in-flight-tool veto), which is not what this test is about.
     const id = setupPaneTrackedClaude("%50", 99999, undefined, {
       attentionType: "permission",
-      pendingTool: "Bash",
+      pendingTool: null,
       lastActivityAt: "2026-05-17T10:00:00.000Z",
     });
 
