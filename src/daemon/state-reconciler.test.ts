@@ -3277,7 +3277,7 @@ describe("reconcileAll", () => {
       await reconcileAll(
         makeDeps(sessionManager, {
           hookManager: {
-            getMarkerForSession: () => ({
+            getMarkerForSession: fixedMarker({
               agent_type: "codex",
               pid: 1,
               tty: "/dev/ttys002",
@@ -4218,11 +4218,12 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () =>
+          getMarkerForSession: fixedMarker(
             mkNativeMarker(id, {
               state: "waiting_permission",
               state_timestamp: Date.now() / 1000,
             }),
+          ),
           getMarkersByAgentAndPid: () => [],
         },
         agents: [],
@@ -4247,11 +4248,12 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () =>
+          getMarkerForSession: fixedMarker(
             mkNativeMarker(id, {
               state: "idle",
               state_timestamp: Date.now() / 1000,
             }),
+          ),
           getMarkersByAgentAndPid: () => [],
         },
         agents: [],
@@ -4277,11 +4279,12 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () =>
+          getMarkerForSession: fixedMarker(
             mkNativeMarker(id, {
               state: "waiting_permission",
               state_timestamp: Date.now() / 1000 - 5,
             }),
+          ),
           getMarkersByAgentAndPid: () => [],
         },
         agents: [],
@@ -4305,7 +4308,7 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () => ({
+          getMarkerForSession: fixedMarker({
             agent_type: "codex",
             pid: 12345,
             session_id: id,
