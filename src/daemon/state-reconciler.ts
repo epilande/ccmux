@@ -624,6 +624,10 @@ function detectToolExecution(
  * - A Claude that exits takes the dead-process path above, and one with no
  *   PID takes the mtime net, both before this check and neither gated on it.
  *
+ * Native rows only, because every point above leans on the transcript. The
+ * pane-tracked arm reads no transcript in `claude-no-hooks` mode, so it has no
+ * such veto (see `reconcilePaneTrackedClaudeSession`).
+ *
  * Dead process -> idle. No PID -> mtime safety net.
  */
 async function resolveNativeClaudeStates(
@@ -888,17 +892,15 @@ async function reconcilePaneTrackedClaudeSession(
   // shows a live Claude with nothing in flight. Only `working`/`waiting` rows
   // are downgraded; an already-idle row gets no write at all.
   //
-  // A `working` row with a pending tool keeps working, the same veto as the
-  // native stale-pane loop (see `resolveNativeClaudeStates`). It is scoped to
-  // `working` on purpose: on a `waiting` row `pendingTool` names the tool the
-  // PROMPT asked about (pane rules and markers both write it), and `active` is
-  // how an answered prompt clears in `claude-no-hooks` mode, where nothing else
-  // ever will. The one write in this arm that sets `working` also clears it.
-  const toolInFlight =
-    session.status === "working" && session.pendingTool !== null;
+  // No pending-tool veto here, unlike the native stale-pane loop. That veto
+  // rests on the transcript clearing `pendingTool` when a tool call closes,
+  // and in `claude-no-hooks` mode no transcript is read for this row. Its
+  // `pendingTool` comes from pane rules (the tool a prompt asked about) or
+  // from `detectToolExecution` promoting an approved Bash prompt to
+  // `working`, and nothing clears either once the command finishes. Vetoing
+  // on it would keep a finished turn at `working`.
   if (
     state === "active" &&
-    !toolInFlight &&
     (session.status === "working" || session.status === "waiting")
   ) {
     deps.sessionManager.updateSession(session.id, {

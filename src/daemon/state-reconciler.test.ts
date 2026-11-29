@@ -2905,28 +2905,58 @@ describe("reconcileAll", () => {
       expect(sessionManager.getSession(id)!.status).toBe("working");
     });
 
-    it("pane-tracked Claude: keeps a working row with a pending tool working on active", async () => {
-      mockDetectPaneState = async () => ({
-        state: "active",
-        attentionType: null,
-        pendingTool: null,
-      });
-
+    // The no-hooks Bash path end to end. The pane rules put the row at
+    // `waiting/permission` with `pendingTool: "Bash"`, the user approves, and
+    // `detectToolExecution` promotes it to `working` while the shell child
+    // runs, keeping the tool name. No transcript is read for this row, so
+    // nothing ever clears `pendingTool`. Once the command finishes and the turn
+    // ends, the pane's `active` must still end the row.
+    it("pane-tracked Claude: a no-hooks Bash row goes idle after the command finishes and the turn ends", async () => {
+      mockDetectPaneState = realDetectPaneState!;
       const id = makeSession(sessionManager, {
         agentType: "claude",
         trackingMode: "pane",
-        status: "working",
+        status: "waiting",
+        attentionType: "permission",
         pendingTool: "Bash",
         tmuxPane: "%1",
         lastActivityAt: TWO_MINUTES_AGO,
       });
+      const pane = fakePane({ paneTitle: "✳ Claude Code" });
+      const at = (now: number) => makeDeps(sessionManager, { now: () => now });
 
+      // Approved: the command is running as a shell child of Claude.
+      mockCapturePane = async () =>
+        ["● Running the build.", "* Ruminating… (4s)", "❯"].join("\n");
       await reconcileAll(
-        makeDeps(sessionManager),
-        makeSnapshot({ panes: [fakePane()] }),
+        at(Date.now()),
+        makeSnapshot({
+          processes: [fakeProcess()],
+          panes: [pane],
+          processTree: { findShellDescendants: () => [4242] },
+        }),
       );
+      let session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("working");
+      expect(session.pendingTool).toBe("Bash");
 
-      expect(sessionManager.getSession(id)!.status).toBe("working");
+      // The command finished and the turn ended: no shell child, and the pane
+      // shows Claude's post-turn line over an empty composer.
+      mockCapturePane = async () =>
+        [
+          "● Build finished.",
+          "✻ Baked for 41s · done 4:10 AM",
+          "─".repeat(80),
+          "❯ ",
+          "─".repeat(80),
+        ].join("\n");
+      await reconcileAll(
+        at(Date.now() + 2 * 60_000),
+        makeSnapshot({ processes: [fakeProcess()], panes: [pane] }),
+      );
+      session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
     });
 
     it("pane-tracked Claude: idles a working row on active once pendingTool clears", async () => {
@@ -2954,9 +2984,8 @@ describe("reconcileAll", () => {
     });
 
     // On a waiting row `pendingTool` names the tool the prompt asked about,
-    // not one in flight. Vetoing there would leave an answered prompt pinned
-    // at `waiting` in no-hooks mode, where `active` is the only thing that
-    // ever clears it.
+    // not one in flight. `active` is the only thing that ever clears an
+    // answered prompt in no-hooks mode, so it must not be held on that field.
     it("pane-tracked Claude: still clears an answered prompt whose row carries a pendingTool", async () => {
       mockDetectPaneState = async () => ({
         state: "active",
