@@ -309,19 +309,58 @@ const WORKING_STATUS_RE = new RegExp(
  * parenthesized Claude duration (`45s`, `1m 35s`, `2h 3m`) closed by the
  * block's `·` separator or its `)`. A Linux assistant line such as
  * `● Ran the suite · 3 files (4s)` or `● Polling every 30s… (5m max)` fails
- * one of those, so it does not pin a finished turn at `working`.
+ * one of those.
+ *
+ * The shape alone is not enough, because a reply can have it too
+ * (`● Build is running… (45s)`), and a `working` verdict on a finished turn
+ * is a pin: the pane-tracked arm writes `working` on it every tick. So it is
+ * tested only against {@link lineAboveComposer}, the one place the live
+ * spinner sits. Anchored to the start of that candidate, not of a line.
  */
 const REDUCED_MOTION_STATUS_RE = new RegExp(
   `^${CLAUDE_REDUCED_MOTION_FRAME} [^\\n]{1,80}?…\\s*\\(\\s*\\d+[hms](?:\\s+\\d+[hms])*\\s*[·)]`,
-  "m",
 );
+
+/**
+ * The composer's top rule: a rule line with the prompt glyph on the line
+ * right under it (`❯`, or `>` on older builds, empty or holding typed text).
+ * The rule under the prompt line is followed by the mode hints instead, and a
+ * past prompt in the transcript has no rule above it, so the last match is
+ * the live composer.
+ */
+const COMPOSER_RULE_RE = /^─{3,}\s*$/;
+const COMPOSER_PROMPT_RE = /^[>❯](?:\s|$)/;
+const COLUMN_ZERO_RE = /^\S/;
+
+/**
+ * The last column-0 line above the live composer's top rule, which is where
+ * Claude draws its spinner line while a turn runs and its `✻ Baked for 47s`
+ * line once it ends. Indented lines are skipped: the spinner's own tip row
+ * (`  ⎿ Tip: …`) and right-aligned notices sit between it and the rule. When
+ * that line is the parenthesized half of a spinner line that wrapped, the
+ * column-0 line before it is joined on. Null without a composer in view.
+ */
+function lineAboveComposer(lines: readonly string[]): string | null {
+  for (let rule = lines.length - 2; rule >= 0; rule--) {
+    if (!COMPOSER_RULE_RE.test(lines[rule])) continue;
+    if (!COMPOSER_PROMPT_RE.test(lines[rule + 1])) continue;
+    const above: string[] = [];
+    for (let i = rule - 1; i >= 0 && above.length < 2; i--) {
+      if (COLUMN_ZERO_RE.test(lines[i])) above.unshift(lines[i]);
+    }
+    const last = above.at(-1);
+    if (last === undefined) return null;
+    return last.startsWith("(") ? above.join("\n") : last;
+  }
+  return null;
+}
 
 function hasWorkingStatusLine(content: string): boolean {
   const text = stripAnsi(content).replace(/\n+$/, "");
-  const window = text.split("\n").slice(-15).join("\n");
-  return (
-    WORKING_STATUS_RE.test(window) || REDUCED_MOTION_STATUS_RE.test(window)
-  );
+  const lines = text.split("\n").slice(-15);
+  if (WORKING_STATUS_RE.test(lines.join("\n"))) return true;
+  const candidate = lineAboveComposer(lines);
+  return candidate !== null && REDUCED_MOTION_STATUS_RE.test(candidate);
 }
 
 /**

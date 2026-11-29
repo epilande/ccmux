@@ -240,16 +240,55 @@ Enter to select · ↑/↓ to navigate · Esc to cancel`;
 
   // `prefersReducedMotion` swaps the cycle for a static `●` (2.1.328 `qRr`).
   // On Linux `●` is ALSO the assistant-message bullet at column 0, so it only
-  // counts in the spinner's own shape: a message ending in `…`, then a
-  // parenthesized Claude duration closed by `·` or `)`.
-  it("detects working on the reduced-motion ● spinner", () => {
-    for (const line of [
-      "● Ruminating… (1m 35s · ↓ 2.3k tokens)",
-      "● Ruminating… (45s)",
-      "● Running tests…\n(2h 3m · ↓ 12k tokens)",
+  // counts in the spinner's own shape (a message ending in `…`, then a
+  // parenthesized Claude duration closed by `·` or `)`) AND only as the last
+  // column-0 line above the composer, where the live spinner sits.
+  const composer = (...above: string[]) =>
+    [
+      ...above,
+      "─".repeat(80),
+      "❯ ",
+      "─".repeat(80),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+
+  it("detects working on the reduced-motion ● spinner above the composer", () => {
+    for (const spinner of [
+      ["● Ruminating… (1m 35s · ↓ 2.3k tokens)"],
+      ["● Ruminating… (45s)"],
+      // Wrapped: the parenthesized half lands on its own column-0 line.
+      ["● Running tests…", "(2h 3m · ↓ 12k tokens)"],
     ]) {
-      expect(classifyPaneContent(line).state).toBe("working");
+      const content = composer(
+        '● Running python3 -c "import time; time.sleep(45)" · 35s',
+        '  ⎿  $ python3 -c "import time; time.sleep(45)" (36s)',
+        ...spinner,
+        "  ⎿  Tip: Use /permissions to pre-approve and pre-deny bash, edit, and MCP tools",
+        "                         Advisor Tool (experimental) is on and may use more tokens · /advisor",
+      );
+      expect({ spinner, state: classifyPaneContent(content).state }).toEqual({
+        spinner,
+        state: "working",
+      });
     }
+  });
+
+  // Captured live from Claude Code 2.1.332 with `prefersReducedMotion` on,
+  // 38s into a 45s foreground command (the timer does not tick in this mode).
+  it("classifies the live 2.1.332 reduced-motion capture as working", () => {
+    const content = [
+      '❯ Use the Bash tool to run this exact command in the foreground and wait for it: python3 -c "import time; time.sleep(45)" .',
+      "  Then reply with only the word finished.",
+      '● Running python3 -c "import time; time.sleep(45)" · 35s',
+      '  ⎿  $ python3 -c "import time; time.sleep(45)" (36s)',
+      "     (ctrl+b ctrl+b (twice) to run in background)",
+      "● Hullaballooing… (1s · ↓ 64 tokens)",
+      "─".repeat(120),
+      "❯ ",
+      "─".repeat(120),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+    expect(classifyPaneContent(content).state).toBe("working");
   });
 
   it("does not read a Linux assistant bullet as the reduced-motion spinner", () => {
@@ -259,8 +298,25 @@ Enter to select · ↑/↓ to navigate · Esc to cancel`;
       "● Polling every 30s… (5m max)",
       "● Done (12s)",
     ]) {
-      expect(classifyPaneContent(line).state).toBe("active");
+      expect(classifyPaneContent(composer(line)).state).toBe("active");
     }
+  });
+
+  // A finished turn whose reply has the spinner's exact shape. Read as
+  // `working`, the pane-tracked arm would rewrite it every tick and the row
+  // would never finish. The post-turn line under it is the last column-0
+  // line above the composer, so the reply is never the candidate.
+  it("does not read a spinner-shaped reply on a finished turn as working", () => {
+    const content = composer(
+      "❯ Kick off the build and tell me when it is going.",
+      "● Build is running… (45s)",
+      "✻ Baked for 47s · done 10:20 PM",
+    );
+    expect(classifyPaneContent(content).state).toBe("active");
+  });
+
+  it("does not read a reduced-motion spinner shape with no composer in view", () => {
+    expect(classifyPaneContent("● Ruminating… (45s)").state).toBe("active");
   });
 
   it("still detects working when the duration wraps onto the next line", () => {
