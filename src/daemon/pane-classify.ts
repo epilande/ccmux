@@ -322,14 +322,17 @@ const REDUCED_MOTION_STATUS_RE = new RegExp(
 );
 
 /**
- * The composer's top rule: a rule line with the prompt glyph on the line
- * right under it (`❯`, or `>` on older builds, empty or holding typed text).
- * The rule under the prompt line is followed by the mode hints instead, and a
- * past prompt in the transcript has no rule above it, so the last match is
- * the live composer.
+ * The composer's top rule: a rule line with the composer's mode glyph on the
+ * line right under it, empty or holding typed text. The glyph is `❯` (`>` on
+ * older builds), or `!` while the draft is in shell mode: typing `!` first
+ * swaps the glyph, so `! git status` sits where `❯` was (verified live on
+ * 2.1.332). Missing a mode here finds no composer, which reads a live
+ * reduced-motion turn as finished. The rule under the prompt line is followed
+ * by the mode hints instead, and a past prompt in the transcript has no rule
+ * above it, so the last match is the live composer.
  */
 const COMPOSER_RULE_RE = /^─{3,}\s*$/;
-const COMPOSER_PROMPT_RE = /^[>❯](?:\s|$)/;
+const COMPOSER_PROMPT_RE = /^[>❯!](?:\s|$)/;
 const COLUMN_ZERO_RE = /^\S/;
 
 /**

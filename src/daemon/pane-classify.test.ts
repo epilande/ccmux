@@ -291,6 +291,24 @@ Enter to select · ↑/↓ to navigate · Esc to cancel`;
     expect(classifyPaneContent(content).state).toBe("working");
   });
 
+  // The same turn with a shell-mode draft in the composer: typing `!` swaps
+  // the `❯` glyph for `!`. Captured live from 2.1.332, reduced motion on, 13s
+  // into a 45s foreground command, with `! git status` typed while it ran.
+  it("classifies the live 2.1.332 reduced-motion capture with a shell-mode draft as working", () => {
+    const content = [
+      "● Sleeping for 45 seconds using Python · 13s",
+      '  ⎿  $ python3 -c "import time; time.sleep(45)" (13s)',
+      "     (ctrl+b ctrl+b (twice) to run in background)",
+      "● Frolicking… (2s · ↓ 98 tokens)",
+      "                  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach",
+      "─".repeat(100),
+      "!  git status",
+      "─".repeat(100),
+      "  -- INSERT -- ! for shell mode",
+    ].join("\n");
+    expect(classifyPaneContent(content).state).toBe("working");
+  });
+
   it("does not read a Linux assistant bullet as the reduced-motion spinner", () => {
     for (const line of [
       "● Ran the suite · 3 files (4s)",
