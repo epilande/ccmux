@@ -21,6 +21,7 @@ import {
   openCodeMarkerSource,
   terminalSource,
   type CascadeSource,
+  type CascadeState,
   type MarkerSourceMetadata,
 } from "./cascade-evaluator";
 import { isPaneTrackedSession, isBackgroundSession } from "./sessions";
@@ -205,10 +206,64 @@ async function reconcileNativeSession(
   }
 
   const marker = deps.hookManager.getMarkerForSession(session);
+  const resolved = await resolveMarkerCascade(deps, session, marker);
+  if (resolved) deps.sessionManager.updateSession(session.id, resolved);
+}
+
+/**
+ * Fold a session's (marker, log) pair plus the pane evidence, or null when
+ * the inputs moved while the pane capture was in flight.
+ *
+ * The sources are a snapshot taken BEFORE `applyPermissionPaneEvidence`
+ * awaits tmux, and the log watcher and marker events keep writing during that
+ * await. Writing the snapshot's fold afterwards would undo whatever landed in
+ * the gap. The case that makes this a correctness rule rather than a nicety:
+ * `detectToolExecution` leaves an approved command at `working, pendingTool:
+ * "Bash"`, the turn ends mid-capture (the store goes `idle`, `pendingTool`
+ * cleared), and the snapshot writes `working + Bash` back. The log echo then
+ * repeats it every tick, and the stale-pane net cannot idle it either,
+ * because a pending tool vetoes that write. So nothing would ever end it.
+ *
+ * Null skips this tick's write. The store already holds what moved it, and
+ * the next tick (or the event that moved it) folds fresh inputs.
+ */
+async function resolveMarkerCascade(
+  deps: ReconcilerDeps,
+  session: Session,
+  marker: SessionPidMarker | null,
+): Promise<CascadeState | null> {
+  const before = cascadeInputs(session, marker);
   const sources = collectNativeSources(session, marker);
   await applyPermissionPaneEvidence(deps, session, sources);
-  const resolved = evaluateCascade(sources);
-  deps.sessionManager.updateSession(session.id, resolved);
+  const current = deps.sessionManager
+    .getSessions()
+    .find((s) => s.id === session.id);
+  if (!current) return null;
+  const after = cascadeInputs(
+    current,
+    deps.hookManager.getMarkerForSession(current),
+  );
+  return after === before ? evaluateCascade(sources) : null;
+}
+
+/**
+ * Everything `collectNativeSources` reads, as one comparable value. Primitive
+ * copies on purpose: the session object is the store's own and is mutated in
+ * place, so holding a reference across an await compares it with itself.
+ */
+function cascadeInputs(
+  session: Readonly<Session>,
+  marker: SessionPidMarker | null,
+): string {
+  return JSON.stringify([
+    session.status,
+    session.attentionType,
+    session.pendingTool,
+    session.lastActivityAt,
+    marker?.state ?? null,
+    marker?.state_timestamp ?? null,
+    marker?.pending_tool ?? null,
+  ]);
 }
 
 /**
@@ -563,7 +618,9 @@ function detectToolExecution(
  *   value onto a `working` row is `detectToolExecution`, which promotes a
  *   `waiting` Bash permission row while a shell child is running, keeping
  *   `pendingTool: "Bash"`. That is an approved command mid-run, and the
- *   command's own `tool_result` (or the interrupt entry) clears it.
+ *   command's own `tool_result` (or the interrupt entry) clears it. What
+ *   keeps that clear from being undone is `resolveMarkerCascade`, which drops
+ *   a cascade fold whose inputs moved during its pane capture.
  * - A Claude that exits takes the dead-process path above, and one with no
  *   PID takes the mtime net, both before this check and neither gated on it.
  *
@@ -778,10 +835,8 @@ async function reconcilePaneTrackedClaudeSession(
       // The marker arm does NOT clear `inPlanMode` on idle (the pane-detection
       // idle branch below does). Intentional: matches the deleted read-time
       // overlay, which only wrote `status`/`attentionType`/`pendingTool`.
-      const sources = collectNativeSources(session, marker);
-      await applyPermissionPaneEvidence(deps, session, sources);
-      const resolved = evaluateCascade(sources);
-      deps.sessionManager.updateSession(session.id, resolved);
+      const resolved = await resolveMarkerCascade(deps, session, marker);
+      if (resolved) deps.sessionManager.updateSession(session.id, resolved);
       return;
     }
   }
