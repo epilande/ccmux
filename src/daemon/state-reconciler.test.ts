@@ -2332,6 +2332,89 @@ describe("reconcileAll", () => {
       expect(session.attentionType).toBeNull();
       expect(session.pendingTool).toBeNull();
     });
+
+    // The gap AFTER the check. The turn's end is queued as a microtask from
+    // inside the validation itself (its marker re-read), so it is the first
+    // thing to run once the reconciler yields. Validating and then yielding
+    // before the write (an `await`, or returning the fold to a caller that
+    // writes it) lets it land in between, and the stale `working + Bash` fold
+    // then overwrites it. Writing in the same synchronous continuation as the
+    // check puts the turn's end last, where it belongs.
+    it("native: keeps a turn's end that lands between the check and the write", async () => {
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "working",
+        pendingTool: "Bash",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: new Date(Date.now() - 10_000).toISOString(),
+      });
+      let captured = false;
+      let queued = false;
+      mockCapturePane = async () => {
+        captured = true;
+        return IDLE_COMPOSER;
+      };
+      const marker = permissionMarker(60_000);
+      const deps = makeDeps(sessionManager, {
+        agents: [claudeAgent],
+        hookManager: {
+          getMarkerForSession: () => {
+            if (captured && !queued) {
+              queued = true;
+              queueMicrotask(() =>
+                sessionManager.updateSession(id, {
+                  status: "idle",
+                  attentionType: null,
+                  pendingTool: null,
+                  lastActivityAt: new Date().toISOString(),
+                }),
+              );
+            }
+            return marker;
+          },
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      expect(queued).toBe(true);
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+    });
+
+    // A capture is evidence about the pane it read. When the session is
+    // rebound to another pane while tmux answers, the fold built from that
+    // capture is about the wrong pane and must not be written. Here it would
+    // retire a stale permission marker on the old pane's idle composer.
+    it("drops the fold when the session is rebound to another pane mid-capture", async () => {
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        lastActivityAt: new Date(Date.now() - 5_000).toISOString(),
+      });
+      mockCapturePane = async () => {
+        sessionManager.setTmuxPane(id, "%2");
+        return IDLE_COMPOSER;
+      };
+      const deps = makeDeps(sessionManager, {
+        agents: [{ ...claudeAgent, ambiguousPermissionMarker: false }],
+        hookManager: {
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      const session = sessionManager.getSession(id)!;
+      expect(session.tmuxPane).toBe("%2");
+      expect(session.status).toBe("waiting");
+      expect(session.attentionType).toBe("permission");
+    });
   });
 
   /**

@@ -21,7 +21,6 @@ import {
   openCodeMarkerSource,
   terminalSource,
   type CascadeSource,
-  type CascadeState,
   type MarkerSourceMetadata,
 } from "./cascade-evaluator";
 import { isPaneTrackedSession, isBackgroundSession } from "./sessions";
@@ -206,13 +205,12 @@ async function reconcileNativeSession(
   }
 
   const marker = deps.hookManager.getMarkerForSession(session);
-  const resolved = await resolveMarkerCascade(deps, session, marker);
-  if (resolved) deps.sessionManager.updateSession(session.id, resolved);
+  await applyMarkerCascade(deps, session, marker);
 }
 
 /**
- * Fold a session's (marker, log) pair plus the pane evidence, or null when
- * the inputs moved while the pane capture was in flight.
+ * Fold a session's (marker, log) pair plus the pane evidence and write it,
+ * unless the inputs moved while the pane capture was in flight.
  *
  * The sources are a snapshot taken BEFORE `applyPermissionPaneEvidence`
  * awaits tmux, and the log watcher and marker events keep writing during that
@@ -224,38 +222,50 @@ async function reconcileNativeSession(
  * repeats it every tick, and the stale-pane net cannot idle it either,
  * because a pending tool vetoes that write. So nothing would ever end it.
  *
- * Null skips this tick's write. The store already holds what moved it, and
+ * The check and the write share one synchronous continuation, and that is the
+ * whole guarantee. Returning the fold for the caller to write would put an
+ * `await` between them, and a watcher write queued in that microtask gap
+ * would land after the check and be overwritten by the stale fold anyway.
+ *
+ * A skipped write needs no retry: the store already holds what moved it, and
  * the next tick (or the event that moved it) folds fresh inputs.
  */
-async function resolveMarkerCascade(
+async function applyMarkerCascade(
   deps: ReconcilerDeps,
   session: Session,
   marker: SessionPidMarker | null,
-): Promise<CascadeState | null> {
+): Promise<void> {
   const before = cascadeInputs(session, marker);
   const sources = collectNativeSources(session, marker);
   await applyPermissionPaneEvidence(deps, session, sources);
+  // From here to the write: no await.
   const current = deps.sessionManager
     .getSessions()
     .find((s) => s.id === session.id);
-  if (!current) return null;
+  if (!current) return;
   const after = cascadeInputs(
     current,
     deps.hookManager.getMarkerForSession(current),
   );
-  return after === before ? evaluateCascade(sources) : null;
+  if (after !== before) return;
+  deps.sessionManager.updateSession(session.id, evaluateCascade(sources));
 }
 
 /**
- * Everything `collectNativeSources` reads, as one comparable value. Primitive
- * copies on purpose: the session object is the store's own and is mutated in
- * place, so holding a reference across an await compares it with itself.
+ * Everything the fold depends on, as one comparable value: what
+ * `collectNativeSources` reads, plus the binding the pane capture read through
+ * (a session rebound to another pane, or moved to another tracking arm, makes
+ * the capture evidence about the wrong pane). Primitive copies on purpose:
+ * the session object is the store's own and is mutated in place, so holding a
+ * reference across an await compares it with itself.
  */
 function cascadeInputs(
   session: Readonly<Session>,
   marker: SessionPidMarker | null,
 ): string {
   return JSON.stringify([
+    session.trackingMode,
+    session.tmuxPane,
     session.status,
     session.attentionType,
     session.pendingTool,
@@ -619,7 +629,7 @@ function detectToolExecution(
  *   `waiting` Bash permission row while a shell child is running, keeping
  *   `pendingTool: "Bash"`. That is an approved command mid-run, and the
  *   command's own `tool_result` (or the interrupt entry) clears it. What
- *   keeps that clear from being undone is `resolveMarkerCascade`, which drops
+ *   keeps that clear from being undone is `applyMarkerCascade`, which drops
  *   a cascade fold whose inputs moved during its pane capture.
  * - A Claude that exits takes the dead-process path above, and one with no
  *   PID takes the mtime net, both before this check and neither gated on it.
@@ -839,8 +849,7 @@ async function reconcilePaneTrackedClaudeSession(
       // The marker arm does NOT clear `inPlanMode` on idle (the pane-detection
       // idle branch below does). Intentional: matches the deleted read-time
       // overlay, which only wrote `status`/`attentionType`/`pendingTool`.
-      const resolved = await resolveMarkerCascade(deps, session, marker);
-      if (resolved) deps.sessionManager.updateSession(session.id, resolved);
+      await applyMarkerCascade(deps, session, marker);
       return;
     }
   }
