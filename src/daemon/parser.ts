@@ -61,13 +61,18 @@ export function parseLogEntries(content: string): LogEntry[] {
  * megabytes, and each doubling re-reads and re-parses the whole window.
  * Callers on a latency-sensitive path (the TUI peek) pass a ceiling and
  * accept fewer entries.
+ *
+ * Parses to EOF: a last line with no trailing newline still counts when it
+ * is complete JSON (a half-written one fails to parse and is skipped). That
+ * is right for a read that resumes nothing, like the transcript peek; a read
+ * that seeds an incremental offset wants {@link readLogTailWithOffset}.
  */
 export async function readLogTail(
   path: string,
   maxEntries: number,
   maxBytes?: number,
 ): Promise<LogEntry[]> {
-  return (await readLogTailWithOffset(path, maxEntries, maxBytes)).entries;
+  return (await readTailWindow(path, maxEntries, maxBytes, false)).entries;
 }
 
 /**
@@ -77,15 +82,31 @@ export async function readLogTail(
  * `endOffset` is just past the last newline-terminated line in the window
  * read, or the window's start when it holds none. It comes from the SAME read
  * as the entries, never from a later stat: bytes appended after the read sit
- * past it, and a trailing line still being written (no newline yet) is left
- * out of both the entries and the offset, so {@link readLogIncremental} picks
- * it up whole once it completes. A read error answers an empty tail at offset
- * 0, which makes the caller's next pass re-read from the start.
+ * past it, and a trailing line with no newline yet is left out of both the
+ * entries and the offset (unlike {@link readLogTail}), so
+ * {@link readLogIncremental}, which also stops at the last newline, picks it
+ * up whole once it completes. A read error answers an empty tail at offset 0,
+ * which makes the caller's next pass re-read from the start.
  */
 export async function readLogTailWithOffset(
   path: string,
   maxEntries: number,
   maxBytes?: number,
+): Promise<{ entries: LogEntry[]; endOffset: number }> {
+  return readTailWindow(path, maxEntries, maxBytes, true);
+}
+
+/**
+ * The backwards-doubling tail read both of the above share. With
+ * `terminatedOnly`, the entries stop at the last newline, matching the
+ * offset; without it they run to EOF and the offset is meaningless to the
+ * caller.
+ */
+async function readTailWindow(
+  path: string,
+  maxEntries: number,
+  maxBytes: number | undefined,
+  terminatedOnly: boolean,
 ): Promise<{ entries: LogEntry[]; endOffset: number }> {
   try {
     const file = Bun.file(path);
@@ -109,9 +130,10 @@ export async function readLogTailWithOffset(
       const bytes = new Uint8Array(await file.slice(start, size).arrayBuffer());
       const lastNewline = bytes.lastIndexOf(0x0a);
       endOffset = start + lastNewline + 1;
-      const lines = new TextDecoder()
-        .decode(bytes.subarray(0, lastNewline + 1))
-        .split("\n");
+      const parsed = terminatedOnly
+        ? bytes.subarray(0, lastNewline + 1)
+        : bytes;
+      const lines = new TextDecoder().decode(parsed).split("\n");
       if (start > 0) lines.shift(); // Discard potentially partial first line
 
       entries = parseLogEntries(lines.join("\n"));

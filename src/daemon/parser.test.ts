@@ -127,6 +127,14 @@ invalid json
       expect(endOffset).toBe(Buffer.byteLength(line(1) + "\n" + complete));
     });
 
+    it("parses a last line with no trailing newline", async () => {
+      const path = join(testDir, "tail-unterminated.jsonl");
+      await Bun.write(path, line(1) + "\n" + line(2));
+
+      const entries = await readLogTail(path, 10);
+      expect(entries).toMatchObject([{ uuid: "u1" }, { uuid: "u2" }]);
+    });
+
     it("returns [] for a zero maxBytes", async () => {
       const path = join(testDir, "tail-zero.jsonl");
       await Bun.write(path, line(1) + "\n");
