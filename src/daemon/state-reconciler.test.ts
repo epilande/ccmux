@@ -88,6 +88,8 @@ import type { SessionPidMarker } from "./session-markers";
 import { SessionManager } from "./sessions";
 import { evaluateCascade } from "./cascade-evaluator";
 import { PANE_IDLE_THRESHOLD_MS } from "../lib/config";
+import { applyEntriesToState } from "./status-machine";
+import type { LogEntry } from "../types";
 
 interface MakeSessionOpts {
   id?: string;
@@ -395,6 +397,69 @@ describe("reconcileAll", () => {
       );
 
       expect(sessionManager.getSession(id)!.status).toBe("idle");
+    });
+
+    // The capture is a tmux round trip and the watcher keeps parsing during
+    // it. A tool_use applied mid-capture (fresh lastActivityAt, pendingTool
+    // set) must not be idled by a verdict about the pane from before the
+    // spinner drew.
+    it("drops the verdict when a tool starts during the capture", async () => {
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: null,
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      mockDetectPaneState = async () => {
+        // The watcher parses the new tool_use mid-capture, exactly as it
+        // would: through the real status machine.
+        const s = sessionManager.getSession(id)!;
+        const next = applyEntriesToState(
+          {
+            status: s.status,
+            attentionType: s.attentionType,
+            pendingTool: s.pendingTool,
+            inPlanMode: s.inPlanMode,
+            lastActivityAt: s.lastActivityAt ?? undefined,
+          },
+          [
+            {
+              type: "assistant",
+              uuid: "a-new",
+              parentUuid: null,
+              timestamp: new Date().toISOString(),
+              message: {
+                role: "assistant",
+                stop_reason: "tool_use",
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "tool-new",
+                    name: "Bash",
+                    input: { command: "bun test" },
+                  },
+                ],
+              },
+            } as LogEntry,
+          ],
+        );
+        sessionManager.updateSession(id, next);
+        expect(sessionManager.getSession(id)!.pendingTool).toBe("Bash");
+        // The capture itself predates the spinner line.
+        return { state: "active", attentionType: null, pendingTool: null };
+      };
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("working");
+      expect(session.pendingTool).toBe("Bash");
     });
 
     it("downgrades stale working session when pane shows idle", async () => {
