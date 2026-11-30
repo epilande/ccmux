@@ -67,24 +67,51 @@ export async function readLogTail(
   maxEntries: number,
   maxBytes?: number,
 ): Promise<LogEntry[]> {
+  return (await readLogTailWithOffset(path, maxEntries, maxBytes)).entries;
+}
+
+/**
+ * {@link readLogTail}, plus the byte offset an incremental read should resume
+ * from so it sees every entry after the ones returned, and none of them twice.
+ *
+ * `endOffset` is just past the last newline-terminated line in the window
+ * read, or the window's start when it holds none. It comes from the SAME read
+ * as the entries, never from a later stat: bytes appended after the read sit
+ * past it, and a trailing line still being written (no newline yet) is left
+ * out of both the entries and the offset, so {@link readLogIncremental} picks
+ * it up whole once it completes. A read error answers an empty tail at offset
+ * 0, which makes the caller's next pass re-read from the start.
+ */
+export async function readLogTailWithOffset(
+  path: string,
+  maxEntries: number,
+  maxBytes?: number,
+): Promise<{ entries: LogEntry[]; endOffset: number }> {
   try {
     const file = Bun.file(path);
     const size = file.size;
 
-    if (size === 0) return [];
+    if (size === 0) return { entries: [], endOffset: 0 };
 
     const limit =
       maxBytes !== undefined ? Math.min(size, Math.max(0, maxBytes)) : size;
-    if (limit === 0) return [];
+    if (limit === 0) return { entries: [], endOffset: size };
 
     const CHUNK_SIZE = 64 * 1024;
     let readSize = Math.min(CHUNK_SIZE, limit);
     let entries: LogEntry[] = [];
+    let endOffset = size;
 
     while (entries.length < maxEntries && readSize <= limit) {
       const start = Math.max(0, size - readSize);
-      const content = await file.slice(start, size).text();
-      const lines = content.split("\n");
+      // Bytes, not text: the window may start mid-character, and the offset
+      // must count the file's bytes, not a decode's replacement characters.
+      const bytes = new Uint8Array(await file.slice(start, size).arrayBuffer());
+      const lastNewline = bytes.lastIndexOf(0x0a);
+      endOffset = start + lastNewline + 1;
+      const lines = new TextDecoder()
+        .decode(bytes.subarray(0, lastNewline + 1))
+        .split("\n");
       if (start > 0) lines.shift(); // Discard potentially partial first line
 
       entries = parseLogEntries(lines.join("\n"));
@@ -93,9 +120,9 @@ export async function readLogTail(
       readSize = Math.min(readSize * 2, limit);
     }
 
-    return entries.slice(-maxEntries);
+    return { entries: entries.slice(-maxEntries), endOffset };
   } catch {
-    return [];
+    return { entries: [], endOffset: 0 };
   }
 }
 

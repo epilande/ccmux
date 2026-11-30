@@ -13,6 +13,7 @@ import { ClaudeLogAdapter } from "./log-adapter";
 import { SessionManager } from "../../sessions";
 import * as parser from "../../parser";
 import type { SessionState } from "../../../types/session";
+import { deriveStateFromEntries } from "../../status-machine";
 
 const SESSION_ID = "11111111-2222-3333-4444-555555555555";
 const ENCODED_PROJECT = "-Users-test-proj";
@@ -504,5 +505,130 @@ describe("ClaudeLogAdapter subagent head reads", () => {
     await appendTurn(file);
 
     expect(headReads).toHaveBeenCalledTimes(2);
+  });
+});
+
+// The seed's offset must come from the same read as its entries. An offset
+// from a later stat skips anything appended in between, and one past a
+// half-written trailing line loses that line for good.
+describe("ClaudeLogAdapter seed offset", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ccmux-seed-offset-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const ts = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
+  const line = (entry: object) => `${JSON.stringify(entry)}\n`;
+  const prompt = line({
+    type: "user",
+    uuid: "u0",
+    parentUuid: null,
+    timestamp: ts(10_000),
+    message: { role: "user", content: "run the tests" },
+  });
+  const toolUse = line({
+    type: "assistant",
+    uuid: "a1",
+    parentUuid: "u0",
+    timestamp: ts(8_000),
+    message: {
+      role: "assistant",
+      stop_reason: "tool_use",
+      content: [
+        { type: "tool_use", id: "t1", name: "Bash", input: { command: "x" } },
+      ],
+    },
+  });
+  const toolResult = line({
+    type: "user",
+    uuid: "u1",
+    parentUuid: "a1",
+    timestamp: ts(5_000),
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }],
+    },
+  });
+  const endTurn = line({
+    type: "assistant",
+    uuid: "a2",
+    parentUuid: "u1",
+    timestamp: ts(4_000),
+    message: {
+      role: "assistant",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "All green." }],
+    },
+  });
+  const turnDuration = line({
+    type: "system",
+    uuid: "s1",
+    parentUuid: "a2",
+    timestamp: ts(3_000),
+    subtype: "turn_duration",
+    durationMs: 7_000,
+  });
+
+  it("parses entries appended between the tail read and the offset stat", async () => {
+    const path = join(dir, `${SESSION_ID}.jsonl`);
+    writeFileSync(path, prompt + toolUse);
+    const realReadTail = parser.readLogTailWithOffset;
+    const tailRead = spyOn(parser, "readLogTailWithOffset").mockImplementation(
+      async (p, n, m) => {
+        const tail = await realReadTail(p, n, m);
+        appendFileSync(path, toolResult + endTurn + turnDuration);
+        return tail;
+      },
+    );
+    try {
+      const adapter = new ClaudeLogAdapter(new SessionManager(), dir);
+      const { state, newOffset } = await adapter.deriveFullState(path);
+      // The append really landed after the read: the seed saw only the
+      // tool_use, and the catch-up read is what brings in the rest.
+      expect(tailRead).toHaveBeenCalledTimes(1);
+      expect(state.pendingTool).toBe("Bash");
+      expect(newOffset).toBe(Buffer.byteLength(prompt + toolUse));
+      const next = await adapter.deriveIncrementalState(path, newOffset, state);
+      expect(next.hasNewEntries).toBe(true);
+      const got = next.state;
+
+      const truth = deriveStateFromEntries(
+        parser.parseLogEntries(prompt + toolUse + toolResult + endTurn + turnDuration),
+      );
+      expect(truth.status).toBe("idle");
+      expect(truth.pendingTool).toBeNull();
+      expect({ status: got.status, pendingTool: got.pendingTool }).toEqual({
+        status: truth.status,
+        pendingTool: truth.pendingTool,
+      });
+    } finally {
+      tailRead.mockRestore();
+    }
+  });
+
+  it("does not drop a tail line that was half-written at seed time", async () => {
+    const path = join(dir, `${SESSION_ID}.jsonl`);
+    const cut = Math.floor(toolResult.length / 2);
+    writeFileSync(path, prompt + toolUse + toolResult.slice(0, cut));
+    const adapter = new ClaudeLogAdapter(new SessionManager(), dir);
+    const { state, newOffset } = await adapter.deriveFullState(path);
+
+    appendFileSync(path, toolResult.slice(cut));
+    const next = await adapter.deriveIncrementalState(path, newOffset, state);
+
+    const truth = deriveStateFromEntries(
+      parser.parseLogEntries(prompt + toolUse + toolResult),
+    );
+    expect(truth.status).toBe("working");
+    expect(truth.pendingTool).toBeNull();
+    expect({
+      status: next.state.status,
+      pendingTool: next.state.pendingTool,
+    }).toEqual({ status: truth.status, pendingTool: truth.pendingTool });
   });
 });
