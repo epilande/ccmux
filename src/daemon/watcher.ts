@@ -123,6 +123,11 @@ export class LogWatcher {
   private encodingDriftWarned: Set<string> = new Set();
   /** Last unbound-rebind attempt per session (cooldown bookkeeping). */
   private rebindAttemptAt: Map<string, number> = new Map();
+  /** The read in flight per transcript path; see `processFile`. */
+  private fileReads: Map<
+    string,
+    { again: string | null; done: Promise<void> }
+  > = new Map();
   /**
    * Timer for the NEXT stat-poll pass, non-null only while an adapter with
    * `pollsLog` runs and no pass is currently in flight (the loop
@@ -985,9 +990,60 @@ export class LogWatcher {
   }
 
   /**
-   * Process a log file and update session state via the adapter.
+   * Process a log file and update session state via the adapter, one read
+   * per transcript at a time.
+   *
+   * Reads of one file must not overlap. Several adds can each reset its
+   * offset to 0 and start a full seed, and a change event can start a read
+   * while another is in flight. Each read writes its state and offset when it
+   * finishes, so a slow seed that finishes last would put an older state and
+   * an earlier offset over a newer read's, and nothing reads the skipped
+   * bytes again until the file next changes. A Claude row seeded mid-tool
+   * then sits at `working` under the stale-pane loop's pending-tool veto.
+   *
+   * A request that arrives during a read joins it: the read runs once more
+   * when it finishes (with the latest request's session id), and every
+   * caller's promise settles after that pass, so an awaiting caller still
+   * sees a read that started after its call.
    */
-  private async processFile(path: string, sessionId: string): Promise<void> {
+  private processFile(path: string, sessionId: string): Promise<void> {
+    const inFlight = this.fileReads.get(path);
+    if (inFlight) {
+      inFlight.again = sessionId;
+      return inFlight.done;
+    }
+    const read: { again: string | null; done: Promise<void> } = {
+      again: null,
+      done: Promise.resolve(),
+    };
+    this.fileReads.set(path, read);
+    read.done = (async () => {
+      try {
+        let next: string | null = sessionId;
+        let caughtUp = false;
+        while (next !== null) {
+          const id: string = next;
+          read.again = null;
+          const grew = await this.readFile(path, id);
+          // One catch-up per run, so a file whose seed cannot reach its end
+          // (no complete line yet) does not re-seed in a loop.
+          const catchUp = grew && !caughtUp;
+          if (catchUp) caughtUp = true;
+          next = read.again ?? (catchUp ? id : null);
+        }
+      } finally {
+        this.fileReads.delete(path);
+      }
+    })();
+    return read.done;
+  }
+
+  /**
+   * One read of a log file. Answers true when a full seed ended short of the
+   * file's current size: bytes appended while it read sit past its offset,
+   * and no change event may follow to read them, so the caller reads again.
+   */
+  private async readFile(path: string, sessionId: string): Promise<boolean> {
     const offset = this.fileOffsets.get(path) || 0;
 
     if (offset === 0) {
@@ -997,16 +1053,22 @@ export class LogWatcher {
       // state nor record an offset (0 against a non-empty file re-arms this
       // full derive on every poll pass). Leaving the offset unset is what
       // makes the next pass retry the read.
-      if (failed) return;
+      if (failed) return false;
       this.sessionManager.updateSession(sessionId, state);
       this.fileOffsets.set(path, newOffset);
       this.adapter.onSessionStateUpdated?.(sessionId, state);
       this.lastProcessedAt.set(sessionId, Date.now());
-      return;
+      let size = 0;
+      try {
+        size = Bun.file(path).size;
+      } catch {
+        // Unreadable now: nothing to catch up on.
+      }
+      return size > newOffset;
     }
 
     const session = this.sessionManager.getSession(sessionId);
-    if (!session) return;
+    if (!session) return false;
 
     const currentState = sessionToState(session);
     const {
@@ -1023,5 +1085,6 @@ export class LogWatcher {
 
     this.adapter.onSessionStateUpdated?.(sessionId, newState);
     this.lastProcessedAt.set(sessionId, Date.now());
+    return false;
   }
 }
