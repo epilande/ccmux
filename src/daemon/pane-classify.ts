@@ -256,9 +256,35 @@ export function showsIdleClaudeComposer(
 }
 
 /**
- * Claude's in-turn status line: a spinner glyph from the
- * `·✢✳✶✻✽` cycle plus elapsed time in parentheses, e.g.
- * `· Mustering… (9m 19s · ↓ 23.1k tokens)`. The post-turn
+ * Every frame Claude Code's animated spinner can draw, as the union of its
+ * three tables (read from the 2.1.322 to 2.1.328 binaries; each plays forward
+ * then reversed):
+ *
+ * - default, every TERM except xterm-ghostty, so the one under tmux:
+ *   `· ✢ * ✶ ✻ ✽`. Its ASCII `*` is a real frame, not a fallback; missing it
+ *   read one capture in six as "nothing in flight" and ended live turns.
+ * - xterm-ghostty: `· ✢ ✳ ✶ ✻ ✻`
+ * - older macOS builds: `· ✢ ✳ ✶ ✻ ✽`
+ *
+ * A new frame belongs here, not hand-added to a regex below.
+ */
+const CLAUDE_SPINNER_FRAMES = ["·", "✢", "✳", "✶", "✻", "✽", "*"] as const;
+
+/**
+ * The static glyph Claude draws in place of the cycle under
+ * `prefersReducedMotion`. On Linux it is also the assistant-message bullet at
+ * column 0, which is why it gets the stricter {@link REDUCED_MOTION_STATUS_RE}
+ * instead of joining {@link CLAUDE_SPINNER_FRAMES}.
+ */
+const CLAUDE_REDUCED_MOTION_FRAME = "●";
+
+function regexCharClass(chars: readonly string[]): string {
+  return `[${chars.map((c) => c.replace(/[\\\]^-]/g, "\\$&")).join("")}]`;
+}
+
+/**
+ * Claude's in-turn status line: a spinner frame plus elapsed time in
+ * parentheses, e.g. `· Mustering… (9m 19s · ↓ 23.1k tokens)`. The post-turn
  * `✻ Baked for 28s` has no parenthesized duration and must not match.
  * `[\s\S]{0,80}?` lets a wrap sit between the glyph and the duration.
  *
@@ -268,14 +294,76 @@ export function showsIdleClaudeComposer(
  * output are indented by two). Without the anchor `·` — Claude's universal
  * chrome separator — matches ordinary output such as
  * `⎿  Ran 12 tests · 3 files (4s)` or a user statusline, which would pin a
- * finished session at `working` and swallow its Finished notification.
+ * finished session at `working` and swallow its Finished notification. The
+ * same anchor keeps an indented markdown `* item (5m)` from reading as the
+ * ASCII frame.
  */
-const WORKING_STATUS_RE = /^[·✢✳✶✻✽] [\s\S]{0,80}?\(\s*\d+\s*[hms]\b/m;
+const WORKING_STATUS_RE = new RegExp(
+  `^${regexCharClass(CLAUDE_SPINNER_FRAMES)} [\\s\\S]{0,80}?\\(\\s*\\d+\\s*[hms]\\b`,
+  "m",
+);
+
+/**
+ * The reduced-motion status line, in the spinner's own full shape: the
+ * message ends in `…` (Claude appends it to every verb and task form), then a
+ * parenthesized Claude duration (`45s`, `1m 35s`, `2h 3m`) closed by the
+ * block's `·` separator or its `)`. A Linux assistant line such as
+ * `● Ran the suite · 3 files (4s)` or `● Polling every 30s… (5m max)` fails
+ * one of those.
+ *
+ * The shape alone is not enough, because a reply can have it too
+ * (`● Build is running… (45s)`), and a `working` verdict on a finished turn
+ * is a pin: the pane-tracked arm writes `working` on it every tick. So it is
+ * tested only against {@link lineAboveComposer}, the one place the live
+ * spinner sits. Anchored to the start of that candidate, not of a line.
+ */
+const REDUCED_MOTION_STATUS_RE = new RegExp(
+  `^${CLAUDE_REDUCED_MOTION_FRAME} [^\\n]{1,80}?…\\s*\\(\\s*\\d+[hms](?:\\s+\\d+[hms])*\\s*[·)]`,
+);
+
+/**
+ * The composer's top rule: a rule line with the composer's mode glyph on the
+ * line right under it, empty or holding typed text. The glyph is `❯` (`>` on
+ * older builds), or `!` while the draft is in shell mode: typing `!` first
+ * swaps the glyph, so `! git status` sits where `❯` was (verified live on
+ * 2.1.332). Missing a mode here finds no composer, which reads a live
+ * reduced-motion turn as finished. The rule under the prompt line is followed
+ * by the mode hints instead, and a past prompt in the transcript has no rule
+ * above it, so the last match is the live composer.
+ */
+const COMPOSER_RULE_RE = /^─{3,}\s*$/;
+const COMPOSER_PROMPT_RE = /^[>❯!](?:\s|$)/;
+const COLUMN_ZERO_RE = /^\S/;
+
+/**
+ * The last column-0 line above the live composer's top rule, which is where
+ * Claude draws its spinner line while a turn runs and its `✻ Baked for 47s`
+ * line once it ends. Indented lines are skipped: the spinner's own tip row
+ * (`  ⎿ Tip: …`) and right-aligned notices sit between it and the rule. When
+ * that line is the parenthesized half of a spinner line that wrapped, the
+ * column-0 line before it is joined on. Null without a composer in view.
+ */
+function lineAboveComposer(lines: readonly string[]): string | null {
+  for (let rule = lines.length - 2; rule >= 0; rule--) {
+    if (!COMPOSER_RULE_RE.test(lines[rule])) continue;
+    if (!COMPOSER_PROMPT_RE.test(lines[rule + 1])) continue;
+    const above: string[] = [];
+    for (let i = rule - 1; i >= 0 && above.length < 2; i--) {
+      if (COLUMN_ZERO_RE.test(lines[i])) above.unshift(lines[i]);
+    }
+    const last = above.at(-1);
+    if (last === undefined) return null;
+    return last.startsWith("(") ? above.join("\n") : last;
+  }
+  return null;
+}
 
 function hasWorkingStatusLine(content: string): boolean {
   const text = stripAnsi(content).replace(/\n+$/, "");
-  const window = text.split("\n").slice(-15).join("\n");
-  return WORKING_STATUS_RE.test(window);
+  const lines = text.split("\n").slice(-15);
+  if (WORKING_STATUS_RE.test(lines.join("\n"))) return true;
+  const candidate = lineAboveComposer(lines);
+  return candidate !== null && REDUCED_MOTION_STATUS_RE.test(candidate);
 }
 
 /**

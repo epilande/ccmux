@@ -188,12 +188,153 @@ Enter to select · ↑/↓ to navigate · Esc to cancel`;
     });
   });
 
-  it("detects working from each Claude spinner glyph plus a duration", () => {
-    for (const glyph of ["·", "✢", "✳", "✶", "✻", "✽"]) {
-      expect(classifyPaneContent(`${glyph} Thinking… (12s)`).state).toBe(
-        "working",
-      );
+  // Claude Code's spinner tables, copied from the 2.1.322, 2.1.325 and 2.1.328
+  // binaries (the `var l=[...],g=[...],p=[...]` chunk). Each plays forward then
+  // reversed. `default` is every TERM except xterm-ghostty, so it is the one
+  // that renders under tmux, and its ASCII `*` frame went unrecognized: a
+  // stale-log capture landing on it read as `active` and idled a live turn.
+  // Literal here, not imported, so dropping a frame from the source constant
+  // fails this test instead of silently shrinking both sides.
+  const CLAUDE_SPINNER_TABLES: Record<string, string[]> = {
+    default: ["·", "✢", "*", "✶", "✻", "✽"],
+    ghostty: ["·", "✢", "✳", "✶", "✻", "✻"],
+    legacyMacos: ["·", "✢", "✳", "✶", "✻", "✽"],
+  };
+
+  it("detects working on every frame of every Claude spinner table", () => {
+    for (const [table, frames] of Object.entries(CLAUDE_SPINNER_TABLES)) {
+      for (const frame of [...frames, ...frames.toReversed()]) {
+        expect({
+          table,
+          frame,
+          state: classifyPaneContent(
+            `${frame} Ruminating… (1m 35s · ↓ 2.3k tokens)`,
+          ).state,
+        }).toEqual({ table, frame, state: "working" });
+      }
     }
+  });
+
+  it("detects working on the ASCII * frame in a full tmux capture", () => {
+    const content = [
+      "● Running the full suite now.",
+      "  ⎿  $ bun test",
+      "* Ruminating… (1m 35s · ↓ 2.3k tokens · thinking with medium effort)",
+      "─".repeat(120),
+      "❯",
+      "─".repeat(120),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+    expect(classifyPaneContent(content).state).toBe("working");
+  });
+
+  it("does not read an indented or glued * as the spinner", () => {
+    for (const line of [
+      "  * step one (5m)",
+      "*Ruminating… (12s)",
+      "** (12s)",
+    ]) {
+      expect(classifyPaneContent(line).state).toBe("active");
+    }
+  });
+
+  // `prefersReducedMotion` swaps the cycle for a static `●` (2.1.328 `qRr`).
+  // On Linux `●` is ALSO the assistant-message bullet at column 0, so it only
+  // counts in the spinner's own shape (a message ending in `…`, then a
+  // parenthesized Claude duration closed by `·` or `)`) AND only as the last
+  // column-0 line above the composer, where the live spinner sits.
+  const composer = (...above: string[]) =>
+    [
+      ...above,
+      "─".repeat(80),
+      "❯ ",
+      "─".repeat(80),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+
+  it("detects working on the reduced-motion ● spinner above the composer", () => {
+    for (const spinner of [
+      ["● Ruminating… (1m 35s · ↓ 2.3k tokens)"],
+      ["● Ruminating… (45s)"],
+      // Wrapped: the parenthesized half lands on its own column-0 line.
+      ["● Running tests…", "(2h 3m · ↓ 12k tokens)"],
+    ]) {
+      const content = composer(
+        '● Running python3 -c "import time; time.sleep(45)" · 35s',
+        '  ⎿  $ python3 -c "import time; time.sleep(45)" (36s)',
+        ...spinner,
+        "  ⎿  Tip: Use /permissions to pre-approve and pre-deny bash, edit, and MCP tools",
+        "                         Advisor Tool (experimental) is on and may use more tokens · /advisor",
+      );
+      expect({ spinner, state: classifyPaneContent(content).state }).toEqual({
+        spinner,
+        state: "working",
+      });
+    }
+  });
+
+  // Captured live from Claude Code 2.1.332 with `prefersReducedMotion` on,
+  // 38s into a 45s foreground command (the timer does not tick in this mode).
+  it("classifies the live 2.1.332 reduced-motion capture as working", () => {
+    const content = [
+      '❯ Use the Bash tool to run this exact command in the foreground and wait for it: python3 -c "import time; time.sleep(45)" .',
+      "  Then reply with only the word finished.",
+      '● Running python3 -c "import time; time.sleep(45)" · 35s',
+      '  ⎿  $ python3 -c "import time; time.sleep(45)" (36s)',
+      "     (ctrl+b ctrl+b (twice) to run in background)",
+      "● Hullaballooing… (1s · ↓ 64 tokens)",
+      "─".repeat(120),
+      "❯ ",
+      "─".repeat(120),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+    expect(classifyPaneContent(content).state).toBe("working");
+  });
+
+  // The same turn with a shell-mode draft in the composer: typing `!` swaps
+  // the `❯` glyph for `!`. Captured live from 2.1.332, reduced motion on, 13s
+  // into a 45s foreground command, with `! git status` typed while it ran.
+  it("classifies the live 2.1.332 reduced-motion capture with a shell-mode draft as working", () => {
+    const content = [
+      "● Sleeping for 45 seconds using Python · 13s",
+      '  ⎿  $ python3 -c "import time; time.sleep(45)" (13s)',
+      "     (ctrl+b ctrl+b (twice) to run in background)",
+      "● Frolicking… (2s · ↓ 98 tokens)",
+      "                  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach",
+      "─".repeat(100),
+      "!  git status",
+      "─".repeat(100),
+      "  -- INSERT -- ! for shell mode",
+    ].join("\n");
+    expect(classifyPaneContent(content).state).toBe("working");
+  });
+
+  it("does not read a Linux assistant bullet as the reduced-motion spinner", () => {
+    for (const line of [
+      "● Ran the suite · 3 files (4s)",
+      "● Bash(sleep 30)",
+      "● Polling every 30s… (5m max)",
+      "● Done (12s)",
+    ]) {
+      expect(classifyPaneContent(composer(line)).state).toBe("active");
+    }
+  });
+
+  // A finished turn whose reply has the spinner's exact shape. Read as
+  // `working`, the pane-tracked arm would rewrite it every tick and the row
+  // would never finish. The post-turn line under it is the last column-0
+  // line above the composer, so the reply is never the candidate.
+  it("does not read a spinner-shaped reply on a finished turn as working", () => {
+    const content = composer(
+      "❯ Kick off the build and tell me when it is going.",
+      "● Build is running… (45s)",
+      "✻ Baked for 47s · done 10:20 PM",
+    );
+    expect(classifyPaneContent(content).state).toBe("active");
+  });
+
+  it("does not read a reduced-motion spinner shape with no composer in view", () => {
+    expect(classifyPaneContent("● Ruminating… (45s)").state).toBe("active");
   });
 
   it("still detects working when the duration wraps onto the next line", () => {

@@ -205,10 +205,75 @@ async function reconcileNativeSession(
   }
 
   const marker = deps.hookManager.getMarkerForSession(session);
+  await applyMarkerCascade(deps, session, marker);
+}
+
+/**
+ * Fold a session's (marker, log) pair plus the pane evidence and write it,
+ * unless the inputs moved while the pane capture was in flight.
+ *
+ * The sources are a snapshot taken BEFORE `applyPermissionPaneEvidence`
+ * awaits tmux, and the log watcher and marker events keep writing during that
+ * await. Writing the snapshot's fold afterwards would undo whatever landed in
+ * the gap. The case that makes this a correctness rule rather than a nicety:
+ * `detectToolExecution` leaves an approved command at `working, pendingTool:
+ * "Bash"`, the turn ends mid-capture (the store goes `idle`, `pendingTool`
+ * cleared), and the snapshot writes `working + Bash` back. The log echo then
+ * repeats it every tick, and the stale-pane net cannot idle it either,
+ * because a pending tool vetoes that write. So nothing would ever end it.
+ *
+ * The check and the write share one synchronous continuation, and that is the
+ * whole guarantee. Returning the fold for the caller to write would put an
+ * `await` between them, and a watcher write queued in that microtask gap
+ * would land after the check and be overwritten by the stale fold anyway.
+ *
+ * A skipped write needs no retry: the store already holds what moved it, and
+ * the next tick (or the event that moved it) folds fresh inputs.
+ */
+async function applyMarkerCascade(
+  deps: ReconcilerDeps,
+  session: Session,
+  marker: SessionPidMarker | null,
+): Promise<void> {
+  const before = cascadeInputs(session, marker);
   const sources = collectNativeSources(session, marker);
   await applyPermissionPaneEvidence(deps, session, sources);
-  const resolved = evaluateCascade(sources);
-  deps.sessionManager.updateSession(session.id, resolved);
+  // From here to the write: no await.
+  const current = deps.sessionManager
+    .getSessions()
+    .find((s) => s.id === session.id);
+  if (!current) return;
+  const after = cascadeInputs(
+    current,
+    deps.hookManager.getMarkerForSession(current),
+  );
+  if (after !== before) return;
+  deps.sessionManager.updateSession(session.id, evaluateCascade(sources));
+}
+
+/**
+ * Everything the fold depends on, as one comparable value: what
+ * `collectNativeSources` reads, plus the binding the pane capture read through
+ * (a session rebound to another pane, or moved to another tracking arm, makes
+ * the capture evidence about the wrong pane). Primitive copies on purpose:
+ * the session object is the store's own and is mutated in place, so holding a
+ * reference across an await compares it with itself.
+ */
+function cascadeInputs(
+  session: Readonly<Session>,
+  marker: SessionPidMarker | null,
+): string {
+  return JSON.stringify([
+    session.trackingMode,
+    session.tmuxPane,
+    session.status,
+    session.attentionType,
+    session.pendingTool,
+    session.lastActivityAt,
+    marker?.state ?? null,
+    marker?.state_timestamp ?? null,
+    marker?.pending_tool ?? null,
+  ]);
 }
 
 /**
@@ -542,6 +607,37 @@ function detectToolExecution(
  * Phase 2 (targeted): Capture pane content to distinguish plan approval vs idle.
  *   Only runs for stale "working" sessions identified in Phase 1.
  *
+ * A pending tool vetoes the `active` -> idle write and nothing else. The
+ * capture still runs, so a permission prompt, question or plan approval still
+ * upgrades the row, and a shell in the foreground (`idle`) still ends it.
+ * `active` means one capture showed no spinner line Claude-shaped enough to
+ * recognize, which a single unrecognized frame, a narrow pane that drops the
+ * duration, or a future spinner change can all produce. A log whose last word
+ * is a `tool_use` with no result says the turn is mid-tool, and the stale-pane
+ * window is exactly when that log goes quiet (a long foreground command).
+ *
+ * The veto cannot pin a row at `working`, because nothing leaves `pendingTool`
+ * set on a native `working` row once the turn is over:
+ * - Every way Claude closes a tool call writes a transcript entry that clears
+ *   it (`status-machine.ts`): the `tool_result`, the rejection result for a
+ *   denied or escaped permission prompt, the `[Request interrupted by user for
+ *   tool use]` text array an interrupt writes, and the turn enders
+ *   (`end_turn`, `turn_duration`, `stop_hook_summary`).
+ * - A marker sets it only alongside `waiting` (`nativeMarkerSource`), and this
+ *   loop reads `working` rows only. The one path that carries a marker's
+ *   value onto a `working` row is `detectToolExecution`, which promotes a
+ *   `waiting` Bash permission row while a shell child is running, keeping
+ *   `pendingTool: "Bash"`. That is an approved command mid-run, and the
+ *   command's own `tool_result` (or the interrupt entry) clears it. What
+ *   keeps that clear from being undone is `applyMarkerCascade`, which drops
+ *   a cascade fold whose inputs moved during its pane capture.
+ * - A Claude that exits takes the dead-process path above, and one with no
+ *   PID takes the mtime net, both before this check and neither gated on it.
+ *
+ * Native rows only, because every point above leans on the transcript. The
+ * pane-tracked arm reads no transcript in `claude-no-hooks` mode, so it has no
+ * such veto (see `reconcilePaneTrackedClaudeSession`).
+ *
  * Dead process -> idle. No PID -> mtime safety net.
  */
 async function resolveNativeClaudeStates(
@@ -559,6 +655,7 @@ async function resolveNativeClaudeStates(
     id: string;
     paneId: string;
     wasWorking: boolean;
+    toolInFlight: boolean;
   }> = [];
 
   for (const session of deps.sessionManager.getSessions()) {
@@ -624,6 +721,7 @@ async function resolveNativeClaudeStates(
       id: session.id,
       paneId: session.tmuxPane,
       wasWorking: session.status === "working",
+      toolInFlight: session.pendingTool !== null,
     });
   }
 
@@ -632,14 +730,15 @@ async function resolveNativeClaudeStates(
   }
 
   const results = await Promise.all(
-    stalePaneSessions.map(async ({ id, paneId, wasWorking }) => ({
+    stalePaneSessions.map(async ({ id, paneId, wasWorking, toolInFlight }) => ({
       id,
       wasWorking,
+      toolInFlight,
       detection: await detectPaneState(paneId, paneById.get(paneId)),
     })),
   );
 
-  for (const { id, detection, wasWorking } of results) {
+  for (const { id, detection, wasWorking, toolInFlight } of results) {
     // No verdict (tmux could not capture the pane): leave the row as it is.
     if (!detection) continue;
     const { state, attentionType, pendingTool } = detection;
@@ -663,7 +762,11 @@ async function resolveNativeClaudeStates(
         attentionType: null,
         pendingTool: null,
       });
-    } else if (state === "active" && wasWorking) {
+    } else if (state === "active" && wasWorking && !toolInFlight) {
+      // A pending tool vetoes only this branch: `active` is "no spinner
+      // recognized in one capture", which is weak evidence next to a log that
+      // says a tool_use has no result yet. Why it cannot pin the row: the doc
+      // on this function.
       deps.sessionManager.updateSession(id, {
         status: "idle",
         attentionType: null,
@@ -746,10 +849,7 @@ async function reconcilePaneTrackedClaudeSession(
       // The marker arm does NOT clear `inPlanMode` on idle (the pane-detection
       // idle branch below does). Intentional: matches the deleted read-time
       // overlay, which only wrote `status`/`attentionType`/`pendingTool`.
-      const sources = collectNativeSources(session, marker);
-      await applyPermissionPaneEvidence(deps, session, sources);
-      const resolved = evaluateCascade(sources);
-      deps.sessionManager.updateSession(session.id, resolved);
+      await applyMarkerCascade(deps, session, marker);
       return;
     }
   }
@@ -800,6 +900,14 @@ async function reconcilePaneTrackedClaudeSession(
   // `active` = the turn ended (or the permission was answered) and the pane
   // shows a live Claude with nothing in flight. Only `working`/`waiting` rows
   // are downgraded; an already-idle row gets no write at all.
+  //
+  // No pending-tool veto here, unlike the native stale-pane loop. That veto
+  // rests on the transcript clearing `pendingTool` when a tool call closes,
+  // and in `claude-no-hooks` mode no transcript is read for this row. Its
+  // `pendingTool` comes from pane rules (the tool a prompt asked about) or
+  // from `detectToolExecution` promoting an approved Bash prompt to
+  // `working`, and nothing clears either once the command finishes. Vetoing
+  // on it would keep a finished turn at `working`.
   if (
     state === "active" &&
     (session.status === "working" || session.status === "waiting")

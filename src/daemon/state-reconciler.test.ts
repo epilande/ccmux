@@ -187,6 +187,16 @@ function fakeProcess(overrides: Partial<ProcessInfo> = {}): ProcessInfo {
 
 const TWO_MINUTES_AGO = new Date(Date.now() - 2 * 60_000).toISOString();
 
+/**
+ * A fake hook manager lookup that returns ONE marker object on every call, the
+ * way the real hook manager returns its cache. A factory called per lookup
+ * re-stamps `Date.now()` each time, which the cascade correctly reads as a
+ * marker that changed during its pane capture, and drops the fold.
+ */
+function fixedMarker(marker: SessionPidMarker): () => SessionPidMarker {
+  return () => marker;
+}
+
 function makeDeps(
   sessionManager: SessionManager,
   overrides: Partial<ReconcilerDeps> = {},
@@ -272,6 +282,119 @@ describe("reconcileAll", () => {
 
       const session = sessionManager.getSession(id)!;
       expect(session.status).toBe("working");
+    });
+
+    // The reported false "finished": log quiet for more than 30s, a static ✳
+    // title, and the capture landing on the ASCII `*` frame of Claude's
+    // default (tmux) spinner table. Runs the REAL detectPaneState, so this is
+    // the idle write itself, not just the classifier.
+    it("keeps a stale working session working when the pane shows the * spinner frame", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        [
+          "● Running the full suite now.",
+          "  ⎿  $ bun test",
+          "* Ruminating… (1m 35s · ↓ 2.3k tokens)",
+          "❯",
+        ].join("\n");
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({
+          processes: [fakeProcess()],
+          panes: [fakePane({ paneTitle: "✳ Claude Code" })],
+        }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
+    // The status machine holds `working, pendingTool: "Bash"` for the whole
+    // of a long foreground command, while the log is silent. One capture with
+    // no spinner recognized (here a pane too narrow for the duration) is not
+    // enough to end that turn.
+    it("keeps a quiet working session working while a tool is pending", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        ["● Running the full suite now.", "* Ruminating…", "❯"].join("\n");
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: "Bash",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("working");
+      expect(session.pendingTool).toBe("Bash");
+    });
+
+    // The veto is on the idle write only: the capture still runs, so a prompt
+    // that appears mid-tool still surfaces.
+    it("still upgrades a working session with a pending tool to waiting", async () => {
+      mockDetectPaneState = async () => ({
+        state: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+      });
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: "Bash",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("waiting");
+      expect(session.attentionType).toBe("permission");
+    });
+
+    // Once the tool_result clears `pendingTool`, the same capture ends the
+    // turn as before, so the veto cannot outlive the tool.
+    it("idles a stale working session on active once pendingTool clears", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        ["● Running the full suite now.", "* Ruminating…", "❯"].join("\n");
+
+      const id = makeSession(sessionManager, {
+        status: "working",
+        trackingMode: "native",
+        pid: 12345,
+        tmuxPane: "%1",
+        pendingTool: null,
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
     });
 
     it("downgrades stale working session when pane shows idle", async () => {
@@ -1918,7 +2041,7 @@ describe("reconcileAll", () => {
       const deps = makeDeps(sessionManager, {
         agents: [agent],
         hookManager: {
-          getMarkerForSession: () => permissionMarker(),
+          getMarkerForSession: fixedMarker(permissionMarker()),
           getMarkersByAgentAndPid: () => [],
         },
       });
@@ -2036,7 +2159,7 @@ describe("reconcileAll", () => {
       const deps = makeDeps(sessionManager, {
         agents: [claudeAgent],
         hookManager: {
-          getMarkerForSession: () => stalePermissionMarker(),
+          getMarkerForSession: fixedMarker(stalePermissionMarker()),
           getMarkersByAgentAndPid: () => [],
         },
       });
@@ -2083,6 +2206,214 @@ describe("reconcileAll", () => {
       );
       expect(session.status).toBe("waiting");
       expect(session.attentionType).toBe("question");
+    });
+  });
+
+  /**
+   * The cascade paths that capture the pane build their sources BEFORE the
+   * capture and write the fold AFTER it. A transcript entry landing in that
+   * gap must not be overwritten by the pre-capture snapshot: here the
+   * snapshot is `working, pendingTool: Bash` (what `detectToolExecution`
+   * leaves after an approved command), and the turn ends mid-capture. Written
+   * back, that snapshot is a row the stale-pane net can never idle, because a
+   * pending tool vetoes its `active` -> idle write.
+   */
+  describe("transcript moves while a cascade pane capture is in flight", () => {
+    const claudeAgent = BUILTIN_AGENTS.find((a) => a.name === "claude")!;
+    const IDLE_COMPOSER = [
+      "● finished",
+      "✻ Baked for 1m 43s · done 4:10 AM",
+      "────────────────────────────────────────────",
+      "❯ ",
+      "────────────────────────────────────────────",
+    ].join("\n");
+
+    function permissionMarker(ageMs: number): SessionPidMarker {
+      return {
+        agent_type: "claude",
+        pid: 12345,
+        tty: "/dev/ttys001",
+        session_id: "cc-uuid",
+        timestamp: 1,
+        state: "waiting_permission",
+        state_timestamp: (Date.now() - ageMs) / 1000,
+      };
+    }
+
+    /** The first capture lands the turn's end in the store, the way the log
+     *  watcher would while tmux answers; later captures change nothing. */
+    function endTurnDuringFirstCapture(id: string): () => number {
+      let captures = 0;
+      mockCapturePane = async () => {
+        captures += 1;
+        if (captures === 1) {
+          sessionManager.updateSession(id, {
+            status: "idle",
+            attentionType: null,
+            pendingTool: null,
+            lastActivityAt: new Date().toISOString(),
+          });
+        }
+        return IDLE_COMPOSER;
+      };
+      return () => captures;
+    }
+
+    it("native: keeps the turn's end and recovers on the next stale scan", async () => {
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "working",
+        pendingTool: "Bash",
+        pid: 12345,
+        tmuxPane: "%1",
+        // Promoted after the marker was written, so the log echo is fresher
+        // than the marker and wins the fold.
+        lastActivityAt: new Date(Date.now() - 10_000).toISOString(),
+      });
+      const captures = endTurnDuringFirstCapture(id);
+      mockDetectPaneState = realDetectPaneState!;
+      const marker = permissionMarker(60_000);
+      const deps = (now: number) =>
+        makeDeps(sessionManager, {
+          agents: [claudeAgent],
+          now: () => now,
+          hookManager: {
+            getMarkerForSession: () => marker,
+            getMarkersByAgentAndPid: () => [],
+          },
+        });
+
+      await reconcileOne(
+        deps(Date.now()),
+        sessionManager.getSession(id)!,
+        new Map(),
+      );
+      expect(captures()).toBe(1);
+      let session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+
+      // Two minutes on, past the stale-pane threshold: a full scan leaves it
+      // idle rather than resurrecting the pre-capture `working`.
+      await reconcileAll(
+        deps(Date.now() + 2 * 60_000),
+        makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] }),
+      );
+      session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+    });
+
+    it("pane-tracked marker arm: keeps the turn's end", async () => {
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        // Older than the marker, so this arm takes the marker branch.
+        lastActivityAt: new Date(Date.now() - 120_000).toISOString(),
+      });
+      endTurnDuringFirstCapture(id);
+      const deps = makeDeps(sessionManager, {
+        agents: [claudeAgent],
+        hookManager: {
+          // Inside the dismissed-prompt grace window, so the capture is taken
+          // for the picker check only and no downgrade masks the overwrite.
+          getMarkerForSession: fixedMarker(permissionMarker(1_000)),
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.attentionType).toBeNull();
+      expect(session.pendingTool).toBeNull();
+    });
+
+    // The gap AFTER the check. The turn's end is queued as a microtask from
+    // inside the validation itself (its marker re-read), so it is the first
+    // thing to run once the reconciler yields. Validating and then yielding
+    // before the write (an `await`, or returning the fold to a caller that
+    // writes it) lets it land in between, and the stale `working + Bash` fold
+    // then overwrites it. Writing in the same synchronous continuation as the
+    // check puts the turn's end last, where it belongs.
+    it("native: keeps a turn's end that lands between the check and the write", async () => {
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "working",
+        pendingTool: "Bash",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: new Date(Date.now() - 10_000).toISOString(),
+      });
+      let captured = false;
+      let queued = false;
+      mockCapturePane = async () => {
+        captured = true;
+        return IDLE_COMPOSER;
+      };
+      const marker = permissionMarker(60_000);
+      const deps = makeDeps(sessionManager, {
+        agents: [claudeAgent],
+        hookManager: {
+          getMarkerForSession: () => {
+            if (captured && !queued) {
+              queued = true;
+              queueMicrotask(() =>
+                sessionManager.updateSession(id, {
+                  status: "idle",
+                  attentionType: null,
+                  pendingTool: null,
+                  lastActivityAt: new Date().toISOString(),
+                }),
+              );
+            }
+            return marker;
+          },
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      expect(queued).toBe(true);
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+    });
+
+    // A capture is evidence about the pane it read. When the session is
+    // rebound to another pane while tmux answers, the fold built from that
+    // capture is about the wrong pane and must not be written. Here it would
+    // retire a stale permission marker on the old pane's idle composer.
+    it("drops the fold when the session is rebound to another pane mid-capture", async () => {
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        lastActivityAt: new Date(Date.now() - 5_000).toISOString(),
+      });
+      mockCapturePane = async () => {
+        sessionManager.setTmuxPane(id, "%2");
+        return IDLE_COMPOSER;
+      };
+      const deps = makeDeps(sessionManager, {
+        agents: [{ ...claudeAgent, ambiguousPermissionMarker: false }],
+        hookManager: {
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      const session = sessionManager.getSession(id)!;
+      expect(session.tmuxPane).toBe("%2");
+      expect(session.status).toBe("waiting");
+      expect(session.attentionType).toBe("permission");
     });
   });
 
@@ -2208,7 +2539,7 @@ describe("reconcileAll", () => {
       const deps = makeDeps(sessionManager, {
         agents: [claudeAgent],
         hookManager: {
-          getMarkerForSession: () => permissionMarker(5 * 60_000),
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
           getMarkersByAgentAndPid: () => [],
         },
       });
@@ -2252,7 +2583,7 @@ describe("reconcileAll", () => {
       const deps = makeDeps(sessionManager, {
         agents: [claudeAgent],
         hookManager: {
-          getMarkerForSession: () => permissionMarker(5 * 60_000),
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
           getMarkersByAgentAndPid: () => [],
         },
       });
@@ -2278,7 +2609,7 @@ describe("reconcileAll", () => {
       const deps = makeDeps(sessionManager, {
         agents: [{ ...claudeAgent, ambiguousPermissionMarker: false }],
         hookManager: {
-          getMarkerForSession: () => permissionMarker(5 * 60_000),
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
           getMarkersByAgentAndPid: () => [],
         },
       });
@@ -2310,7 +2641,7 @@ describe("reconcileAll", () => {
       const deps = makeDeps(sessionManager, {
         agents: [claudeAgent],
         hookManager: {
-          getMarkerForSession: () => permissionMarker(2 * 60_000),
+          getMarkerForSession: fixedMarker(permissionMarker(2 * 60_000)),
           getMarkersByAgentAndPid: () => [],
         },
       });
@@ -2632,6 +2963,139 @@ describe("reconcileAll", () => {
       expect(session.pendingTool).toBeNull();
     });
 
+    // Same `active` -> idle net as the native stale-pane loop, so the same
+    // ASCII `*` frame must not end a live turn here either.
+    it("pane-tracked Claude: keeps a working row working on the * spinner frame", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      mockCapturePane = async () =>
+        ["⎿  $ bun test", "* Ruminating… (1m 35s · ↓ 2.3k tokens)", "❯"].join(
+          "\n",
+        );
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "working",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane({ paneTitle: "✳ Claude Code" })] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("working");
+    });
+
+    // The no-hooks Bash path end to end. The pane rules put the row at
+    // `waiting/permission` with `pendingTool: "Bash"`, the user approves, and
+    // `detectToolExecution` promotes it to `working` while the shell child
+    // runs, keeping the tool name. No transcript is read for this row, so
+    // nothing ever clears `pendingTool`. Once the command finishes and the turn
+    // ends, the pane's `active` must still end the row.
+    it("pane-tracked Claude: a no-hooks Bash row goes idle after the command finishes and the turn ends", async () => {
+      mockDetectPaneState = realDetectPaneState!;
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+      const pane = fakePane({ paneTitle: "✳ Claude Code" });
+      const at = (now: number) => makeDeps(sessionManager, { now: () => now });
+
+      // Approved: the command is running as a shell child of Claude.
+      mockCapturePane = async () =>
+        ["● Running the build.", "* Ruminating… (4s)", "❯"].join("\n");
+      await reconcileAll(
+        at(Date.now()),
+        makeSnapshot({
+          processes: [fakeProcess()],
+          panes: [pane],
+          processTree: { findShellDescendants: () => [4242] },
+        }),
+      );
+      let session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("working");
+      expect(session.pendingTool).toBe("Bash");
+
+      // The command finished and the turn ended: no shell child, and the pane
+      // shows Claude's post-turn line over an empty composer.
+      mockCapturePane = async () =>
+        [
+          "● Build finished.",
+          "✻ Baked for 41s · done 4:10 AM",
+          "─".repeat(80),
+          "❯ ",
+          "─".repeat(80),
+        ].join("\n");
+      await reconcileAll(
+        at(Date.now() + 2 * 60_000),
+        makeSnapshot({ processes: [fakeProcess()], panes: [pane] }),
+      );
+      session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+    });
+
+    it("pane-tracked Claude: idles a working row on active once pendingTool clears", async () => {
+      mockDetectPaneState = async () => ({
+        state: "active",
+        attentionType: null,
+        pendingTool: null,
+      });
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "working",
+        pendingTool: null,
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane()] }),
+      );
+
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
+    });
+
+    // On a waiting row `pendingTool` names the tool the prompt asked about,
+    // not one in flight. `active` is the only thing that ever clears an
+    // answered prompt in no-hooks mode, so it must not be held on that field.
+    it("pane-tracked Claude: still clears an answered prompt whose row carries a pendingTool", async () => {
+      mockDetectPaneState = async () => ({
+        state: "active",
+        attentionType: null,
+        pendingTool: null,
+      });
+
+      const id = makeSession(sessionManager, {
+        agentType: "claude",
+        trackingMode: "pane",
+        status: "waiting",
+        attentionType: "permission",
+        pendingTool: "Bash",
+        tmuxPane: "%1",
+        lastActivityAt: TWO_MINUTES_AGO,
+      });
+
+      await reconcileAll(
+        makeDeps(sessionManager),
+        makeSnapshot({ panes: [fakePane()] }),
+      );
+
+      const session = sessionManager.getSession(id)!;
+      expect(session.status).toBe("idle");
+      expect(session.pendingTool).toBeNull();
+    });
+
     // The arm re-detects every tick past the 30s guard, so the branch must be
     // gated on the current status: an unconditional write would churn
     // `lastActivityAt` and reorder the picker on every scan.
@@ -2896,7 +3360,7 @@ describe("reconcileAll", () => {
       await reconcileAll(
         makeDeps(sessionManager, {
           hookManager: {
-            getMarkerForSession: () => ({
+            getMarkerForSession: fixedMarker({
               agent_type: "codex",
               pid: 1,
               tty: "/dev/ttys002",
@@ -3837,11 +4301,12 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () =>
+          getMarkerForSession: fixedMarker(
             mkNativeMarker(id, {
               state: "waiting_permission",
               state_timestamp: Date.now() / 1000,
             }),
+          ),
           getMarkersByAgentAndPid: () => [],
         },
         agents: [],
@@ -3866,11 +4331,12 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () =>
+          getMarkerForSession: fixedMarker(
             mkNativeMarker(id, {
               state: "idle",
               state_timestamp: Date.now() / 1000,
             }),
+          ),
           getMarkersByAgentAndPid: () => [],
         },
         agents: [],
@@ -3896,11 +4362,12 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () =>
+          getMarkerForSession: fixedMarker(
             mkNativeMarker(id, {
               state: "waiting_permission",
               state_timestamp: Date.now() / 1000 - 5,
             }),
+          ),
           getMarkersByAgentAndPid: () => [],
         },
         agents: [],
@@ -3924,7 +4391,7 @@ describe("native cascade (Claude + Codex)", () => {
     await reconcileAll(
       makeDeps(sessionManager, {
         hookManager: {
-          getMarkerForSession: () => ({
+          getMarkerForSession: fixedMarker({
             agent_type: "codex",
             pid: 12345,
             session_id: id,
@@ -3952,9 +4419,11 @@ describe("native cascade (Claude + Codex)", () => {
   });
 
   it("pane-tracked Claude routes through the pane reconciler (native cascade arm skips it)", async () => {
+    // No pending tool: a `working` row with one keeps working on `active`
+    // (the in-flight-tool veto), which is not what this test is about.
     const id = setupPaneTrackedClaude("%50", 99999, undefined, {
       attentionType: "permission",
-      pendingTool: "Bash",
+      pendingTool: null,
       lastActivityAt: "2026-05-17T10:00:00.000Z",
     });
 
