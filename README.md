@@ -708,7 +708,7 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Move group            | <kbd>J</kbd> / <kbd>K</kbd>                                                        | Reorder group down / up (persisted)                                                                                    |
 | Move group top/bottom | <kbd><</kbd> / <kbd>></kbd>                                                        | Pin group to top / bottom                                                                                              |
 | Collapse/expand all   | <kbd>z</kbd><kbd>M</kbd> / <kbd>z</kbd><kbd>R</kbd> or <kbd>-</kbd> / <kbd>=</kbd> | Collapse or expand all groups                                                                                          |
-| Hide idle             | <kbd>f</kbd>                                                                       | Toggle hiding idle sessions; the `needs attention` band stays visible                                                                                            |
+| Stopped only          | <kbd>f</kbd>                                                                       | Show idle and waiting sessions; hide working sessions                                                                                            |
 | Cycle prompt          | <kbd>p</kbd>                                                                       | Prompt display for the `summary`/`prompt` cell: inline → own row → off                                                 |
 | Cycle group-by        | <kbd>b</kbd>                                                                       | Cycle through group-by modes                                                                                           |
 | Help                  | <kbd>?</kbd>                                                                       | Show keyboard shortcuts overlay                                                                                        |
@@ -890,7 +890,7 @@ Pass an empty string to clear a side: `ccmux config set columns.row2.left ""`.
 | `pr`      | `short`/`full`        | `full`       | Open PRs for the branch (`#25`/`PR #25`)                                                 |
 | `summary` | —                     | —            | The agent's own summary of the session, falling back to the last prompt (truncated)      |
 
-`summary` is the default subtitle cell, and shows what the agent says it is doing. Claude Code, Codex, Copilot, Cursor, OpenCode and oh-my-pi each keep a generated summary in their tmux pane title; the column reads that through a per-agent rule that drops the status glyph, the spinner frame and the app name, so what lands on the row is the summary alone. Every other agent writes its cwd, its own state or a static app name there, and for those the cell falls back to the last prompt. A pane title equal to the machine's own hostname is never shown either: that is the seed tmux gives a pane whose agent never set a title. Never both on one line.
+`summary` is the default subtitle cell, and shows what the agent says it is doing. Claude Code, Codex, Copilot, Cursor, OpenCode and oh-my-pi each keep a generated summary in their tmux pane title; the column reads that through a per-agent rule that drops the status glyph, the spinner frame and the app name, so what lands on the row is the summary alone. Codex titles may also include a branch and context, usage, or rate-limit fields after the project; those fields do not replace the thread name. A project-only Codex title and any unfamiliar extended title fall back to the last prompt. Every other agent writes its cwd, its own state or a static app name there, and for those the cell falls back to the last prompt. A pane title equal to the machine's own hostname is never shown either: that is the seed tmux gives a pane whose agent never set a title. Never both on one line.
 
 `prompt` is unchanged and still shows the raw last prompt. To keep it as the subtitle, name it in the column config:
 
@@ -905,7 +905,7 @@ The `project` cell keeps the checkout path and branch in every grouping, includi
 
 Status badges keep completion, invoke success/failure/cancellation, background agents, and subagent activity distinct. `iconStyle` and the `status` column's `icon`, `short`, and `full` modes remain supported; defaults expand with the available width. Attention reasons sit beside the task text, so a pending permission does not replace the summary or search match.
 
-Waiting sessions move into a pinned `needs attention` band above the groups, oldest wait first. They appear once, retain repo and tmux session identity, and return to their group when the wait ends. The band disappears when empty and stays expanded through collapse-all. With grouping off, a `sessions` header ends the band so the rows below it do not read as waiting. Search still filters sessions; `f` never removes a waiting row. Each header counts its own remaining rows. To keep waiting sessions in their own groups instead, run `ccmux config set attentionBand false`. It applies the next time the picker or sidebar opens; ones already open keep the setting they started with.
+Waiting sessions move into a pinned `needs attention` band above the groups, oldest wait first. They appear once, retain repo and tmux session identity, and return to their group when the wait ends. The band disappears when empty and stays expanded through collapse-all. With grouping off, a `sessions` header ends the band so the rows below it do not read as waiting. Search still filters sessions; `f` shows idle and waiting sessions while hiding working sessions. Each header counts its own remaining rows. To keep waiting sessions in their own groups instead, run `ccmux config set attentionBand false`. It applies the next time the picker or sidebar opens; ones already open keep the setting they started with.
 
 Project headers that unambiguously identify one repo show `main + N worktrees`, based only on the local worktree list; a repo with only its main checkout shows nothing. Facts are omitted when the complete phrase cannot fit. Cwd/tmux groups, mixed-repo headers, and the attention band have no repo facts. Collapsed activity counts take priority over optional facts when space is tight. These read-only counts refresh on opening, on reconnect (`R`), when session membership changes which repos are shown, and every 30 seconds while connected. Previous counts stay visible during a refresh or a connection blip.
 
@@ -1286,3 +1286,7 @@ This outputs a startup waterfall and periodic runtime stats (FPS, memo recompute
 ## 📄 License
 
 MIT
+
+### Persistent session labels
+
+Set `tmux set-option -p -t %PANE @ccmux_title "region task"` to keep a sidebar label independent of agent-generated terminal titles. Clear the option with `tmux set-option -pu -t %PANE @ccmux_title`. Terminal title metrics continue updating normally.

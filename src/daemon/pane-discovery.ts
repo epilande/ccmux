@@ -88,6 +88,7 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
           "#{pane_current_command}",
           "#{pane_current_path}",
           "#{window_id}",
+          "#{@ccmux_title}",
         ].join(PANE_FIELD_SEP),
       ),
       {
@@ -140,6 +141,7 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
       currentCommand,
       currentPath,
       windowId,
+      displayName,
     ] = line.split(PANE_FIELD_SEP);
 
     const panePid = parseInt(panePidStr, 10);
@@ -157,6 +159,7 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
     if (!isNaN(panePid) && paneId) {
       panes.push({
         paneId,
+        displayName: displayName?.trim() || undefined,
         windowId: windowId || undefined,
         panePid,
         sessionName,
@@ -173,6 +176,21 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
     }
   }
 
+  const locations = new Map<string, TmuxPane[]>();
+  for (const pane of panes) {
+    const group = locations.get(pane.paneId) ?? [];
+    group.push(pane);
+    locations.set(pane.paneId, group);
+  }
+  for (const pane of panes) {
+    pane.locations = locations
+      .get(pane.paneId)!
+      .map(({ sessionName, windowIndex, target }) => ({
+        sessionName,
+        windowIndex,
+        target,
+      }));
+  }
   return { panes, noServer: null };
 }
 

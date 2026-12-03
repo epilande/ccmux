@@ -309,7 +309,15 @@ export interface ProcessInfo {
  * Session with computed tmuxTarget for API responses
  * tmuxTarget is derived from paneId using the daemon's pane cache
  */
+export interface TmuxLocation {
+  sessionName: string;
+  windowIndex: number;
+  target: string;
+}
+
 export interface EnrichedSession extends Session {
+  tmuxLocations?: TmuxLocation[];
+  tmuxWindowIndex?: number | null;
   /** tmux target for switching (e.g., "session:window.pane") - computed from paneId */
   tmuxTarget: string | null;
   /** The pane's current working directory (preferred over log-derived cwd) */
@@ -404,12 +412,14 @@ export interface PendingHandoffSummary {
  * Tmux pane info
  */
 export interface TmuxPane {
+  displayName?: string;
   paneId: string;
   /** Stable window ID, independent of session names and window renumbering. */
   windowId?: string;
   panePid: number;
   sessionName: string;
   windowIndex: number;
+  locations?: TmuxLocation[];
   paneIndex: number;
   target: string;
   /** TTY device for this pane (e.g., "/dev/ttys061") */

@@ -1,3 +1,4 @@
+import type { ClaudeNativeBusy } from "./claude-native-busy";
 import { statSync } from "node:fs";
 import { basename, relative, isAbsolute, resolve } from "node:path";
 import {
@@ -589,6 +590,7 @@ function paneSummaryOf(
   session: Session,
   paneInfo: TmuxPane | null | undefined,
 ): string | null {
+  if (paneInfo?.displayName) return paneInfo.displayName.toLowerCase();
   return summaryFromPaneTitle(
     session.agentType,
     paneInfo?.paneTitle ?? null,
@@ -606,6 +608,23 @@ export class DaemonServer {
   private heartbeatInterval: Timer | null = null;
   private prSweepInterval: Timer | null = null;
   private getPaneCache: PaneCacheGetter;
+  private claudeNativeBusy?: ClaudeNativeBusy;
+  private lastPaneEnrichment = new Map<string, string>();
+
+  setClaudeNativeBusy(source: ClaudeNativeBusy): void {
+    this.claudeNativeBusy = source;
+  }
+
+  private paneEnrichmentKey(
+    session: Session,
+    pane: TmuxPane | null | undefined,
+  ): string {
+    return JSON.stringify([
+      pane?.target ?? null,
+      pane?.locations ?? null,
+      this.claudeNativeBusy?.isBusy(session) ?? false,
+    ]);
+  }
   private getAgentByType: AgentLookup;
   private visibleSessions = new Set<string>();
   /**
@@ -1076,6 +1095,11 @@ export class DaemonServer {
 
     return {
       ...session,
+      status: this.claudeNativeBusy?.isBusy(session)
+        ? "working"
+        : session.status,
+      tmuxWindowIndex: paneInfo?.windowIndex ?? null,
+      tmuxLocations: paneInfo?.locations,
       tmuxTarget,
       paneCwd,
       paneTitle: paneInfo?.paneTitle ?? null,
@@ -1152,6 +1176,13 @@ export class DaemonServer {
    */
   private recordBroadcast(session: Session): void {
     const paneCache = this.getPaneCache();
+    this.lastPaneEnrichment.set(
+      session.id,
+      this.paneEnrichmentKey(
+        session,
+        session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
+      ),
+    );
     this.lastPaneSummary.set(
       session.id,
       paneSummaryOf(
@@ -1200,10 +1231,20 @@ export class DaemonServer {
         session,
         session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
       );
+      const key = this.paneEnrichmentKey(
+        session,
+        session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
+      );
+      const previousKey = this.lastPaneEnrichment.get(session.id);
+      this.lastPaneEnrichment.set(session.id, key);
       const had = this.lastPaneSummary.has(session.id);
       const previous = this.lastPaneSummary.get(session.id) ?? null;
       this.lastPaneSummary.set(session.id, summary);
-      if (had && previous !== summary) {
+      if (
+        had &&
+        (previous !== summary ||
+          (previousKey !== undefined && previousKey !== key))
+      ) {
         void this.rebroadcastSession(session.id);
       }
     }
@@ -4106,6 +4147,7 @@ export class DaemonServer {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
           this.lastPaneSummary.delete(session.id);
+          this.lastPaneEnrichment.delete(session.id);
           return {
             type: "session_removed",
             timestamp,
@@ -4121,6 +4163,7 @@ export class DaemonServer {
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
           this.lastPaneSummary.delete(sessionId);
+          this.lastPaneEnrichment.delete(sessionId);
           return {
             type: "session_removed",
             timestamp,

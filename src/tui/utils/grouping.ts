@@ -261,6 +261,8 @@ export function sortGroups(
   groups: GroupEntry[],
   pinnedGroups: string[],
   byScore = false,
+  compareUnpinned: (a: GroupEntry, b: GroupEntry) => number = (a, b) =>
+    a.key.localeCompare(b.key),
 ): GroupEntry[] {
   const pinnedSet = new Set(pinnedGroups);
   const pinned: GroupEntry[] = [];
@@ -279,8 +281,7 @@ export function sortGroups(
     (a, b) => pinnedGroups.indexOf(a.key) - pinnedGroups.indexOf(b.key),
   );
 
-  // Unpinned: alphabetical (stable order unaffected by session status changes)
-  unpinned.sort((a, b) => a.key.localeCompare(b.key));
+  unpinned.sort(compareUnpinned);
 
   const ordered = [...pinned, ...unpinned];
   if (byScore) {
@@ -289,6 +290,55 @@ export function sortGroups(
     ordered.sort((a, b) => best(b) - best(a));
   }
   return ordered;
+}
+
+function compareTmuxWindowGroups(a: GroupEntry, b: GroupEntry): number {
+  const aWindow = /^([^:]+):(\d+)$/.exec(a.key);
+  const bWindow = /^([^:]+):(\d+)$/.exec(b.key);
+  if (!aWindow || !bWindow) return a.key.localeCompare(b.key);
+  return (
+    aWindow[1]!.localeCompare(bWindow[1]!) ||
+    Number(aWindow[2]) - Number(bWindow[2])
+  );
+}
+
+export function sidebarWindowLocation(
+  session: EnrichedSession,
+  sidebarSession?: string | null,
+): { sessionName: string; windowIndex: number } | null {
+  const location = session.tmuxLocations?.find((item) => item.sessionName === sidebarSession);
+  if (location) return location;
+  const target = /^([^:]+):(\d+)\.\d+$/.exec(session.tmuxTarget ?? "");
+  if (!target) return null;
+  return { sessionName: target[1]!, windowIndex: session.tmuxWindowIndex ?? Number(target[2]) };
+}
+
+function sortWindowsWithinSessions(
+  rows: FilteredSession[],
+  sidebarSession?: string | null,
+): void {
+  const sessions = new Map<
+    string,
+    { positions: number[]; windows: { row: FilteredSession; index: number }[] }
+  >();
+  for (const [position, row] of rows.entries()) {
+    const location = sidebarWindowLocation(row.session, sidebarSession);
+    if (!location) continue;
+    const name = location.sessionName;
+    let session = sessions.get(name);
+    if (!session) {
+      session = { positions: [], windows: [] };
+      sessions.set(name, session);
+    }
+    session.positions.push(position);
+    session.windows.push({ row, index: location.windowIndex });
+  }
+  for (const { positions, windows } of sessions.values()) {
+    windows.sort((a, b) => a.index - b.index);
+    for (const [i, position] of positions.entries()) {
+      rows[position] = windows[i]!.row;
+    }
+  }
 }
 
 /**
@@ -304,6 +354,8 @@ export function buildFlatItems(
   isSearching: boolean,
   pinnedGroups: string[] = [],
   attentionBand = true,
+  sidebar = false,
+  sidebarSession?: string | null,
 ): FlatItem[] {
   const waitingStartedAt = (fs: FilteredSession): number => {
     const parsed = Date.parse(
@@ -313,9 +365,12 @@ export function buildFlatItems(
   };
   const inBand = (fs: FilteredSession) =>
     attentionBand && fs.session.status === "waiting";
-  const waiting = filtered
-    .filter(inBand)
-    .sort((a, b) => waitingStartedAt(a) - waitingStartedAt(b));
+  const waiting = filtered.filter(inBand);
+  if (!sidebar || !isSearching) {
+    waiting.sort((a, b) => waitingStartedAt(a) - waitingStartedAt(b));
+  }
+  const sortWindows = sidebar && !isSearching;
+  if (sortWindows) sortWindowsWithinSessions(waiting, sidebarSession);
   const rest = filtered.filter((fs) => !inBand(fs));
   const items: FlatItem[] = [];
   if (waiting.length) {
@@ -335,6 +390,7 @@ export function buildFlatItems(
       });
   }
   if (groupBy === "none") {
+    if (sortWindows) sortWindowsWithinSessions(rest, sidebarSession);
     if (waiting.length && rest.length) {
       items.push({
         type: "header",
@@ -360,8 +416,10 @@ export function buildFlatItems(
     groupSessions(rest, groupBy),
     pinnedGroups,
     isSearching,
+    sortWindows && groupBy === "window" ? compareTmuxWindowGroups : undefined,
   );
   for (const { key, members } of sorted) {
+    if (sortWindows) sortWindowsWithinSessions(members, sidebarSession);
     const isCollapsed = !isSearching && collapsed.has(key);
     const repoRoot = groupRepoRoot(members, groupBy);
     const tmuxName = (fs: FilteredSession) =>

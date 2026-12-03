@@ -3511,14 +3511,10 @@ describe("App fork (F / context menu)", () => {
     }
   });
 
-  it("leaves bare f as the hide-idle filter", async () => {
-    // Asserting only "no fork was sent" would pass just as happily if `f`
-    // became a no-op, which is the regression this test exists to catch. The
-    // row is idle, so the filter's effect is visible: it disappears, and
-    // comes back on a second press.
+  it("uses bare f to filter working sessions", async () => {
     const { bodies, restore } = captureSpawn();
     try {
-      await renderWithSession();
+      await renderWithSession({}, { status: "working" });
       expect(setup.captureCharFrame()).toContain("myapp");
 
       setup.mockInput.pressKey("f");
@@ -9361,7 +9357,7 @@ describe("App worktree counts scope", () => {
     };
   }
 
-  it("does not refetch counts while a search or hide-idle narrows the list", async () => {
+  it("does not refetch counts while filters narrow the list", async () => {
     const { requests, restore } = mockCountsFetch();
     try {
       await renderApp(120, 20, { groupBy: "project" });
@@ -9373,7 +9369,7 @@ describe("App worktree counts scope", () => {
             project: "alpha",
             cwd: "/code/alpha",
             mainRepoRoot: "/code/alpha",
-            status: "idle",
+            status: "working",
           }),
           mockEnrichedSession({
             id: "s2",
@@ -9394,13 +9390,12 @@ describe("App worktree counts scope", () => {
         "/code/beta",
       ]);
 
-      // hide-idle drops the alpha row, leaving one of the two repos with
-      // nothing visible.
       setup.mockInput.pressKey("f");
       await setup.renderOnce();
       await new Promise((resolve) => setTimeout(resolve, 0));
       await setup.renderOnce();
       expect(requests).toHaveLength(1);
+      expect(setup.captureCharFrame()).not.toContain("alpha");
 
       // A query that matches only beta narrows it again.
       setup.mockInput.pressKey("/");

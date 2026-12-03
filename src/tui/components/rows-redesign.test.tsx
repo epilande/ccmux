@@ -186,7 +186,7 @@ describe("rows redesign", () => {
     });
   }
 
-  it("keeps the selected session across band moves and hide-idle, with factual group actions", () => {
+  it("keeps the selected session across band moves and filters working rows", () => {
     const store = createTUIStore({ groupBy: "project" });
     const a = make("a").session;
     const b = make("b").session;
@@ -196,7 +196,10 @@ describe("rows redesign", () => {
     store.actions.updateSession({ ...selected, status: "waiting" });
     expect(store.selectedSession()?.id).toBe(selected.id);
     expect(store.selectedIndex()).toBe(1);
-    store.actions.toggleHideIdle();
+    store.actions.toggleStoppedOnly();
+    expect(store.flatItems()).toHaveLength(4);
+    const other = selected.id === a.id ? b : a;
+    store.actions.updateSession({ ...other, status: "working" });
     expect(store.flatItems()).toHaveLength(2);
     store.actions.setSelectedIndex(0);
     expect(store.selectedGroupSessions().map((session) => session.id)).toEqual([
@@ -204,7 +207,7 @@ describe("rows redesign", () => {
     ]);
     store.actions.toggleGroupCollapse(NEEDS_YOU_GROUP_KEY);
     expect(store.flatItems()).toHaveLength(2);
-    store.actions.toggleHideIdle();
+    store.actions.toggleStoppedOnly();
     store.actions.updateSession({ ...selected, status: "idle" });
     expect(
       store.flatItems().some((item) => item.groupKey === NEEDS_YOU_GROUP_KEY),
@@ -364,7 +367,12 @@ describe("rows redesign", () => {
         );
         await setup.renderOnce();
         const frame = setup.captureCharFrame();
-        expect(frame).toContain("wt:fix+");
+        if (width === 30) {
+          expect(frame).toContain("1.");
+          expect(frame).toContain("wt:f~+");
+        } else {
+          expect(frame).toContain("wt:fix+");
+        }
         expect(frame).toContain("#25");
         if (width > 30) {
           expect(frame).toContain("Repair rendering");

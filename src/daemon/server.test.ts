@@ -1,3 +1,5 @@
+import { ClaudeNativeBusy } from "./claude-native-busy";
+import { ProcessTree } from "./process-tree";
 import {
   describe,
   it,
@@ -918,8 +920,35 @@ describe("DaemonServer", () => {
 
       const enriched = await internals.enrichSession(session);
 
-      expect(enriched.summary).toBe("Wire up the summary column");
+      expect(enriched.summary).toBe("wire up the summary column");
       expect(enriched.paneTitle).toBe("✳ Wire up the summary column");
+    });
+
+    it("keeps an explicit label while terminal metrics update", async () => {
+      const paneCache = new Map<string, TmuxPane>();
+      paneCache.set(
+        "%1",
+        fakePane({
+          displayName: "Tula BACKUPS",
+          paneTitle: "Russian task | 90%",
+        }),
+      );
+      const { internals } = createServer(undefined, paneCache);
+      const session = fakeSession("s1", "%1");
+      session.agentType = "codex";
+      expect((await internals.enrichSession(session)).summary).toBe(
+        "tula backups",
+      );
+      paneCache.set(
+        "%1",
+        fakePane({
+          displayName: "Tula BACKUPS",
+          paneTitle: "Changed task | 85%",
+        }),
+      );
+      const updated = await internals.enrichSession(session);
+      expect(updated.summary).toBe("tula backups");
+      expect(updated.paneTitle).toBe("Changed task | 85%");
     });
 
     it("ships a null summary for an agent with no rule", async () => {
@@ -10132,7 +10161,7 @@ describe("syncPaneSummaries", () => {
         }),
       );
     };
-    return { server, events, setTitle, manager, internals };
+    return { server, events, setTitle, manager, internals, cache };
   }
 
   const drain = () => new Promise((r) => setTimeout(r, 50));
@@ -10150,6 +10179,75 @@ describe("syncPaneSummaries", () => {
     }
     await drain();
   }
+
+  it("broadcasts renumber and native overlay changes without tracked-state transitions", async () => {
+    const { server, events, manager, cache } = await setup("✳ Same title");
+    const uuid = "2eb02976-404c-4c55-97ff-a8ca4376fda1";
+    manager.setNativeSessionId("claude_pane1", uuid);
+    await settle(events);
+    events.length = 0;
+    const busy = new ClaudeNativeBusy();
+    server.setClaudeNativeBusy(busy);
+    server.syncPaneSummaries();
+    cache.set("%1", {
+      ...cache.get("%1")!,
+      windowIndex: 9,
+      target: "work:9.0",
+    });
+    server.syncPaneSummaries();
+    await settle(events, 1);
+    expect(
+      (events.at(-1) as import("../types/events").SessionUpdatedEvent).session
+        .tmuxWindowIndex,
+    ).toBe(9);
+    const now = Date.now();
+    const pane = cache.get("%1")!;
+    busy.update(
+      [
+        {
+          pid: 42,
+          sessionId: uuid,
+          startedAt: now - 10000,
+          kind: "interactive",
+          status: "busy",
+        },
+      ],
+      [
+        {
+          pid: 42,
+          command: "claude",
+          agentType: "claude",
+          tty: pane.tty,
+          cwd: pane.currentPath,
+          startTime: now - 10000,
+        },
+      ],
+      [pane],
+      ProcessTree.fromPsOutput(
+        `PID PPID COMM\n${pane.panePid} 1 fish\n42 ${pane.panePid} claude\n`,
+      ),
+    );
+    server.syncPaneSummaries();
+    await settle(events, 2);
+    expect(
+      (events.at(-1) as import("../types/events").SessionUpdatedEvent).session
+        .status,
+    ).toBe("working");
+    expect(manager.getSession("claude_pane1")?.status).toBe("idle");
+    const attentionGeneration =
+      manager.getSession("claude_pane1")?.attentionGeneration;
+    busy.clear();
+    server.syncPaneSummaries();
+    await settle(events, 3);
+    expect(
+      (events.at(-1) as import("../types/events").SessionUpdatedEvent).session
+        .status,
+    ).toBe("idle");
+    expect(manager.getSession("claude_pane1")?.attentionGeneration).toBe(
+      attentionGeneration,
+    );
+    expect(events).toHaveLength(3);
+  });
 
   it("records the first reading without broadcasting", async () => {
     // The `init` or `session_created` that made the row visible already
@@ -10320,7 +10418,7 @@ describe("syncPaneSummaries", () => {
     // Skipping the bookkeeping is the point, not a compromise: the recorded
     // value still says "✳ One", so the next sync that HAS someone to tell
     // ships the whole accumulated change in one broadcast.
-    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("One");
+    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("one");
 
     internals.sseClients.set("client-0", {
       id: "client-0",
@@ -10329,6 +10427,6 @@ describe("syncPaneSummaries", () => {
     server.syncPaneSummaries();
     await settle(events, 1);
     expect(events).toHaveLength(1);
-    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("Three");
+    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("three");
   });
 });

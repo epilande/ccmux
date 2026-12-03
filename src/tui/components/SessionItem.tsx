@@ -55,6 +55,7 @@ import {
   truncateHighlighted,
 } from "../utils/format";
 import { Text } from "./Text";
+import { sidebarWindowLocation } from "../utils/grouping";
 
 export interface SessionItemHighlights {
   project?: string | null;
@@ -95,6 +96,7 @@ interface SessionItemProps {
   breakpoints?: BreakpointConfig;
   dimmed?: boolean;
   sidebar?: boolean;
+  sidebarTmuxSession?: string | null;
   ageFadeAfter?: number;
   needsYou?: boolean;
   sharedTmuxSession?: string;
@@ -323,6 +325,8 @@ interface FieldRenderContext {
   dimmed?: boolean;
   ageFaded?: boolean;
   sidebar?: boolean;
+  sidebarTmuxSession?: string | null;
+  windowLabel: string;
   transcriptSnippet?: string;
   matchSource?: MatchSource;
   agentColor: string;
@@ -871,6 +875,11 @@ const RowRender: Component<{
       <Show when={(props.leadingIndent ?? 0) > 0}>
         <box width={props.leadingIndent} />
       </Show>
+      <Show when={props.rowIndex === 1 && props.ctx.windowLabel}>
+        <Text flexShrink={0} fg={theme.subtext}>
+          {props.ctx.windowLabel}
+        </Text>
+      </Show>
       <For each={props.row.left}>
         {(entry) => (
           <FieldCell
@@ -944,10 +953,16 @@ const RowRender: Component<{
 export const SessionItem: Component<SessionItemProps> = (props) => {
   const { tick } = useTick();
   const dims = useSharedTerminalDimensions();
+  const windowLabel = () => {
+    if (!props.sidebar) return "";
+    const index = sidebarWindowLocation(props.session, props.sidebarTmuxSession)?.windowIndex
+      ?? props.session.tmuxWindowIndex;
+    return index === null || index === undefined ? "" : `${index}.`;
+  };
   const effectiveWidth = () =>
     props.showPreview
       ? Math.floor((dims().width * (100 - props.previewWidth)) / 100)
-      : dims().width;
+      : dims().width - (windowLabel() ? displayWidth(windowLabel()) + 1 : 0);
 
   // The layout normally arrives pre-resolved from SessionList; the
   // fallback covers direct mounts (tests) and matches what SessionList
@@ -1163,6 +1178,9 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     },
     get sidebar() {
       return props.sidebar;
+    },
+    get windowLabel() {
+      return windowLabel();
     },
     get transcriptSnippet() {
       return props.transcriptSnippet;

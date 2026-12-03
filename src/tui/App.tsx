@@ -125,6 +125,10 @@ import {
   createSidebarWidthPersister,
   WIDTH_SETTLE_MS,
 } from "./utils/sidebar-width";
+import {
+  fetchWindowState,
+  fetchSidebarSessionName,
+} from "./utils/tmux-window-state";
 import { createWindowVisibility } from "./utils/window-visibility";
 import { createFlashScheduler } from "./utils/pane-flash";
 import { createIdleGcScheduler } from "./utils/idle-gc";
@@ -152,7 +156,7 @@ interface AppProps {
   groupBy?: GroupBy;
   collapsedGroups?: string[];
   pinnedGroups?: string[];
-  hideIdle?: boolean;
+  stoppedOnly?: boolean;
   promptDisplay?: PromptDisplay;
   persistent?: boolean;
   sidebar?: boolean;
@@ -308,6 +312,9 @@ export function App(props: AppProps) {
   // Both operands are fixed for the component's lifetime, so this is a plain
   // constant, not a reactive accessor.
   const reviewEnabled = !props.sidebar && hunkAtLaunch;
+  const [sidebarTmuxSession, setSidebarTmuxSession] = createSignal<
+    string | null
+  >(null);
   const store = createTUIStore({
     initialPreview: props.initialPreview,
     iconStyle: props.iconStyle,
@@ -323,9 +330,10 @@ export function App(props: AppProps) {
     groupBy: props.groupBy,
     collapsedGroups: props.collapsedGroups,
     pinnedGroups: props.pinnedGroups,
-    hideIdle: props.hideIdle,
+    stoppedOnly: props.stoppedOnly,
     promptDisplay: props.promptDisplay,
     sidebar: props.sidebar,
+    sidebarTmuxSession,
     lastSpawnAgent: props.lastSpawnAgent,
   });
   markStartup("store_created");
@@ -3310,7 +3318,18 @@ export function App(props: AppProps) {
   // keypresses in the sidebar (the heal for the suppressed-event case, since a
   // keypress means someone is looking at it), and the 30s safety poll inside
   // the primitive (catches an attach/detach that changed no dimension).
-  const visibility = props.sidebar ? createWindowVisibility() : null;
+  const visibility = props.sidebar
+    ? createWindowVisibility({
+        fetch: async () => {
+          const [state, name] = await Promise.all([
+            fetchWindowState(),
+            fetchSidebarSessionName(),
+          ]);
+          setSidebarTmuxSession(name);
+          return state;
+        },
+      })
+    : null;
   const isVisible = (): boolean => visibility?.visible() ?? true;
 
   let sseClient: SSEClient | null = null;
@@ -4085,7 +4104,7 @@ export function App(props: AppProps) {
             else store.actions.showToast(forkRefusalReason(sessionToFork));
           }
         } else {
-          store.actions.toggleHideIdle();
+          store.actions.toggleStoppedOnly();
         }
         event.preventDefault();
         break;
@@ -4229,12 +4248,12 @@ export function App(props: AppProps) {
         <Header
           sessionCount={store.filteredSessions().length}
           totalCount={
-            store.state.hideIdle ||
+            store.state.stoppedOnly ||
             (store.state.searchMode && store.state.searchQuery)
               ? store.sortedSessions().length
               : undefined
           }
-          hideIdle={store.state.hideIdle}
+          stoppedOnly={store.state.stoppedOnly}
           connectionState={store.state.connectionState}
           daemonDegraded={store.state.daemonHealth.degraded}
           dimmed={store.state.previewFocused}
@@ -4284,7 +4303,7 @@ export function App(props: AppProps) {
             items={store.flatItems()}
             // Deliberately NOT the filtered list: the only thing reading it
             // is the worktree-counts scope, which must not move when a
-            // search query or the hide-idle toggle changes.
+            // search query or status filter changes.
             sessions={store.unfilteredSessions()}
             groupBy={store.state.groupBy}
             selectedIndex={store.selectedIndex()}
@@ -4304,6 +4323,7 @@ export function App(props: AppProps) {
             breakpoints={store.state.breakpoints}
             dimmed={store.state.previewFocused}
             sidebar={props.sidebar}
+            sidebarTmuxSession={sidebarTmuxSession()}
             promptDisplay={store.state.promptDisplay}
             loading={!initialDataReceived()}
             socketError={store.state.tmuxSocketError}

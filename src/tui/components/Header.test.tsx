@@ -13,7 +13,7 @@ afterEach(() => {
 async function renderHeader(props: {
   sessionCount?: number;
   totalCount?: number;
-  hideIdle?: boolean;
+  stoppedOnly?: boolean;
   connectionState?: ConnectionState;
   daemonDegraded?: boolean;
   dimmed?: boolean;
@@ -25,7 +25,7 @@ async function renderHeader(props: {
       <Header
         sessionCount={props.sessionCount ?? 5}
         totalCount={props.totalCount}
-        hideIdle={props.hideIdle}
+        stoppedOnly={props.stoppedOnly}
         connectionState={props.connectionState ?? "connected"}
         daemonDegraded={props.daemonDegraded}
         dimmed={props.dimmed}
@@ -56,14 +56,14 @@ describe("Header", () => {
     expect(frame).not.toContain("/");
   });
 
-  it("shows active indicator when hideIdle", async () => {
-    const frame = await renderHeader({ hideIdle: true });
-    expect(frame).toContain("[active]");
+  it("shows stopped indicator when stoppedOnly", async () => {
+    const frame = await renderHeader({ stoppedOnly: true });
+    expect(frame).toContain("[stopped]");
   });
 
-  it("hides active indicator by default", async () => {
-    const frame = await renderHeader({ hideIdle: false });
-    expect(frame).not.toContain("[active]");
+  it("hides the stopped indicator by default", async () => {
+    const frame = await renderHeader({ stoppedOnly: false });
+    expect(frame).not.toContain("[stopped]");
   });
 
   it("shows the in-flight invoke count when nonzero", async () => {

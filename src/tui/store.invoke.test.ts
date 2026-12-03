@@ -126,12 +126,11 @@ describe("store invoke synthesis", () => {
     expect(store.invocationInFlightCount()).toBe(0);
   });
 
-  it("a finished invoke row survives the hideIdle filter during linger", () => {
-    const store = createTUIStore({ groupBy: "none", hideIdle: true });
+  it("a finished invoke row survives the stoppedOnly filter during linger", () => {
+    const store = createTUIStore({ groupBy: "none", stoppedOnly: true });
     store.actions.startInvocation(startEvent());
     store.actions.finishInvocation(finishEvent({ status: "succeeded" }));
-    // hideIdle drops idle+null rows; the finished invoke row sets
-    // attentionState so it stays visible through its linger window.
+    // Finished invoke rows remain visible through their linger window.
     const visibleIds = store.filteredSessions().map((fs) => fs.session.id);
     expect(visibleIds).toContain("inv_abcd");
   });

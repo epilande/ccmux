@@ -19,14 +19,14 @@ describe("summaryFromPaneTitle", () => {
 
     it("takes the summary after the idle glyph", () => {
       expect(claude("✳ Add dark mode toggle to settings")).toBe(
-        "Add dark mode toggle to settings",
+        "add dark mode toggle to settings",
       );
     });
 
     it("takes the summary after the braille spinner shown while working", () => {
       expect(claude("⠂ cache-invalidation-fix")).toBe("cache-invalidation-fix");
       expect(claude("⣾ Fix pagination off-by-one")).toBe(
-        "Fix pagination off-by-one",
+        "fix pagination off-by-one",
       );
     });
 
@@ -69,8 +69,35 @@ describe("summaryFromPaneTitle", () => {
     it("takes the thread name before the project", () => {
       expect(codex("lab-tests | probe-codex-x7")).toBe("lab-tests");
       expect(codex("Resolve Git conflicts, suggest Ops | probe-codex-x7")).toBe(
-        "Resolve Git conflicts, suggest Ops",
+        "resolve git conflicts, suggest ops",
       );
+      expect(codex("Исправить Номер Окна На 6 | probe-codex-x7")).toBe(
+        "исправить номер окна на 6",
+      );
+    });
+
+    it("takes the thread name before optional branch and limit fields", () => {
+      expect(codex("Fix metrics | sample-project | dev | Context 81% left | weekly 85% left | 3.44M used")).toBe("fix metrics");
+      expect(codex("⠙ Fix metrics | sample-project | dev | Context 81% left | weekly 85% left | 3.44M used")).toBe("fix metrics");
+      expect(codex("[ ! ] Action Required | Fix metrics | sample-project | dev | Context 81% left | weekly 85% left | 3.44M used")).toBe("fix metrics");
+      expect(codex("⠙ [ ! ] Action Required | Fix metrics | sample-project | weekly 85% left")).toBe("fix metrics");
+      expect(codex("[ . ] Action Required | Fix metrics | sample-project | Context 81% left")).toBe("fix metrics");
+      expect(codex("● ⠋ Fix metrics ⠙ | sample-project | weekly 85% left")).toBe("fix metrics");
+      expect(codex("Fix metrics | sample-project | 3K used")).toBe("fix metrics");
+      expect(codex("Fix metrics | sample-project | feature/fix | 5h 75% left")).toBe("fix metrics");
+      expect(codex("Fix metrics | probe-codex-x7 | main")).toBe("fix metrics");
+      expect(codex("[ ! ] Action Required | Fix metrics | probe-codex-x7 | feature/fix")).toBe("fix metrics");
+    });
+
+    it("does not use a project-only legacy title as a thread name", () => {
+      expect(summaryFromPaneTitle("codex", "sample-project | dev | Context 81% left | weekly 85% left", "/tmp/sample-project", HOST)).toBeNull();
+      expect(codex("probe-codex-x7 | probe-codex-x7 | main")).toBeNull();
+    });
+
+    it("rejects unfamiliar limit fields", () => {
+      expect(codex("Fix metrics | sample-project | dev | unknown 85% left")).toBeNull();
+      expect(codex("Fix metrics | sample-project | dev | Context 81% left | unknown 85% left")).toBeNull();
+      expect(codex("Fix metrics | sample-project | dev | weekly 85% left | unknown 85% left")).toBeNull();
     });
 
     it("takes the thread name after the spinner shown while working", () => {
@@ -157,14 +184,14 @@ describe("summaryFromPaneTitle", () => {
 
     it("takes the summary before the app-name suffix", () => {
       expect(copilot("Implement Hello Function - GitHub Copilot")).toBe(
-        "Implement Hello Function",
+        "implement hello function",
       );
     });
 
     it("keeps a dash inside the summary itself", () => {
       expect(
         copilot("Fix the off-by-one - and its test - GitHub Copilot"),
-      ).toBe("Fix the off-by-one - and its test");
+      ).toBe("fix the off-by-one - and its test");
     });
 
     it("reads the bare app name as no summary", () => {
@@ -181,7 +208,7 @@ describe("summaryFromPaneTitle", () => {
       summaryFromPaneTitle("cursor", title, "/tmp/probe-cursor", host);
 
     it("takes the bare summary, which cursor writes unadorned", () => {
-      expect(cursor("Hello Bot")).toBe("Hello Bot");
+      expect(cursor("Hello Bot")).toBe("hello bot");
     });
 
     it("reads the app name it shows before the first turn as no summary", () => {
@@ -222,7 +249,7 @@ describe("summaryFromPaneTitle", () => {
     it("keeps a real summary that carries a slash or a tilde", () => {
       // The path guards are anchored, so a slash mid-string and a leading
       // tilde that is not a path both survive.
-      expect(cursor("Fix src/foo.ts import")).toBe("Fix src/foo.ts import");
+      expect(cursor("Fix src/foo.ts import")).toBe("fix src/foo.ts import");
       expect(cursor("~50 lines of drift")).toBe("~50 lines of drift");
     });
   });
@@ -233,13 +260,13 @@ describe("summaryFromPaneTitle", () => {
 
     it("takes the summary after the prompt prefix", () => {
       expect(omp("π > Say hello and nothing else")).toBe(
-        "Say hello and nothing else",
+        "say hello and nothing else",
       );
     });
 
     it("takes the summary after the spinner frame shown while working", () => {
       expect(omp("π ⠧ Say hello and nothing else")).toBe(
-        "Say hello and nothing else",
+        "say hello and nothing else",
       );
     });
 
@@ -259,7 +286,7 @@ describe("summaryFromPaneTitle", () => {
       summaryFromPaneTitle("opencode", title, "/tmp/probe-opencode", HOST);
 
     it("takes the summary after the session-title prefix", () => {
-      expect(opencode("OC | Banana request")).toBe("Banana request");
+      expect(opencode("OC | Banana request")).toBe("banana request");
     });
 
     it("reads the app name it shows before the first turn as no summary", () => {
@@ -288,7 +315,7 @@ describe("summaryFromPaneTitle", () => {
           "/tmp/p",
           HOST,
         ),
-      ).toBe("Wire up the summary column");
+      ).toBe("wire up the summary column");
     });
 
     it("collapses tabs and runs of whitespace", () => {
@@ -299,7 +326,7 @@ describe("summaryFromPaneTitle", () => {
           "/tmp/p",
           HOST,
         ),
-      ).toBe("Fix the scroll math");
+      ).toBe("fix the scroll math");
     });
 
     it("strips the controls stripAnsi leaves behind", () => {
@@ -314,7 +341,7 @@ describe("summaryFromPaneTitle", () => {
           "/tmp/p",
           HOST,
         ),
-      ).toBe("Fix the scroll math");
+      ).toBe("fix the scroll math");
     });
 
     it("caps a long title before any rule runs", () => {
@@ -411,7 +438,7 @@ describe("summaryFromPaneTitle", () => {
         summaryFromPaneTitle("claude", title, "/tmp/p", HOST);
       for (let i = 0; i < 5; i++) {
         expect(claude("✳ Wire up the summary column")).toBe(
-          "Wire up the summary column",
+          "wire up the summary column",
         );
       }
     });

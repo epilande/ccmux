@@ -6,7 +6,7 @@ import { Text } from "./Text";
 interface HeaderProps {
   sessionCount: number;
   totalCount?: number;
-  hideIdle?: boolean;
+  stoppedOnly?: boolean;
   connectionState: ConnectionState;
   /** Daemon scans have been failing long enough to serve stale state;
    *  surfaces a warning segment when true. */
@@ -43,7 +43,7 @@ export const Header: Component<HeaderProps> = (props) => {
           ({props.sessionCount}
           {props.totalCount != null ? `/${props.totalCount}` : ""})
         </Text>
-        {props.hideIdle && <Text fg={c(theme.yellow)}> [active]</Text>}
+        {props.stoppedOnly && <Text fg={c(theme.yellow)}> [stopped]</Text>}
         {props.invokeInFlight ? (
           <Text fg={c(theme.peach)}> · {props.invokeInFlight} invoking</Text>
         ) : null}

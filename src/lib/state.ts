@@ -19,6 +19,7 @@ export interface UIState {
    *  once for migration: a persisted `showPrompt: false` maps to
    *  `promptDisplay: "off"` until the next `p` press writes `promptDisplay`. */
   showPrompt?: boolean;
+  stoppedOnly?: boolean;
   hideIdle?: boolean;
   groupBy?: GroupBy;
   /** Agent last spawned from the picker's new-session dialog. Persisted

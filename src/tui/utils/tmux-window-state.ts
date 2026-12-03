@@ -67,3 +67,24 @@ export async function fetchWindowState(): Promise<WindowState> {
     return UNKNOWN_WINDOW_STATE;
   }
 }
+
+export async function fetchSidebarSessionName(): Promise<string | null> {
+  const sessionId = process.env.TMUX?.split(",").at(-1);
+  if (!sessionId || !/^\d+$/.test(sessionId)) return null;
+  try {
+    const proc = Bun.spawn(
+      tmuxArgv(
+        "display-message",
+        "-p",
+        "-t",
+        `$${sessionId}`,
+        "#{session_name}",
+      ),
+      { stdout: "pipe", stderr: "ignore" },
+    );
+    const name = (await new Response(proc.stdout).text()).trim();
+    return (await proc.exited) === 0 && name ? name : null;
+  } catch {
+    return null;
+  }
+}

@@ -109,7 +109,7 @@ export function createPickerCommand(): Command {
           groupBy: uiState.groupBy ?? prefs.groupBy,
           collapsedGroups: uiState.collapsedGroups,
           pinnedGroups: uiState.pinnedGroups,
-          hideIdle: uiState.hideIdle,
+          stoppedOnly: uiState.stoppedOnly ?? uiState.hideIdle,
           promptDisplay: resolvePromptDisplay(uiState, prefs.promptDisplay),
           persistent,
           lastSpawnAgent: uiState.lastSpawnAgent,

@@ -37,7 +37,7 @@ const leftGroups = (reviewable?: boolean): Group[] => [
       // something new from nothing, `N` starts it from a PR or an issue.
       { key: "N", desc: "Start from a PR or issue" },
       { key: "/", desc: "Search" },
-      { key: "f", desc: "Toggle hide idle" },
+      { key: "f", desc: "Toggle stopped only" },
       { key: "F", desc: "Fork session" },
       { key: "p", desc: "Cycle prompt (inline/row/off)" },
       { key: "b", desc: "Cycle group-by mode" },

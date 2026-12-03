@@ -25,6 +25,7 @@ import {
   resolveExistingLogPath,
   type CodexLinkCandidate,
 } from "./binder";
+import { ClaudeNativeBusy, readClaudeNativeAgents } from "./claude-native-busy";
 import { SessionManager } from "./sessions";
 import { ClaudeBackgroundSource } from "./sources/claude-background";
 import { LogWatcher } from "./watcher";
@@ -203,6 +204,7 @@ export class Daemon {
   private lastLinkPassError: Map<string, string> = new Map();
   /** Cache of tmux panes, updated during periodic scan */
   private paneCache: Map<string, TmuxPane> = new Map();
+  private claudeNativeBusy = new ClaudeNativeBusy();
   private hookManager = new HookManager();
   private versionResolver = new VersionResolver();
   private attentionTracker = new AttentionTracker();
@@ -318,6 +320,8 @@ export class Daemon {
       (sessionId) => this.notifyRetract(sessionId),
       () => this.scanHealth.snapshot(),
     );
+
+    this.server.setClaudeNativeBusy(this.claudeNativeBusy);
 
     this.hookManager.setContext({
       sessionManager: this.sessionManager,
@@ -595,11 +599,13 @@ export class Daemon {
       // cycle) instead of reading as "every pane vanished". A genuine
       // no-server condition still yields []. Hysteresis in cleanup is the
       // backstop for anything that slips through.
-      const [processes, paneScan, processTree] = await Promise.all([
-        discoverAgentProcessesOrThrow(this.agents),
-        scanTmuxPanesOrThrow(),
-        ProcessTree.build(),
-      ]);
+      const [processes, paneScan, processTree, nativeAgents] =
+        await Promise.all([
+          discoverAgentProcessesOrThrow(this.agents),
+          scanTmuxPanesOrThrow(),
+          ProcessTree.build(),
+          readClaudeNativeAgents(),
+        ]);
       const panes = paneScan.panes;
       this.statusBar?.updatePanes(panes, paneScan.noServer !== null);
       if (paneScan.noServer) this.recordNoTmuxServer(paneScan.noServer);
@@ -609,6 +615,7 @@ export class Daemon {
       for (const pane of panes) {
         this.paneCache.set(pane.paneId, pane);
       }
+      this.claudeNativeBusy.update(nativeAgents, processes, panes, processTree);
       this.latestProcessTree = processTree;
       // The live caches above supersede the boot fallbacks; drop them so
       // a later empty paneCache re-lists panes instead of reusing the
@@ -684,6 +691,8 @@ export class Daemon {
       this.recordScanSuccess();
     } catch (error) {
       DaemonPerf.scanEnd(scanStartNs);
+      this.claudeNativeBusy.clear();
+      this.server.syncPaneSummaries();
       this.recordScanFailure(error);
     }
   }

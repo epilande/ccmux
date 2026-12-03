@@ -963,8 +963,40 @@ async function reconcilePaneTrackedAgentSession(
   }
 
   const resolved = evaluateCascade(sources);
+  if (
+    session.agentType === "codex" &&
+    session.logPath &&
+    resolved.status === "idle" &&
+    ruleMatch?.status === "working" &&
+    !sources.some((source) => source.name === "marker")
+  ) {
+    const { lastActivityAt, status } = session;
+    const visible = await capturePane(pane.paneId, 0);
+    if (
+      session.status !== status ||
+      session.lastActivityAt !== lastActivityAt ||
+      deps.hookManager.getMarkerForSession(session)
+    ) {
+      return;
+    }
+    if (
+      showsWorkingCodexFooter(visible) &&
+      matchTerminalRule(visible, agent)?.status === "working"
+    ) {
+      resolved.status = "working";
+    }
+  }
   const update: Partial<SessionState> = { ...metadata, ...resolved };
   deps.sessionManager.updateSession(session.id, update);
+}
+
+function showsWorkingCodexFooter(visible: string): boolean {
+  const lines = visible.trimEnd().split("\n");
+  const composer = lines.findLastIndex((line) => /^\s*[›❯](?:\s|$)/.test(line));
+  const end = composer === -1 ? lines.length : composer;
+  const footer =
+    /^\s*•\s+(?:Working|Reviewing approval request) \((?:\d+[hms]\s*)+• (?:esc|ctrl\+c) to interrupt\)(?:\s*·.*)?\s*$/i;
+  return lines.slice(Math.max(0, end - 5), end).some((line) => footer.test(line));
 }
 
 /**

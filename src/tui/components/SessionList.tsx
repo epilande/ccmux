@@ -80,6 +80,7 @@ interface SessionListProps {
   ageFadeAfter?: number;
   connectionState?: string;
   sidebar?: boolean;
+  sidebarTmuxSession?: string | null;
   /** Prompt display mode (cycled by the `p` key): inline, own row, or off. */
   promptDisplay?: PromptDisplay;
   /** Height of the wrapped prompt block, in lines. 0 (the default) is off. */
@@ -602,6 +603,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
         promptBlock={promptBlock(item.filteredSession.session)}
         dimmed={props.dimmed}
         sidebar={props.sidebar}
+        sidebarTmuxSession={props.sidebarTmuxSession}
         needsYou={item.groupKey === NEEDS_YOU_GROUP_KEY}
         sharedTmuxSession={item.sharedTmuxSession}
         ageFadeAfter={props.ageFadeAfter}

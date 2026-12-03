@@ -10,6 +10,7 @@ import {
   scrollTarget,
   sortGroups,
   groupSessions,
+  NEEDS_YOU_GROUP_KEY,
   type FilteredSession,
   type GroupEntry,
 } from "./grouping";
@@ -251,6 +252,91 @@ describe("computeStatusSummary", () => {
 });
 
 describe("buildFlatItems", () => {
+  it("orders sidebar window groups naturally across tmux sessions", () => {
+    const rows = [
+      ["alpha:11.0", "idle"],
+      ["beta:11.0", "idle"],
+      ["alpha:2.0", "idle"],
+      ["beta:2.0", "idle"],
+      ["alpha:1.0", "idle"],
+      ["beta:1.0", "idle"],
+      ["alpha:7.0", "waiting"],
+    ] as const;
+    const filtered = rows.map(([tmuxTarget, status]) =>
+      toFiltered(
+        mockSession({
+          tmuxTarget,
+          status,
+          attentionType: status === "waiting" ? "permission" : null,
+        }),
+      ),
+    );
+
+    const items = buildFlatItems(
+      filtered,
+      "window",
+      new Set(),
+      false,
+      [],
+      true,
+      true,
+    );
+    expect(
+      items
+        .filter((item) => item.type === "header")
+        .map((item) => item.groupKey),
+    ).toEqual([
+      NEEDS_YOU_GROUP_KEY,
+      "alpha:1",
+      "alpha:2",
+      "alpha:11",
+      "beta:1",
+      "beta:2",
+      "beta:11",
+    ]);
+  });
+
+  it("orders sidebar windows within each tmux session and attention block", () => {
+    const scenarios = [
+      ["alpha:10.0", "waiting"],
+      ["beta:12.0", "waiting"],
+      ["alpha:3.0", "waiting"],
+      ["beta:2.0", "waiting"],
+      ["alpha:11.0", "idle"],
+      ["beta:21.0", "idle"],
+      ["alpha:4.0", "working"],
+      ["alpha:2.0", "idle"],
+      ["beta:9.0", "working"],
+    ] as const;
+    const rows = scenarios.map(([target, status]) =>
+      toFiltered(mockSession({
+        tmuxTarget: target,
+        status,
+        attentionType: status === "waiting" ? "permission" : null,
+      })),
+    );
+    const targets = (searching = false) =>
+      buildFlatItems(rows, "session", new Set(), searching, [], true, true)
+        .flatMap((item) => item.type === "header"
+          ? [item.label]
+          : [item.filteredSession.session.tmuxTarget]);
+
+    expect(targets()).toEqual([
+      "needs attention", "alpha:3.0", "beta:2.0", "alpha:10.0", "beta:12.0",
+      "alpha", "alpha:2.0", "alpha:4.0", "alpha:11.0",
+      "beta", "beta:9.0", "beta:21.0",
+    ]);
+    expect(targets(true)).toEqual([
+      "needs attention", "alpha:10.0", "beta:12.0", "alpha:3.0", "beta:2.0",
+      "alpha", "alpha:11.0", "alpha:4.0", "alpha:2.0",
+      "beta", "beta:21.0", "beta:9.0",
+    ]);
+    rows[2] = toFiltered(mockSession({ tmuxTarget: "alpha:3.0", status: "idle" }));
+    expect(targets().filter((label) => label?.startsWith("alpha"))).toEqual([
+      "alpha:10.0", "alpha", "alpha:2.0", "alpha:3.0", "alpha:4.0", "alpha:11.0",
+    ]);
+  });
+
   it("returns flat session list when groupBy is none", () => {
     const sessions = [
       toFiltered(mockSession({ id: "a" })),

@@ -1336,6 +1336,54 @@ describe("reconcileAll", () => {
     });
   });
 
+  it("recovers linked Codex activity from the live footer without overriding a permission wait", async () => {
+    const id = makeSession(sessionManager, {
+      agentType: "codex",
+      trackingMode: "pane",
+      tmuxPane: "%2",
+      status: "idle",
+    });
+    sessionManager.setLogPath(id, "/tmp/ccmux-fixture-rollout.jsonl");
+    const deps = makeDeps(sessionManager, {
+      agents: BUILTIN_AGENTS.filter((agent) => agent.name === "codex"),
+      logAdapters: new Map([["codex", {} as LogAdapter]]),
+      getLogFileMtime: () => Date.now(),
+    });
+    const snapshot = makeSnapshot({ panes: [fakePane({ paneId: "%2" })] });
+    const progress = "• Reviewing approval request (6m 34s • esc to interrupt)";
+    const idleScreen = "• Worked for 6m 34s\n\n› Ask Codex to do anything";
+    let visible = idleScreen;
+    mockCapturePane = async (_pane, history) =>
+      history === 0 ? visible : `${progress}\n${visible}`;
+
+    await reconcileAll(deps, snapshot);
+    expect(sessionManager.getSession(id)?.status).toBe("idle");
+
+    visible = [progress, ...Array<string>(6).fill("Tool output"), idleScreen].join(
+      "\n",
+    );
+    await reconcileAll(deps, snapshot);
+    expect(sessionManager.getSession(id)?.status).toBe("idle");
+
+    visible = `${progress}\n  └ $ command\n\n› Ask Codex to do anything`;
+    await reconcileAll(deps, snapshot);
+    expect(sessionManager.getSession(id)?.status).toBe("working");
+
+    visible = `${progress}\nWould you like to run the following command?\n\n› 1. Yes, proceed`;
+    await reconcileAll(deps, snapshot);
+    expect(sessionManager.getSession(id)?.status).toBe("waiting");
+    expect(sessionManager.getSession(id)?.attentionType).toBe("permission");
+
+    sessionManager.updateSession(id, {
+      status: "idle",
+      attentionType: null,
+      pendingTool: null,
+    });
+    visible = idleScreen;
+    await reconcileAll(deps, snapshot);
+    expect(sessionManager.getSession(id)?.status).toBe("idle");
+  });
+
   describe("windowActivity gating for reconcilePaneTrackedAgentSession", () => {
     // Pins the capturePane / matchTerminalRule amortization keyed by
     // `TmuxPane.windowActivity`. Marker and log sources still flow through

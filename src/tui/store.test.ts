@@ -688,13 +688,13 @@ describe("store", () => {
   });
 
   describe("unfilteredSessions", () => {
-    it("keeps its identity across search and hide-idle changes", () => {
+    it("keeps its identity across search and status filter changes", () => {
       const store = createTUIStore({ groupBy: "project" });
       store.actions.setSessions([
         createMockSession({
           id: "alpha",
           project: "alpha",
-          status: "idle",
+          status: "working",
           mainRepoRoot: "/code/alpha",
         }),
         createMockSession({
@@ -716,7 +716,7 @@ describe("store", () => {
       expect(store.unfilteredSessions()).toBe(before);
 
       store.actions.setSearchQuery("");
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       expect(store.filteredSessions().length).toBe(1);
       expect(store.unfilteredSessions()).toBe(before);
     });
@@ -742,26 +742,26 @@ describe("store", () => {
     });
   });
 
-  describe("hideIdle", () => {
+  describe("stoppedOnly", () => {
     it("should default to false", () => {
       const store = createTUIStore();
-      expect(store.state.hideIdle).toBe(false);
+      expect(store.state.stoppedOnly).toBe(false);
     });
 
-    it("should accept hideIdle option", () => {
-      const store = createTUIStore({ hideIdle: true });
-      expect(store.state.hideIdle).toBe(true);
+    it("should accept stoppedOnly option", () => {
+      const store = createTUIStore({ stoppedOnly: true });
+      expect(store.state.stoppedOnly).toBe(true);
     });
 
-    it("should toggle hideIdle state", () => {
+    it("should toggle stoppedOnly state", () => {
       const store = createTUIStore();
-      store.actions.toggleHideIdle();
-      expect(store.state.hideIdle).toBe(true);
-      store.actions.toggleHideIdle();
-      expect(store.state.hideIdle).toBe(false);
+      store.actions.toggleStoppedOnly();
+      expect(store.state.stoppedOnly).toBe(true);
+      store.actions.toggleStoppedOnly();
+      expect(store.state.stoppedOnly).toBe(false);
     });
 
-    it("should filter out idle sessions when enabled", () => {
+    it("should keep idle and waiting sessions and hide working sessions", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
         createMockSession({ id: "s1", status: "idle" }),
@@ -771,14 +771,14 @@ describe("store", () => {
 
       expect(store.filteredSessions().length).toBe(3);
 
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       const filtered = store.filteredSessions();
       expect(filtered.length).toBe(2);
-      expect(filtered.map((f) => f.session.id)).toEqual(["s3", "s2"]);
+      expect(filtered.map((f) => f.session.id)).toEqual(["s3", "s1"]);
     });
 
     it("should show all sessions when disabled", () => {
-      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+      const store = createTUIStore({ groupBy: "none", stoppedOnly: true });
       store.actions.setSessions([
         createMockSession({ id: "s1", status: "idle" }),
         createMockSession({ id: "s2", status: "working" }),
@@ -786,12 +786,12 @@ describe("store", () => {
 
       expect(store.filteredSessions().length).toBe(1);
 
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       expect(store.filteredSessions().length).toBe(2);
     });
 
-    it("should keep unread sessions visible when hiding idle", () => {
-      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+    it("should keep idle sessions visible regardless of attention state", () => {
+      const store = createTUIStore({ groupBy: "none", stoppedOnly: true });
       store.actions.setSessions([
         createMockSession({
           id: "s1",
@@ -804,7 +804,7 @@ describe("store", () => {
 
       const filtered = store.filteredSessions();
       expect(filtered.length).toBe(2);
-      expect(filtered.map((f) => f.session.id)).toEqual(["s1", "s3"]);
+      expect(filtered.map((f) => f.session.id)).toEqual(["s1", "s2"]);
     });
 
     it("should compose with search", () => {
@@ -819,11 +819,11 @@ describe("store", () => {
         }),
       ]);
 
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       store.actions.setSearchQuery("my-app");
       const filtered = store.filteredSessions();
       expect(filtered.length).toBe(1);
-      expect(filtered[0].session.id).toBe("s2");
+      expect(filtered[0].session.id).toBe("s1");
     });
 
     it("should reset selection when toggling", () => {
@@ -836,11 +836,11 @@ describe("store", () => {
       store.actions.setSelectedIndex(0);
       expect(store.state.selectedSessionId).toBe("s1");
 
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       expect(store.state.selectedSessionId).toBeNull();
     });
 
-    it("should persist hideIdle state", async () => {
+    it("should persist stoppedOnly state", async () => {
       const persisted: Record<string, unknown>[] = [];
       const store = createTUIStore({
         onPersistState: (updates) => {
@@ -848,18 +848,18 @@ describe("store", () => {
         },
       });
 
-      store.actions.toggleHideIdle();
-      expect(store.state.hideIdle).toBe(true);
+      store.actions.toggleStoppedOnly();
+      expect(store.state.stoppedOnly).toBe(true);
 
       // Wait for debounced persistence (300ms)
       await waitForDebounce();
-      expect(persisted).toContainEqual({ hideIdle: true });
+      expect(persisted).toContainEqual({ stoppedOnly: true });
 
-      store.actions.toggleHideIdle();
-      expect(store.state.hideIdle).toBe(false);
+      store.actions.toggleStoppedOnly();
+      expect(store.state.stoppedOnly).toBe(false);
 
       await waitForDebounce();
-      expect(persisted).toContainEqual({ hideIdle: false });
+      expect(persisted).toContainEqual({ stoppedOnly: false });
     });
   });
 
@@ -935,7 +935,7 @@ describe("store", () => {
       const store = createTUIStore({ promptDisplay: "row2" });
       // Legacy showPrompt:true (prompt was on) does not migrate, and an
       // unrelated reload must not clobber the current mode back to a default.
-      store.actions.reloadUIState({ showPrompt: true, hideIdle: true });
+      store.actions.reloadUIState({ showPrompt: true, stoppedOnly: true });
       expect(store.state.promptDisplay).toBe("row2");
     });
   });
@@ -1144,19 +1144,19 @@ describe("store", () => {
       expect(store.selectedSession()).toBeNull();
     });
 
-    it("clears the hidden action target when hide-idle filters a returning wait", () => {
+    it("keeps a returning wait selected when it becomes idle", () => {
       const waiting = createMockSession({
         id: "wait",
         status: "waiting",
         attentionState: null,
       });
-      const store = createTUIStore({ groupBy: "project", hideIdle: true });
+      const store = createTUIStore({ groupBy: "project", stoppedOnly: true });
       store.actions.setSessions([waiting]);
       store.actions.setSelectedIndex(1);
       store.actions.updateSession({ ...waiting, status: "idle" });
-      expect(store.state.selectedSessionId).toBeNull();
-      expect(store.selectedSession()).toBeNull();
-      expect(store.selectedFlatItem()).toBeNull();
+      expect(store.state.selectedSessionId).toBe("wait");
+      expect(store.selectedSession()?.id).toBe("wait");
+      expect(store.selectedFlatItem()).not.toBeNull();
     });
 
     it("moveSelection should navigate correctly", () => {
@@ -3414,11 +3414,13 @@ describe("store", () => {
       expect(store.state.groupBy).toBe("cwd");
     });
 
-    it("reloadUIState updates hideIdle", () => {
+    it("reloadUIState updates stoppedOnly and migrates hideIdle", () => {
       const store = createTUIStore({ sidebar: true });
-      expect(store.state.hideIdle).toBe(false);
+      expect(store.state.stoppedOnly).toBe(false);
       store.actions.reloadUIState({ hideIdle: true });
-      expect(store.state.hideIdle).toBe(true);
+      expect(store.state.stoppedOnly).toBe(true);
+      store.actions.reloadUIState({ stoppedOnly: false, hideIdle: true });
+      expect(store.state.stoppedOnly).toBe(false);
     });
 
     it("reloadUIState updates collapsedGroups", () => {
@@ -3442,7 +3444,7 @@ describe("store", () => {
       const store = createTUIStore({ sidebar: true, groupBy: "project" });
       store.actions.reloadUIState({});
       expect(store.state.groupBy).toBe("project");
-      expect(store.state.hideIdle).toBe(false);
+      expect(store.state.stoppedOnly).toBe(false);
     });
 
     it("reloadUIState does not sync selectedSessionId", () => {
@@ -4567,7 +4569,7 @@ describe("store", () => {
     });
 
     it("carries a pending debounced write to disk with it", async () => {
-      // `f` then `n` Enter inside 300ms: the queued hideIdle would die with
+      // `f` then `n` Enter inside 300ms: the queued stoppedOnly would die with
       // the process, since the picker exits as soon as the spawn lands.
       const persisted: Record<string, unknown>[] = [];
       const store = _createTUIStore({
@@ -4576,10 +4578,10 @@ describe("store", () => {
         },
       });
 
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       await store.actions.setLastSpawnAgent("codex");
 
-      expect(persisted).toEqual([{ hideIdle: true, lastSpawnAgent: "codex" }]);
+      expect(persisted).toEqual([{ stoppedOnly: true, lastSpawnAgent: "codex" }]);
 
       // The queue is now empty, so the cancelled timer can't fire a second,
       // stale write afterwards.
@@ -4601,10 +4603,10 @@ describe("store", () => {
         },
       });
 
-      store.actions.toggleHideIdle();
+      store.actions.toggleStoppedOnly();
       await store.actions.setLastSpawnAgent("codex");
 
-      expect(persisted).toEqual([{ hideIdle: true }]);
+      expect(persisted).toEqual([{ stoppedOnly: true }]);
 
       // And the queue is drained, so the cancelled timer can't fire a stale
       // second write.

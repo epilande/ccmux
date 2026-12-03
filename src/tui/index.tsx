@@ -29,7 +29,7 @@ interface TUIOptions {
   groupBy?: GroupBy;
   collapsedGroups?: string[];
   pinnedGroups?: string[];
-  hideIdle?: boolean;
+  stoppedOnly?: boolean;
   promptDisplay?: PromptDisplay;
   persistent?: boolean;
   sidebar?: boolean;
@@ -89,7 +89,7 @@ export async function launchTUI(options: TUIOptions = {}): Promise<void> {
         groupBy={options.groupBy}
         collapsedGroups={options.collapsedGroups}
         pinnedGroups={options.pinnedGroups}
-        hideIdle={options.hideIdle}
+        stoppedOnly={options.stoppedOnly}
         promptDisplay={options.promptDisplay}
         persistent={options.persistent}
         sidebar={options.sidebar}

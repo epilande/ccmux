@@ -82,6 +82,40 @@ describe("scanTmuxPanesOrThrow", () => {
     expect(await scanTmuxPanesOrThrow()).toEqual({ panes: [], noServer: null });
   });
 
+  it("retains session-specific linked indices and refreshes them after renumber", async () => {
+    const line = (name: string, index: number) =>
+      [
+        "%7",
+        "4242",
+        name,
+        String(index),
+        "0",
+        "/dev/pts/1",
+        "1700000000",
+        "1700000100",
+        "claude",
+        "claude",
+        "/repo",
+        "@12",
+      ].join(PANE_FIELD_SEP);
+    withTmuxResult({
+      exitCode: 0,
+      stdout: `${line("work", 8)}\n${line("linked", 3)}\n`,
+    });
+    const first = (await scanTmuxPanesOrThrow()).panes;
+    expect(first[0].locations).toEqual([
+      { sessionName: "work", windowIndex: 8, target: "work:8.0" },
+      { sessionName: "linked", windowIndex: 3, target: "linked:3.0" },
+    ]);
+    withTmuxResult({
+      exitCode: 0,
+      stdout: `${line("work", 7)}\n${line("linked", 2)}\n`,
+    });
+    const next = (await scanTmuxPanesOrThrow()).panes;
+    expect(next[0].windowId).toBe(first[0].windowId);
+    expect(next[0].locations?.map((item) => item.windowIndex)).toEqual([7, 2]);
+  });
+
   it("gives no reason alongside parsed panes", async () => {
     const line = [
       "%7",
