@@ -209,9 +209,13 @@ describe("mergeRepoFacts", () => {
     next.counts = { ...next.counts!, stale: true };
     expect(mergeRepoFacts([warm("/repo")], [next])[0]).toBe(next);
   });
-  it("holds a repo the answer does not list, every fact stale, only while asked to", () => {
-    const previous = [warm("/repo"), warm("/other", 6)];
-    const merged = mergeRepoFacts(previous, [bare("/repo")], true);
+  it("holds a repo the answer does not list, every fact stale, only when named", () => {
+    const previous = [warm("/repo"), warm("/other", 6), warm("/third")];
+    const merged = mergeRepoFacts(
+      previous,
+      [bare("/repo")],
+      new Set(["/other"]),
+    );
     expect(merged.map((r) => r.repoRoot)).toEqual(["/repo", "/other"]);
     const other = merged[1]!;
     expect(other.worktrees?.value.worktrees).toHaveLength(6);
@@ -228,7 +232,7 @@ describe("mergeRepoFacts", () => {
       mergeRepoFacts(
         [warm("/repo"), bare("/other")],
         [warm("/repo")],
-        true,
+        new Set(["/other"]),
       ).map((r) => r.repoRoot),
     ).toEqual(["/repo"]);
   });
@@ -408,6 +412,33 @@ describe("the hold after a daemon restart", () => {
       // A cleared deadline never fires: the disposed data stays as it was.
       jest.advanceTimersByTime(11_000);
       expect(h.roots()).toEqual(["/repo", "/other"]);
+    } finally {
+      h.close();
+    }
+  });
+  it("stops holding a root once the new daemon has listed it", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      // The new daemon finds /other, then it leaves scope (its last session
+      // exits) inside the window: that is the truth, not a cold cache.
+      await h.answer("B", [bare("/repo"), bare("/other")]);
+      await h.answer("B", [bare("/repo")]);
+      expect(h.roots()).toEqual(["/repo"]);
+    } finally {
+      h.close();
+    }
+  });
+  it("holds only the roots that were on screen before the restart", async () => {
+    const h = restartHarness([warm("/repo")]);
+    try {
+      await h.cache.refresh();
+      // A repo the new daemon brings up for the first time, then drops.
+      await h.answer("B", [warm("/repo", 3, 2), warm("/new", 2, 2)]);
+      await h.answer("B", [warm("/repo", 3, 2)]);
+      expect(h.roots()).toEqual(["/repo"]);
     } finally {
       h.close();
     }

@@ -310,7 +310,7 @@ it("keeps the counts, marked stale, while a restarted daemon's answers come back
   const merged = mergeRepoFacts(
     before,
     [{ repoRoot: "/repo", repoName: "repo" }],
-    true,
+    new Set(["/other"]),
   );
   expect(factsText(merged[0])).toBe("main + 3 worktrees ~");
   setFacts(merged);
