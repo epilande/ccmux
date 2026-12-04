@@ -10,7 +10,9 @@ import {
   badgeText,
   branchPRs,
   createRepoFacts,
+  mergeRepoFacts,
 } from "./repo-facts";
+import type { WireRepoFacts } from "../../daemon/repo-facts";
 import { theme } from "../theme";
 import type { BranchPR } from "../../types/session";
 
@@ -133,6 +135,122 @@ it("does not manufacture associations from a namesake PR in the repository list"
       ],
     ),
   ).toEqual([pr]);
+});
+
+/** A repo as a warm daemon answers it: worktrees, counts and one branch. */
+function warm(root: string, worktrees = 3, updatedAt = 1): WireRepoFacts {
+  return {
+    repoRoot: root,
+    repoName: root.slice(1),
+    worktrees: {
+      value: {
+        repoRoot: root,
+        repoName: root.slice(1),
+        worktrees: Array.from({ length: worktrees }, (_, n) => ({
+          path: `${root}/${n}`,
+          branch: `b${n}`,
+          isMain: n === 0,
+        })),
+      },
+      updatedAt,
+      stale: false,
+    },
+    counts: { value: { prs: 4, issues: 5 }, updatedAt, stale: false },
+    branchPRs: { b1: { value: [pr], updatedAt, stale: false } },
+  };
+}
+/** A repo as a restarted daemon first answers it: its cache is cold. */
+function bare(root: string): WireRepoFacts {
+  return { repoRoot: root, repoName: root.slice(1) };
+}
+
+describe("mergeRepoFacts", () => {
+  it("passes the first answer through untouched", () => {
+    const next = [warm("/repo")];
+    expect(mergeRepoFacts([], next)).toBe(next);
+  });
+  it("keeps each fact a cold daemon has not recomputed yet, marked stale", () => {
+    const previous = [warm("/repo")];
+    const [merged] = mergeRepoFacts(previous, [bare("/repo")]);
+    expect(merged?.worktrees).toEqual({
+      ...previous[0]!.worktrees!,
+      stale: true,
+    });
+    expect(merged?.counts).toEqual({ ...previous[0]!.counts!, stale: true });
+    expect(merged?.branchPRs?.b1).toEqual({
+      ...previous[0]!.branchPRs!.b1!,
+      stale: true,
+    });
+    // The fact on screen is not mutated in place.
+    expect(previous[0]!.worktrees!.stale).toBe(false);
+  });
+  it("takes each fresh fact as soon as it arrives, one key at a time", () => {
+    const previous = mergeRepoFacts([warm("/repo")], [bare("/repo")]);
+    const fresh = warm("/repo", 5, 2);
+    const partial: WireRepoFacts = {
+      ...bare("/repo"),
+      worktrees: fresh.worktrees,
+      branchPRs: { b2: { value: [], updatedAt: 2, stale: false } },
+    };
+    const [merged] = mergeRepoFacts(previous, [partial]);
+    expect(merged?.worktrees).toBe(fresh.worktrees!);
+    expect(merged?.counts?.stale).toBe(true);
+    expect(merged?.branchPRs?.b1?.stale).toBe(true);
+    expect(merged?.branchPRs?.b2).toBe(partial.branchPRs!.b2!);
+    const complete: WireRepoFacts = {
+      ...fresh,
+      branchPRs: { ...fresh.branchPRs, b2: partial.branchPRs!.b2! },
+    };
+    const [settled] = mergeRepoFacts([merged!], [complete]);
+    expect(settled).toBe(complete);
+  });
+  it("keeps a fresh answer's own stale fact as the daemon sent it", () => {
+    const next = warm("/repo", 3, 2);
+    next.counts = { ...next.counts!, stale: true };
+    expect(mergeRepoFacts([warm("/repo")], [next])[0]).toBe(next);
+  });
+  it("leaves a repo the fresh answer no longer lists out", () => {
+    expect(
+      mergeRepoFacts([warm("/repo"), warm("/other")], [warm("/repo")]).map(
+        (r) => r.repoRoot,
+      ),
+    ).toEqual(["/repo"]);
+  });
+});
+
+it("keeps the counts on screen, stale, while a restarted daemon recomputes them", async () => {
+  let answer: WireRepoFacts[] = [warm("/repo")];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({
+      repos: answer,
+      headerPR: true,
+    })) as unknown as typeof fetch);
+  let dispose = () => {};
+  const cache = createRoot((d) => {
+    dispose = d;
+    return createRepoFacts({
+      connected: () => false,
+      sources: () => false,
+      cwd: () => "/repo",
+    });
+  });
+  try {
+    await cache.refresh();
+    expect(cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    answer = [bare("/repo")];
+    await cache.refresh();
+    const held = cache.data().repos[0];
+    expect(held?.worktrees?.value.worktrees).toHaveLength(3);
+    expect(held?.worktrees?.stale).toBe(true);
+    expect(held?.counts?.stale).toBe(true);
+    answer = [warm("/repo", 4, 2)];
+    await cache.refresh();
+    expect(cache.data().repos[0]?.worktrees?.value.worktrees).toHaveLength(4);
+    expect(cache.data().repos[0]?.worktrees?.stale).toBe(false);
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
 });
 
 it("never lets an older poll overwrite a newer applied refresh and ignores disposed requests", async () => {

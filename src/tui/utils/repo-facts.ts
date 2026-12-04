@@ -2,8 +2,64 @@ import { createEffect, createSignal, onCleanup } from "solid-js";
 import { prColorOf } from "../components/session-columns";
 import { theme } from "../theme";
 import { getDaemonUrl } from "../../lib/config";
-import type { RepoFactsResponse, RepoFacts } from "../../daemon/repo-facts";
+import type {
+  RepoFact,
+  RepoFactsResponse,
+  RepoFacts,
+  WireRepoFacts,
+} from "../../daemon/repo-facts";
 import type { BranchPR, EnrichedSession } from "../../types/session";
+
+function staled<T>(fact: RepoFact<T>): RepoFact<T> {
+  return fact.stale ? fact : { ...fact, stale: true };
+}
+
+/**
+ * Fold a fresh `/repo-facts` answer over the facts already on screen.
+ *
+ * A running daemon never deletes a fact it once had (a failed refresh only
+ * marks it stale), so a fact missing from the fresh answer for a repo it
+ * still lists means a NEW daemon whose cache is still cold. Replacing the
+ * data wholesale blanked every count, the group label and the PR badges for
+ * the seconds the new daemon took to recompute them. Each such fact is kept
+ * instead, marked stale (drawn with `~`), until the fresh answer carries it.
+ * There is no expiry: a fact the new daemon can never produce again stays
+ * stale, as a failed refresh leaves it on the daemon itself.
+ */
+export function mergeRepoFacts(
+  previous: WireRepoFacts[],
+  next: WireRepoFacts[],
+): WireRepoFacts[] {
+  if (!previous.length) return next;
+  const before = new Map(previous.map((repo) => [repo.repoRoot, repo]));
+  return next.map((repo) => {
+    const prior = before.get(repo.repoRoot);
+    if (!prior) return repo;
+    const merged: WireRepoFacts = { ...repo };
+    let carried = false;
+    if (!repo.worktrees && prior.worktrees) {
+      merged.worktrees = staled(prior.worktrees);
+      carried = true;
+    }
+    if (!repo.counts && prior.counts) {
+      merged.counts = staled(prior.counts);
+      carried = true;
+    }
+    const branches = Object.entries(prior.branchPRs ?? {}).filter(
+      ([branch]) => !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
+    );
+    if (branches.length) {
+      merged.branchPRs = {
+        ...Object.fromEntries(
+          branches.map(([branch, fact]) => [branch, staled(fact)]),
+        ),
+        ...repo.branchPRs,
+      };
+      carried = true;
+    }
+    return carried ? merged : repo;
+  });
+}
 
 export function createRepoFacts(options: {
   connected: () => boolean;
@@ -46,7 +102,10 @@ export function createRepoFacts(options: {
         // every row a new object to reconcile.
         if (body === appliedBody) return;
         appliedBody = body;
-        setData(next);
+        setData((previous) => ({
+          ...next,
+          repos: mergeRepoFacts(previous.repos, next.repos),
+        }));
       }
     } catch {
       /* An old or unreachable daemon contributes no facts. */
