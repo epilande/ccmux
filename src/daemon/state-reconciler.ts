@@ -258,6 +258,9 @@ async function applyMarkerCascade(
  * the capture evidence about the wrong pane). Primitive copies on purpose:
  * the session object is the store's own and is mutated in place, so holding a
  * reference across an await compares it with itself.
+ *
+ * `resolveNativeClaudeStates` uses it for the same job around its stale-pane
+ * capture: a pane verdict is written only if none of these moved meanwhile.
  */
 function cascadeInputs(
   session: Readonly<Session>,
@@ -638,6 +641,17 @@ function detectToolExecution(
  * pane-tracked arm reads no transcript in `claude-no-hooks` mode, so it has no
  * such veto (see `reconcilePaneTrackedClaudeSession`).
  *
+ * A verdict is dropped when the session moved during its capture, the same
+ * check `applyMarkerCascade` runs. The capture is a tmux round trip, and the
+ * watcher keeps parsing while it runs: a `tool_use` that lands then (the
+ * first entry after a long quiet stretch) sets `pendingTool` and a fresh
+ * `lastActivityAt`, and the capture still shows the pane from before the
+ * spinner drew. Writing its `active` verdict would idle a turn whose tool
+ * just started and fire a false Finished. The check and the writes share one
+ * synchronous continuation after `Promise.all`, so nothing can move the
+ * session between them, and a dropped verdict needs no retry: the next tick
+ * captures again against the session as it now is.
+ *
  * Dead process -> idle. No PID -> mtime safety net.
  */
 async function resolveNativeClaudeStates(
@@ -656,6 +670,7 @@ async function resolveNativeClaudeStates(
     paneId: string;
     wasWorking: boolean;
     toolInFlight: boolean;
+    inputs: string;
   }> = [];
 
   for (const session of deps.sessionManager.getSessions()) {
@@ -722,6 +737,10 @@ async function resolveNativeClaudeStates(
       paneId: session.tmuxPane,
       wasWorking: session.status === "working",
       toolInFlight: session.pendingTool !== null,
+      inputs: cascadeInputs(
+        session,
+        deps.hookManager.getMarkerForSession(session),
+      ),
     });
   }
 
@@ -730,17 +749,33 @@ async function resolveNativeClaudeStates(
   }
 
   const results = await Promise.all(
-    stalePaneSessions.map(async ({ id, paneId, wasWorking, toolInFlight }) => ({
-      id,
-      wasWorking,
-      toolInFlight,
-      detection: await detectPaneState(paneId, paneById.get(paneId)),
-    })),
+    stalePaneSessions.map(
+      async ({ id, paneId, wasWorking, toolInFlight, inputs }) => ({
+        id,
+        wasWorking,
+        toolInFlight,
+        inputs,
+        detection: await detectPaneState(paneId, paneById.get(paneId)),
+      }),
+    ),
   );
 
-  for (const { id, detection, wasWorking, toolInFlight } of results) {
+  // From here to the last write: no await.
+  for (const { id, detection, wasWorking, toolInFlight, inputs } of results) {
     // No verdict (tmux could not capture the pane): leave the row as it is.
     if (!detection) continue;
+    // The session moved while the pane was captured: the verdict describes
+    // the pane before that change. See the doc on this function.
+    const current = deps.sessionManager
+      .getSessions()
+      .find((s) => s.id === id);
+    if (
+      !current ||
+      cascadeInputs(current, deps.hookManager.getMarkerForSession(current)) !==
+        inputs
+    ) {
+      continue;
+    }
     const { state, attentionType, pendingTool } = detection;
     if (state === "plan_approval") {
       deps.sessionManager.updateSession(id, {

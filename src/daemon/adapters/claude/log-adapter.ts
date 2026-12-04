@@ -9,7 +9,7 @@ import {
 } from "../../../lib/config";
 import {
   extractSessionIdFromPath,
-  readLogTail,
+  readLogTailWithOffset,
   readLogIncremental,
   readFirstEntryFacts,
 } from "../../parser";
@@ -181,9 +181,19 @@ export class ClaudeLogAdapter implements LogAdapter {
    * backfill `lastActivityAt` from the last entry when the status machine
    * didn't produce one. Shared by full state derivation and subagent
    * seeding.
+   *
+   * The offset comes from the tail read itself. A second stat after the read
+   * would land past anything appended meanwhile, or past a line that was
+   * half-written when read, and those entries would never be parsed: a lost
+   * `tool_result` or `turn_duration` seeds `working` with a `pendingTool`
+   * that nothing clears, and the stale-pane loop's pending-tool veto then
+   * holds the row at `working` until the next entry arrives.
    */
   private async seedStateFromTail(path: string): Promise<FullDerivation> {
-    const entries = await readLogTail(path, MAX_LOG_ENTRIES);
+    const { entries, endOffset: newOffset } = await readLogTailWithOffset(
+      path,
+      MAX_LOG_ENTRIES,
+    );
     let state = deriveStateFromEntries(entries);
 
     if (entries.length > 0 && !state.lastActivityAt) {
@@ -191,13 +201,6 @@ export class ClaudeLogAdapter implements LogAdapter {
         ...state,
         lastActivityAt: entries[entries.length - 1].timestamp,
       };
-    }
-
-    let newOffset = 0;
-    try {
-      newOffset = Bun.file(path).size;
-    } catch {
-      // Ignore file access errors; offset stays at 0 and next read re-seeds.
     }
 
     return { state, newOffset };
