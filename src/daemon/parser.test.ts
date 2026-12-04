@@ -9,6 +9,7 @@ import {
   extractProjectInfo,
   readLogIncremental,
   readLogTail,
+  readLogTailWithOffset,
   readFirstEntryTimestamp,
   readTranscriptCwd,
 } from "./parser";
@@ -112,6 +113,26 @@ invalid json
       expect(capped.length).toBeGreaterThan(0);
       expect(capped.length).toBeLessThan(50);
       expect(capped[capped.length - 1]).toMatchObject({ uuid: "u99" });
+    });
+
+    it("ends the offset at the last complete line, in bytes", async () => {
+      const path = join(testDir, "tail-offset.jsonl");
+      // Multi-byte content, so a character count would land short.
+      const complete = `${JSON.stringify({ type: "progress", uuid: "é→✻", timestamp: "2024-01-01T00:00:00Z" })}\n`;
+      const partial = line(2).slice(0, 20);
+      await Bun.write(path, line(1) + "\n" + complete + partial);
+
+      const { entries, endOffset } = await readLogTailWithOffset(path, 10);
+      expect(entries).toMatchObject([{ uuid: "u1" }, { uuid: "é→✻" }]);
+      expect(endOffset).toBe(Buffer.byteLength(line(1) + "\n" + complete));
+    });
+
+    it("parses a last line with no trailing newline", async () => {
+      const path = join(testDir, "tail-unterminated.jsonl");
+      await Bun.write(path, line(1) + "\n" + line(2));
+
+      const entries = await readLogTail(path, 10);
+      expect(entries).toMatchObject([{ uuid: "u1" }, { uuid: "u2" }]);
     });
 
     it("returns [] for a zero maxBytes", async () => {

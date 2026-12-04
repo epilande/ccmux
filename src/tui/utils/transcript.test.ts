@@ -130,6 +130,20 @@ describe("readLastAssistantTurn", () => {
     expect(await readLastAssistantTurn(path)).toBe("Here is what I found.");
   });
 
+  // The peek reads at EOF and resumes nothing, so a last reply with no
+  // trailing newline is still the reply.
+  it("reads a final reply that has no trailing newline", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ccmux-transcript-"));
+    const path = join(dir, "session.jsonl");
+    const lines = [
+      userPrompt("research the thing"),
+      assistantText("Here is what I found."),
+    ].map((e) => JSON.stringify(e));
+    writeFileSync(path, lines.join("\n"));
+
+    expect(await readLastAssistantTurn(path)).toBe("Here is what I found.");
+  });
+
   it("returns null for a missing file", async () => {
     expect(await readLastAssistantTurn("/nonexistent/nope.jsonl")).toBe(null);
   });
