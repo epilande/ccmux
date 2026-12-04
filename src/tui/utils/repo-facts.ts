@@ -85,36 +85,16 @@ export function mergeRepoFacts(
 }
 
 /**
- * Whether `next` is a restarted daemon's answer, judged against the last
- * one applied. A running daemon never drops a fact, so a repo that had one
- * and comes back without it can only come from a new daemon, whose cache
- * starts cold. So can an empty answer after one with facts (a caller outside
- * any repo, whose only roots are the sessions' repos, which the new daemon
- * has not found yet); the price is that the last session leaving such a
- * board holds its repo's counts, stale, for one window.
+ * How long after a restarted daemon's first answer a repo missing from the
+ * answers is held.
  *
- * Judged from the answer rather than from the SSE connection: a restart
+ * A restart is told by the answer's `daemonId` changing, not by its content
+ * and not by the SSE connection. Content cannot tell: a running daemon's
+ * empty board looks like a cold one, and a new daemon can answer with the
+ * caller's own repo already warm. The connection cannot either: a restart
  * that takes under the SSE client's grace period never leaves `connected`,
  * and the polls can reach the new daemon before the stream notices.
  */
-function fromRestartedDaemon(
-  last: WireRepoFacts[],
-  next: WireRepoFacts[],
-): boolean {
-  if (!next.length) return last.some((repo) => repo.worktrees || repo.counts);
-  const before = new Map(last.map((repo) => [repo.repoRoot, repo]));
-  return next.some((repo) => {
-    const prior = before.get(repo.repoRoot);
-    return (
-      !!prior &&
-      ((!!prior.worktrees && !repo.worktrees) ||
-        (!!prior.counts && !repo.counts))
-    );
-  });
-}
-
-/** How long after a restarted daemon's first answer a repo missing from
- *  the answers is held. */
 const RESTART_HOLD_MS = 10_000;
 
 export function createRepoFacts(options: {
@@ -123,9 +103,7 @@ export function createRepoFacts(options: {
   cwd: () => string;
   /** A hidden sidebar stops polling and catches up when shown again. */
   visible?: () => boolean;
-  now?: () => number;
 }) {
-  const now = options.now ?? Date.now;
   const [data, setData] = createSignal<RepoFactsResponse>({
     repos: [],
     headerPR: true,
@@ -138,8 +116,9 @@ export function createRepoFacts(options: {
   let holdUntil = 0;
   /** Whether the data on screen holds a repo the last answer did not list. */
   let holding = false;
-  /** The last answer applied, as the daemon sent it (nothing carried). */
-  let answered: WireRepoFacts[] = [];
+  /** Whether an answer has been applied, and which daemon sent the last. */
+  let answeredOnce = false;
+  let daemonId: string | undefined;
   async function refresh(force = false) {
     const current = generation;
     const request = ++requestId;
@@ -162,15 +141,16 @@ export function createRepoFacts(options: {
         Array.isArray(next.repos)
       ) {
         appliedRequest = request;
-        if (fromRestartedDaemon(answered, next.repos))
-          holdUntil = now() + RESTART_HOLD_MS;
-        const hold = now() < holdUntil;
+        if (answeredOnce && next.daemonId !== daemonId)
+          holdUntil = Date.now() + RESTART_HOLD_MS;
+        answeredOnce = true;
+        daemonId = next.daemonId;
+        const hold = Date.now() < holdUntil;
         // Most polls repeat the last answer; an identical one must not hand
         // every row a new object to reconcile. It still has to land once the
         // hold ends, or a held repo would outlive it.
         if (body === appliedBody && (hold || !holding)) return;
         appliedBody = body;
-        answered = next.repos;
         const repos = mergeRepoFacts(data().repos, next.repos, hold);
         holding = repos.length > next.repos.length;
         setData({ ...next, repos });
