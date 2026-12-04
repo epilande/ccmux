@@ -112,13 +112,33 @@ export function createRepoFacts(options: {
   let requestId = 0;
   let appliedRequest = 0;
   let appliedBody = "";
-  /** Until when a repo missing from an answer is held (`mergeRepoFacts`). */
-  let holdUntil = 0;
-  /** Whether the data on screen holds a repo the last answer did not list. */
-  let holding = false;
   /** Whether an answer has been applied, and which daemon sent the last. */
   let answeredOnce = false;
   let daemonId: string | undefined;
+  /** The roots the last applied answer listed. */
+  let listed = new Set<string>();
+  /**
+   * The restart hold's deadline, while one is open (`mergeRepoFacts`). A
+   * one-shot timer of its own rather than a time checked on each answer:
+   * the hold has to end on time with no successful poll after it, while the
+   * daemon is down again, the stream has dropped or a sidebar is hidden.
+   */
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  function endHold() {
+    clearTimeout(holdTimer);
+    holdTimer = undefined;
+  }
+  function openHold() {
+    endHold();
+    holdTimer = setTimeout(() => {
+      holdTimer = undefined;
+      // Whatever the last accepted answer did not list was only held.
+      const current = data();
+      const repos = current.repos.filter((repo) => listed.has(repo.repoRoot));
+      if (repos.length !== current.repos.length) setData({ ...current, repos });
+    }, RESTART_HOLD_MS);
+  }
+  onCleanup(endHold);
   async function refresh(force = false) {
     const current = generation;
     const request = ++requestId;
@@ -141,19 +161,18 @@ export function createRepoFacts(options: {
         Array.isArray(next.repos)
       ) {
         appliedRequest = request;
-        if (answeredOnce && next.daemonId !== daemonId)
-          holdUntil = Date.now() + RESTART_HOLD_MS;
+        if (answeredOnce && next.daemonId !== daemonId) openHold();
         answeredOnce = true;
         daemonId = next.daemonId;
-        const hold = Date.now() < holdUntil;
         // Most polls repeat the last answer; an identical one must not hand
-        // every row a new object to reconcile. It still has to land once the
-        // hold ends, or a held repo would outlive it.
-        if (body === appliedBody && (hold || !holding)) return;
+        // every row a new object to reconcile.
+        if (body === appliedBody) return;
         appliedBody = body;
-        const repos = mergeRepoFacts(data().repos, next.repos, hold);
-        holding = repos.length > next.repos.length;
-        setData({ ...next, repos });
+        listed = new Set(next.repos.map((repo) => repo.repoRoot));
+        setData({
+          ...next,
+          repos: mergeRepoFacts(data().repos, next.repos, !!holdTimer),
+        });
       }
     } catch {
       /* An old or unreachable daemon contributes no facts. */

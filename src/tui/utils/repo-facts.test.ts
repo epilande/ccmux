@@ -282,13 +282,16 @@ it("keeps the counts on screen, stale, while a restarted daemon recomputes them"
  *  leaves `connected`, so the daemon id is what reveals it. */
 function restartHarness(first: WireRepoFacts[], daemonId = "A") {
   jest.useFakeTimers();
-  const state = { answer: first, daemonId };
-  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
-    Response.json({
+  /** `unreachable`: every poll fails, as with the daemon down. */
+  const state = { answer: first, daemonId, unreachable: false };
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
+    if (state.unreachable) throw new TypeError("Unable to connect");
+    return Response.json({
       repos: state.answer,
       headerPR: true,
       daemonId: state.daemonId,
-    })) as unknown as typeof fetch);
+    });
+  }) as unknown as typeof fetch);
   let dispose = () => {};
   const cache = createRoot((d) => {
     dispose = d;
@@ -302,6 +305,7 @@ function restartHarness(first: WireRepoFacts[], daemonId = "A") {
     state,
     cache,
     roots: () => cache.data().repos.map((r) => r.repoRoot),
+    dispose: () => dispose(),
     /** Answer as `daemonId` with `repos`. */
     answer: async (daemonId: string, repos: WireRepoFacts[]) => {
       state.daemonId = daemonId;
@@ -371,6 +375,39 @@ describe("the hold after a daemon restart", () => {
       await h.answer("B", []);
       expect(h.roots()).toEqual(["/repo", "/other"]);
       expect(h.cache.data().repos.every((r) => r.worktrees?.stale)).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+  it("expires the held repos at the deadline with no successful answer after it", async () => {
+    // The daemon goes away again mid-window (or the sidebar hides, or the
+    // stream drops): no poll succeeds, and the held repo must still go.
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [warm("/repo", 3, 2)]);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      h.state.unreachable = true;
+      jest.advanceTimersByTime(4_000);
+      await h.cache.refresh();
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      jest.advanceTimersByTime(6_000);
+      expect(h.roots()).toEqual(["/repo"]);
+      // Against the latest answer accepted: its facts are untouched.
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("stops the deadline when disposed", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      h.dispose();
+      // A cleared deadline never fires: the disposed data stays as it was.
+      jest.advanceTimersByTime(11_000);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
     } finally {
       h.close();
     }
