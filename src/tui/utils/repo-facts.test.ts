@@ -209,6 +209,29 @@ describe("mergeRepoFacts", () => {
     next.counts = { ...next.counts!, stale: true };
     expect(mergeRepoFacts([warm("/repo")], [next])[0]).toBe(next);
   });
+  it("holds a repo the answer does not list, every fact stale, only while asked to", () => {
+    const previous = [warm("/repo"), warm("/other", 6)];
+    const merged = mergeRepoFacts(previous, [bare("/repo")], true);
+    expect(merged.map((r) => r.repoRoot)).toEqual(["/repo", "/other"]);
+    const other = merged[1]!;
+    expect(other.worktrees?.value.worktrees).toHaveLength(6);
+    expect(other.worktrees?.stale).toBe(true);
+    expect(other.counts?.stale).toBe(true);
+    expect(other.branchPRs?.b1?.stale).toBe(true);
+    // Once the hold ends, the next answer that still omits it drops it.
+    expect(
+      mergeRepoFacts(merged, [warm("/repo")]).map((r) => r.repoRoot),
+    ).toEqual(["/repo"]);
+  });
+  it("does not hold a missing repo that had no fact to keep", () => {
+    expect(
+      mergeRepoFacts(
+        [warm("/repo"), bare("/other")],
+        [warm("/repo")],
+        true,
+      ).map((r) => r.repoRoot),
+    ).toEqual(["/repo"]);
+  });
   it("leaves a repo the fresh answer no longer lists out", () => {
     expect(
       mergeRepoFacts([warm("/repo"), warm("/other")], [warm("/repo")]).map(
@@ -247,6 +270,57 @@ it("keeps the counts on screen, stale, while a restarted daemon recomputes them"
     await cache.refresh();
     expect(cache.data().repos[0]?.worktrees?.value.worktrees).toHaveLength(4);
     expect(cache.data().repos[0]?.worktrees?.stale).toBe(false);
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
+});
+
+it("holds a repo a restarted daemon has not found yet only for the window after a reconnect", async () => {
+  let answer: WireRepoFacts[] = [warm("/repo"), warm("/other", 6)];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({
+      repos: answer,
+      headerPR: true,
+    })) as unknown as typeof fetch);
+  let clock = 1_000_000;
+  const [connected, setConnected] = createSignal(false);
+  let dispose = () => {};
+  const cache = createRoot((d) => {
+    dispose = d;
+    return createRepoFacts({
+      connected,
+      sources: () => false,
+      cwd: () => "/repo",
+      now: () => clock,
+    });
+  });
+  const roots = () => cache.data().repos.map((r) => r.repoRoot);
+  try {
+    await cache.refresh();
+    // Outside a reconnect, a repo the answer drops is gone.
+    answer = [warm("/repo")];
+    await cache.refresh();
+    expect(roots()).toEqual(["/repo"]);
+    answer = [warm("/repo"), warm("/other", 6)];
+    await cache.refresh();
+    expect(roots()).toEqual(["/repo", "/other"]);
+
+    // The daemon restarts: its first answer lists only the caller's repo.
+    answer = [bare("/repo")];
+    setConnected(true);
+    await cache.refresh();
+    expect(roots()).toEqual(["/repo", "/other"]);
+    expect(cache.data().repos[1]?.worktrees?.stale).toBe(true);
+    clock += 9_000;
+    await cache.refresh();
+    expect(roots()).toEqual(["/repo", "/other"]);
+
+    // The window ends: the same answer, repeated, now drops it.
+    clock += 2_000;
+    await cache.refresh();
+    expect(roots()).toEqual(["/repo"]);
+    expect(cache.data().repos[0]?.worktrees?.stale).toBe(true);
   } finally {
     dispose();
     fetchSpy.mockRestore();

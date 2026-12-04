@@ -14,6 +14,34 @@ function staled<T>(fact: RepoFact<T>): RepoFact<T> {
   return fact.stale ? fact : { ...fact, stale: true };
 }
 
+/** `repo` with every fact `prior` had and it lacks, carried over stale, or
+ *  `repo` itself when there is nothing to carry. */
+function carryFacts(prior: WireRepoFacts, repo: WireRepoFacts): WireRepoFacts {
+  const merged: WireRepoFacts = { ...repo };
+  let carried = false;
+  if (!repo.worktrees && prior.worktrees) {
+    merged.worktrees = staled(prior.worktrees);
+    carried = true;
+  }
+  if (!repo.counts && prior.counts) {
+    merged.counts = staled(prior.counts);
+    carried = true;
+  }
+  const branches = Object.entries(prior.branchPRs ?? {}).filter(
+    ([branch]) => !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
+  );
+  if (branches.length) {
+    merged.branchPRs = {
+      ...Object.fromEntries(
+        branches.map(([branch, fact]) => [branch, staled(fact)]),
+      ),
+      ...repo.branchPRs,
+    };
+    carried = true;
+  }
+  return carried ? merged : repo;
+}
+
 /**
  * Fold a fresh `/repo-facts` answer over the facts already on screen.
  *
@@ -25,41 +53,39 @@ function staled<T>(fact: RepoFact<T>): RepoFact<T> {
  * instead, marked stale (drawn with `~`), until the fresh answer carries it.
  * There is no expiry: a fact the new daemon can never produce again stays
  * stale, as a failed refresh leaves it on the daemon itself.
+ *
+ * A repo the answer does not list at all is normally gone from scope (its
+ * last session exited), and is dropped. Only with `holdMissing`, set for a
+ * short window after a reconnect, is it kept with every fact stale: a new
+ * daemon lists only the caller's own repo until its first scan has found
+ * the sessions, and dropping the rest then shows a smaller count with no
+ * `~`, which reads as real.
  */
 export function mergeRepoFacts(
   previous: WireRepoFacts[],
   next: WireRepoFacts[],
+  holdMissing = false,
 ): WireRepoFacts[] {
   if (!previous.length) return next;
   const before = new Map(previous.map((repo) => [repo.repoRoot, repo]));
-  return next.map((repo) => {
+  const merged = next.map((repo) => {
     const prior = before.get(repo.repoRoot);
-    if (!prior) return repo;
-    const merged: WireRepoFacts = { ...repo };
-    let carried = false;
-    if (!repo.worktrees && prior.worktrees) {
-      merged.worktrees = staled(prior.worktrees);
-      carried = true;
-    }
-    if (!repo.counts && prior.counts) {
-      merged.counts = staled(prior.counts);
-      carried = true;
-    }
-    const branches = Object.entries(prior.branchPRs ?? {}).filter(
-      ([branch]) => !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
-    );
-    if (branches.length) {
-      merged.branchPRs = {
-        ...Object.fromEntries(
-          branches.map(([branch, fact]) => [branch, staled(fact)]),
-        ),
-        ...repo.branchPRs,
-      };
-      carried = true;
-    }
-    return carried ? merged : repo;
+    return prior ? carryFacts(prior, repo) : repo;
   });
+  if (!holdMissing) return merged;
+  const listed = new Set(next.map((repo) => repo.repoRoot));
+  for (const prior of previous) {
+    if (listed.has(prior.repoRoot)) continue;
+    const bare = { repoRoot: prior.repoRoot, repoName: prior.repoName };
+    const held = carryFacts(prior, bare);
+    // A repo with no fact to keep adds nothing but a `~` to every count.
+    if (held !== bare) merged.push(held);
+  }
+  return merged;
 }
+
+/** How long after a reconnect a repo missing from the answer is held. */
+const RECONNECT_HOLD_MS = 10_000;
 
 export function createRepoFacts(options: {
   connected: () => boolean;
@@ -67,7 +93,9 @@ export function createRepoFacts(options: {
   cwd: () => string;
   /** A hidden sidebar stops polling and catches up when shown again. */
   visible?: () => boolean;
+  now?: () => number;
 }) {
+  const now = options.now ?? Date.now;
   const [data, setData] = createSignal<RepoFactsResponse>({
     repos: [],
     headerPR: true,
@@ -76,6 +104,11 @@ export function createRepoFacts(options: {
   let requestId = 0;
   let appliedRequest = 0;
   let appliedBody = "";
+  /** Until when a repo missing from an answer is held (`mergeRepoFacts`). */
+  let holdUntil = 0;
+  /** Whether the data on screen holds a repo the last answer did not list. */
+  let holding = false;
+  let wasConnected = false;
   async function refresh(force = false) {
     const current = generation;
     const request = ++requestId;
@@ -98,14 +131,15 @@ export function createRepoFacts(options: {
         Array.isArray(next.repos)
       ) {
         appliedRequest = request;
+        const hold = now() < holdUntil;
         // Most polls repeat the last answer; an identical one must not hand
-        // every row a new object to reconcile.
-        if (body === appliedBody) return;
+        // every row a new object to reconcile. It still has to land once the
+        // hold ends, or a held repo would outlive it.
+        if (body === appliedBody && (hold || !holding)) return;
         appliedBody = body;
-        setData((previous) => ({
-          ...next,
-          repos: mergeRepoFacts(previous.repos, next.repos),
-        }));
+        const repos = mergeRepoFacts(data().repos, next.repos, hold);
+        holding = repos.length > next.repos.length;
+        setData({ ...next, repos });
       }
     } catch {
       /* An old or unreachable daemon contributes no facts. */
@@ -115,6 +149,9 @@ export function createRepoFacts(options: {
     const connected = options.connected();
     const visible = options.visible?.() ?? true;
     void options.sources();
+    // A reconnect can mean a new daemon, whose first answers miss repos.
+    if (connected && !wasConnected) holdUntil = now() + RECONNECT_HOLD_MS;
+    wasConnected = connected;
     generation++;
     onCleanup(() => {
       generation++;
