@@ -305,8 +305,8 @@ it("keeps the counts, marked stale, while a restarted daemon's answers come back
     "Sessions (1) ── Worktrees (59) ── Start (10) ─",
   );
   // The new daemon's first answer: the caller's repo bare, the other not
-  // found yet. Merged the way `createRepoFacts` does inside its reconnect
-  // window, nothing blanks and nothing shrinks.
+  // found yet. Merged the way `createRepoFacts` does inside the window
+  // that answer opens, nothing blanks and nothing shrinks.
   const merged = mergeRepoFacts(
     before,
     [{ repoRoot: "/repo", repoName: "repo" }],

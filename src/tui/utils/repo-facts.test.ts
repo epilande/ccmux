@@ -276,54 +276,98 @@ it("keeps the counts on screen, stale, while a restarted daemon recomputes them"
   }
 });
 
-it("holds a repo a restarted daemon has not found yet only for the window after a reconnect", async () => {
-  let answer: WireRepoFacts[] = [warm("/repo"), warm("/other", 6)];
+/** A `createRepoFacts` whose answers and clock the test sets. The
+ *  connection never changes: a restart under the SSE grace period never
+ *  leaves `connected`, so the answers alone must reveal it. */
+function restartHarness(first: WireRepoFacts[]) {
+  const state = { answer: first, clock: 1_000_000 };
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
     Response.json({
-      repos: answer,
+      repos: state.answer,
       headerPR: true,
     })) as unknown as typeof fetch);
-  let clock = 1_000_000;
-  const [connected, setConnected] = createSignal(false);
   let dispose = () => {};
   const cache = createRoot((d) => {
     dispose = d;
     return createRepoFacts({
-      connected,
+      connected: () => false,
       sources: () => false,
       cwd: () => "/repo",
-      now: () => clock,
+      now: () => state.clock,
     });
   });
-  const roots = () => cache.data().repos.map((r) => r.repoRoot);
+  return {
+    state,
+    cache,
+    roots: () => cache.data().repos.map((r) => r.repoRoot),
+    close: () => {
+      dispose();
+      fetchSpy.mockRestore();
+    },
+  };
+}
+
+it("holds a repo a restarted daemon has not found yet, for a window opened by its first answer", async () => {
+  const { state, cache, roots, close } = restartHarness([
+    warm("/repo"),
+    warm("/other", 6),
+  ]);
   try {
     await cache.refresh();
-    // Outside a reconnect, a repo the answer drops is gone.
-    answer = [warm("/repo")];
+    // From a running daemon, a repo the answer drops is gone.
+    state.answer = [warm("/repo")];
     await cache.refresh();
     expect(roots()).toEqual(["/repo"]);
-    answer = [warm("/repo"), warm("/other", 6)];
+    state.answer = [warm("/repo"), warm("/other", 6)];
     await cache.refresh();
     expect(roots()).toEqual(["/repo", "/other"]);
 
-    // The daemon restarts: its first answer lists only the caller's repo.
-    answer = [bare("/repo")];
-    setConnected(true);
+    // The daemon restarts: its first answer lists only the caller's repo,
+    // bare. That bare repo is what opens the window.
+    state.answer = [bare("/repo")];
     await cache.refresh();
     expect(roots()).toEqual(["/repo", "/other"]);
     expect(cache.data().repos[1]?.worktrees?.stale).toBe(true);
-    clock += 9_000;
+    state.clock += 9_000;
     await cache.refresh();
     expect(roots()).toEqual(["/repo", "/other"]);
 
-    // The window ends: the same answer, repeated, now drops it.
-    clock += 2_000;
+    // The window ends. The same answer, repeated, does not reopen it (the
+    // facts it lacks were already missing from the last answer), and drops
+    // the held repo.
+    state.clock += 2_000;
     await cache.refresh();
     expect(roots()).toEqual(["/repo"]);
     expect(cache.data().repos[0]?.worktrees?.stale).toBe(true);
   } finally {
-    dispose();
-    fetchSpy.mockRestore();
+    close();
+  }
+});
+
+it("holds the repos through an empty answer from a restarted daemon", async () => {
+  // A caller outside any repo: its only roots are the sessions' repos,
+  // which the new daemon has not found yet.
+  const { state, cache, roots, close } = restartHarness([
+    warm("/repo"),
+    warm("/other", 6),
+  ]);
+  try {
+    await cache.refresh();
+    state.answer = [];
+    await cache.refresh();
+    expect(roots()).toEqual(["/repo", "/other"]);
+    state.answer = [bare("/other")];
+    await cache.refresh();
+    expect(roots()).toEqual(["/other", "/repo"]);
+    expect(cache.data().repos.every((r) => r.worktrees?.stale)).toBe(true);
+    state.answer = [warm("/other", 6, 2)];
+    await cache.refresh();
+    expect(cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    state.clock += 11_000;
+    await cache.refresh();
+    expect(roots()).toEqual(["/other"]);
+  } finally {
+    close();
   }
 });
 
