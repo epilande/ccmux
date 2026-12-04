@@ -1,14 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { createSignal } from "solid-js";
-import {
-  fitStrip,
-  ViewStrip,
-  type StripStatus,
-} from "./ViewStrip";
+import { fitStrip, ViewStrip, type StripStatus } from "./ViewStrip";
 import type { RepoFacts } from "../../daemon/repo-facts";
 import { RGBA, TextAttributes } from "@opentui/core";
 import { theme } from "../theme";
+import { factsText, mergeRepoFacts } from "../utils/repo-facts";
 
 type StripProps = Parameters<typeof ViewStrip>[0];
 let setup: Awaited<ReturnType<typeof testRender>>;
@@ -270,6 +267,65 @@ it("sums the repos that answered and marks the total partial when one never did"
   expect(frame).toContain("Start (11~)");
 });
 
+it("keeps the counts, marked stale, while a restarted daemon's answers come back bare", async () => {
+  const warm = (root: string, trees: number): RepoFacts => ({
+    repoRoot: root,
+    repoName: root.slice(1),
+    counts: { value: { prs: 2, issues: 3 }, updatedAt: 1, stale: false },
+    worktrees: {
+      value: {
+        repoRoot: root,
+        repoName: root.slice(1),
+        worktrees: Array.from({ length: trees }, (_, n) => ({
+          path: `${root}/${n}`,
+          branch: `b${n}`,
+          isMain: n === 0,
+        })),
+      },
+      updatedAt: 1,
+      stale: false,
+    },
+  });
+  const before = [warm("/repo", 4), warm("/other", 55)];
+  const [facts, setFacts] = createSignal<RepoFacts[]>(before);
+  setup = await testRender(
+    () => (
+      <ViewStrip
+        view="sessions"
+        scope={null}
+        sessions={1}
+        facts={facts()}
+        onView={() => {}}
+      />
+    ),
+    { width: 100, height: 1 },
+  );
+  await setup.renderOnce();
+  expect(setup.captureCharFrame()).toContain(
+    "Sessions (1) ── Worktrees (59) ── Start (10) ─",
+  );
+  // The new daemon's first answer: the caller's repo bare, the other not
+  // found yet. Merged the way `createRepoFacts` does inside its reconnect
+  // window, nothing blanks and nothing shrinks.
+  const merged = mergeRepoFacts(
+    before,
+    [{ repoRoot: "/repo", repoName: "repo" }],
+    true,
+  );
+  expect(factsText(merged[0])).toBe("main + 3 worktrees ~");
+  setFacts(merged);
+  await setup.renderOnce();
+  expect(setup.captureCharFrame()).toContain(
+    "Sessions (1) ── Worktrees (59~) ── Start (10~) ─",
+  );
+  // Fresh facts replace the carried ones, and the `~` goes.
+  setFacts(mergeRepoFacts(merged, before));
+  await setup.renderOnce();
+  expect(setup.captureCharFrame()).toContain(
+    "Sessions (1) ── Worktrees (59) ── Start (10) ─",
+  );
+});
+
 // The scope's name is never cut while anything else can give way. Tabs cost
 // 35 columns here (`Sessions (2) ── Worktrees ── Start `: no rule before the
 // first), the right padding 1 and the right end's dressing 4. Below the
@@ -356,9 +412,7 @@ it("marks a lost connection with its state color, never when connected", async (
   );
   expect(fgOf("disconnected")).toEqual(hex(theme.red));
   setup.renderer.destroy();
-  expect(await strip(96, { connectionState: "connected" })).not.toContain(
-    "●",
-  );
+  expect(await strip(96, { connectionState: "connected" })).not.toContain("●");
 });
 
 it("shows degraded and in-flight invokes only while they hold", async () => {
