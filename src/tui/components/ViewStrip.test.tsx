@@ -1,11 +1,16 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { createSignal } from "solid-js";
 import { fitStrip, ViewStrip, type StripStatus } from "./ViewStrip";
 import type { RepoFacts } from "../../daemon/repo-facts";
 import { RGBA, TextAttributes } from "@opentui/core";
 import { theme } from "../theme";
-import { factsText, mergeRepoFacts } from "../utils/repo-facts";
+import {
+  createRepoFacts,
+  factsText,
+  mergeRepoFacts,
+  suppliedKeys,
+} from "../utils/repo-facts";
 
 type StripProps = Parameters<typeof ViewStrip>[0];
 let setup: Awaited<ReturnType<typeof testRender>>;
@@ -310,7 +315,7 @@ it("keeps the counts unmarked through a restart and marks only what the deadline
   const merged = mergeRepoFacts(
     before,
     [{ repoRoot: "/repo", repoName: "repo" }],
-    new Set(["/other"]),
+    new Set(suppliedKeys(before)),
   );
   expect(factsText(merged[0])).toBe("main + 3 worktrees");
   setFacts(merged);
@@ -337,6 +342,71 @@ it("keeps the counts unmarked through a restart and marks only what the deadline
   expect(setup.captureCharFrame()).toContain(
     "Sessions (1) ── Worktrees (59) ── Start (10) ─",
   );
+});
+
+it("keeps a partial total's ~ through a restart that briefly omits a repo with no facts", async () => {
+  // /github answered; /local (no GitHub remote) never did, so its totals
+  // are partial. The new daemon's first answer lists only the caller's repo.
+  const github: RepoFacts = {
+    repoRoot: "/github",
+    repoName: "github",
+    counts: { value: { prs: 4, issues: 7 }, updatedAt: 1, stale: false },
+    worktrees: {
+      value: {
+        repoRoot: "/github",
+        repoName: "github",
+        worktrees: [{ path: "/github", branch: "main", isMain: true }],
+      },
+      updatedAt: 1,
+      stale: false,
+    },
+  };
+  const state = {
+    daemonId: "A",
+    repos: [github, { repoRoot: "/local", repoName: "local" }],
+  };
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({
+      repos: state.repos,
+      headerPR: true,
+      daemonId: state.daemonId,
+    })) as unknown as typeof fetch);
+  try {
+    let cache!: ReturnType<typeof createRepoFacts>;
+    setup = await testRender(
+      () => {
+        cache = createRepoFacts({
+          connected: () => false,
+          sources: () => false,
+          cwd: () => "/github",
+        });
+        return (
+          <ViewStrip
+            view="sessions"
+            scope={null}
+            sessions={1}
+            facts={cache.data().repos}
+            onView={() => {}}
+          />
+        );
+      },
+      { width: 100, height: 1 },
+    );
+    await cache.refresh();
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain(
+      "Sessions (1) ── Worktrees (1~) ── Start (11~) ─",
+    );
+    state.daemonId = "B";
+    state.repos = [{ repoRoot: "/github", repoName: "github" }];
+    await cache.refresh();
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain(
+      "Sessions (1) ── Worktrees (1~) ── Start (11~) ─",
+    );
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 // The scope's name is never cut while anything else can give way. Tabs cost

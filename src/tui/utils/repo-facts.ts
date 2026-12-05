@@ -14,23 +14,45 @@ function staled<T>(fact: RepoFact<T>): RepoFact<T> {
   return fact.stale ? fact : { ...fact, stale: true };
 }
 
-/** `repo` with every fact `prior` had and it lacks, carried over (marked
- *  stale when `mark`, as they were otherwise), or `repo` itself when there
- *  is nothing to carry. */
+/**
+ * The key the restart hold tracks a value under: a repo's own entry (`name`
+ * omitted), or one of its facts (`worktrees`, `counts`, `branch:<name>`).
+ */
+function holdKey(root: string, name?: string): string {
+  return name === undefined ? root : `${root}\0${name}`;
+}
+
+/** The hold key of every value `repos` supplies: each repo listed, and each
+ *  fact it carries. */
+export function suppliedKeys(repos: WireRepoFacts[]): string[] {
+  return repos.flatMap((repo) => [
+    holdKey(repo.repoRoot),
+    ...(repo.worktrees ? [holdKey(repo.repoRoot, "worktrees")] : []),
+    ...(repo.counts ? [holdKey(repo.repoRoot, "counts")] : []),
+    ...Object.keys(repo.branchPRs ?? {}).map((branch) =>
+      holdKey(repo.repoRoot, `branch:${branch}`),
+    ),
+  ]);
+}
+
+/** `repo` with every fact `prior` had and it lacks, carried over (as it was
+ *  when `hold` has its key, marked stale otherwise), or `repo` itself when
+ *  there is nothing to carry. */
 function carryFacts(
   prior: WireRepoFacts,
   repo: WireRepoFacts,
-  mark: boolean,
+  hold: ReadonlySet<string>,
 ): WireRepoFacts {
-  const carry = <T>(fact: RepoFact<T>) => (mark ? staled(fact) : fact);
+  const carry = <T>(name: string, fact: RepoFact<T>) =>
+    hold.has(holdKey(prior.repoRoot, name)) ? fact : staled(fact);
   const merged: WireRepoFacts = { ...repo };
   let carried = false;
   if (!repo.worktrees && prior.worktrees) {
-    merged.worktrees = carry(prior.worktrees);
+    merged.worktrees = carry("worktrees", prior.worktrees);
     carried = true;
   }
   if (!repo.counts && prior.counts) {
-    merged.counts = carry(prior.counts);
+    merged.counts = carry("counts", prior.counts);
     carried = true;
   }
   const branches = Object.entries(prior.branchPRs ?? {}).filter(
@@ -39,7 +61,10 @@ function carryFacts(
   if (branches.length) {
     merged.branchPRs = {
       ...Object.fromEntries(
-        branches.map(([branch, fact]) => [branch, carry(fact)]),
+        branches.map(([branch, fact]) => [
+          branch,
+          carry(`branch:${branch}`, fact),
+        ]),
       ),
       ...repo.branchPRs,
     };
@@ -58,43 +83,42 @@ function carryFacts(
  * the seconds the new daemon took to recompute them. Each such fact is kept
  * instead until the fresh answer carries it.
  *
- * `hold` is given while a restart hold is open: the first few seconds after
- * a restarted daemon's first answer. Inside it a kept fact is shown exactly
- * as it was, since the new daemon is expected to send it again any moment
- * and a `~` on every count for a routine restart read as something wrong.
- * (A fact already stale before the restart keeps its `~`.) Outside it,
- * which is what the hold's deadline folds in, a kept fact is marked stale:
- * drawn with `~`, it says the count could not be confirmed. There is no
- * expiry: a fact the new daemon never produces again stays stale, as a
- * failed refresh leaves it on the daemon itself.
+ * `hold` names, by `suppliedKeys`, the values a restart hold still covers:
+ * those a previous daemon supplied that the new one has not sent again, for
+ * the first few seconds after the restart. A kept fact in it is shown
+ * exactly as it was, since the new daemon is expected to send it again any
+ * moment and a `~` on every count for a routine restart read as something
+ * wrong. (A fact already stale before the restart keeps its `~`.) A kept
+ * fact outside it, which is every one once its deadline has passed, is
+ * marked stale: drawn with `~`, it says the count could not be confirmed.
+ * There is no expiry: a fact the new daemon never produces again stays
+ * stale, as a failed refresh leaves it on the daemon itself.
  *
  * A repo the answer does not list at all is normally gone from scope (its
- * last session exited), and is dropped. Only a root in `hold` is kept: the
- * roots on screen before the restart that the new daemon has not listed
- * yet. It lists only the caller's own repo until its first scan has found
- * the sessions, and dropping the rest then shows a smaller count that reads
- * as real.
+ * last session exited), and is dropped. Only a repo in `hold` is kept, even
+ * one with no facts (its absence still makes a total partial, `~`): a new
+ * daemon lists only the caller's own repo until its first scan has found
+ * the sessions, and dropping the rest then shows a smaller count, or loses
+ * the partial marker, which reads as real.
  */
 export function mergeRepoFacts(
   previous: WireRepoFacts[],
   next: WireRepoFacts[],
-  hold?: ReadonlySet<string>,
+  hold: ReadonlySet<string> = new Set(),
 ): WireRepoFacts[] {
   if (!previous.length) return next;
-  const mark = !hold;
   const before = new Map(previous.map((repo) => [repo.repoRoot, repo]));
   const merged = next.map((repo) => {
     const prior = before.get(repo.repoRoot);
-    return prior ? carryFacts(prior, repo, mark) : repo;
+    return prior ? carryFacts(prior, repo, hold) : repo;
   });
-  if (!hold?.size) return merged;
+  if (!hold.size) return merged;
   const listed = new Set(next.map((repo) => repo.repoRoot));
   for (const prior of previous) {
-    if (listed.has(prior.repoRoot) || !hold.has(prior.repoRoot)) continue;
+    if (listed.has(prior.repoRoot) || !hold.has(holdKey(prior.repoRoot)))
+      continue;
     const bare = { repoRoot: prior.repoRoot, repoName: prior.repoName };
-    const held = carryFacts(prior, bare, mark);
-    // A repo with no fact to keep adds nothing to any count.
-    if (held !== bare) merged.push(held);
+    merged.push(carryFacts(prior, bare, hold));
   }
   return merged;
 }
@@ -133,44 +157,57 @@ export function createRepoFacts(options: {
   /** The last applied answer, as the daemon sent it (nothing carried). */
   let answered: WireRepoFacts[] = [];
   /**
-   * The roots the restart hold may still keep (`mergeRepoFacts`): those on
-   * screen before the restart that the new daemon has not listed yet. Each
-   * leaves as soon as an answer lists it, so a repo the new daemon has
-   * found and then drops (its last session exited) goes at once.
+   * The restart hold, as a deadline per value (`suppliedKeys`). A daemon id
+   * change gives every value the previous daemon supplied a window of
+   * RESTART_HOLD_MS, and each leaves as soon as an answer supplies it again:
+   * a repo the new daemon has found and then drops (its last session
+   * exited) goes at once. A value still pending from an earlier restart
+   * keeps its deadline: a second restart inside the window must not buy
+   * more time for what no daemon has confirmed since the first.
    */
-  let held = new Set<string>();
+  const pending = new Map<string, number>();
   /**
-   * The hold's deadline: a one-shot timer of its own rather than a time
-   * checked on each answer, because the hold has to end on time with no
-   * successful poll after it, while the daemon is down again, the stream
-   * has dropped or a sidebar is hidden. It runs its full length even once
-   * every held root is listed: until it fires, a fact the new daemon has
-   * not sent yet is shown unmarked, and the deadline is what marks it.
+   * Fires at the earliest pending deadline: a one-shot timer of its own
+   * rather than a time checked on each answer, because the hold has to end
+   * on time with no successful poll after it, while the daemon is down
+   * again, the stream has dropped or a sidebar is hidden.
    */
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
-  function endHold() {
+  function schedule() {
     clearTimeout(holdTimer);
     holdTimer = undefined;
-    held = new Set();
+    if (!pending.size) return;
+    const deadline = Math.min(...pending.values());
+    holdTimer = setTimeout(expire, Math.max(0, deadline - Date.now()));
   }
-  function openHold() {
-    endHold();
-    held = new Set(data().repos.map((repo) => repo.repoRoot));
-    holdTimer = setTimeout(() => {
-      endHold();
-      // Fold the last accepted answer over the screen as outside a hold:
-      // a repo it did not list was only held and goes, and a fact it still
-      // lacks stays, marked stale.
-      const current = data();
-      const repos = mergeRepoFacts(current.repos, answered);
-      if (
-        repos.length !== current.repos.length ||
-        repos.some((repo, i) => repo !== current.repos[i])
-      )
-        setData({ ...current, repos });
-    }, RESTART_HOLD_MS);
+  function expire() {
+    holdTimer = undefined;
+    const now = Date.now();
+    for (const [key, deadline] of pending)
+      if (deadline <= now) pending.delete(key);
+    // Fold the last accepted answer over the screen with what is still
+    // pending: a repo it did not list whose window passed goes, and a fact
+    // it still lacks whose window passed stays, marked stale.
+    const current = data();
+    const repos = mergeRepoFacts(
+      current.repos,
+      answered,
+      new Set(pending.keys()),
+    );
+    if (
+      repos.length !== current.repos.length ||
+      repos.some((repo, i) => repo !== current.repos[i])
+    )
+      setData({ ...current, repos });
+    schedule();
   }
-  onCleanup(endHold);
+  function restarted() {
+    const deadline = Date.now() + RESTART_HOLD_MS;
+    for (const key of suppliedKeys(answered))
+      if (!pending.has(key)) pending.set(key, deadline);
+    schedule();
+  }
+  onCleanup(() => clearTimeout(holdTimer));
   async function refresh(force = false) {
     const current = generation;
     const request = ++requestId;
@@ -193,7 +230,7 @@ export function createRepoFacts(options: {
         Array.isArray(next.repos)
       ) {
         appliedRequest = request;
-        if (answeredOnce && next.daemonId !== daemonId) openHold();
+        if (answeredOnce && next.daemonId !== daemonId) restarted();
         answeredOnce = true;
         daemonId = next.daemonId;
         // Most polls repeat the last answer; an identical one must not hand
@@ -201,13 +238,15 @@ export function createRepoFacts(options: {
         if (body === appliedBody) return;
         appliedBody = body;
         answered = next.repos;
-        for (const repo of next.repos) held.delete(repo.repoRoot);
+        const before = pending.size;
+        for (const key of suppliedKeys(next.repos)) pending.delete(key);
+        if (pending.size !== before) schedule();
         setData({
           ...next,
           repos: mergeRepoFacts(
             data().repos,
             next.repos,
-            holdTimer ? held : undefined,
+            new Set(pending.keys()),
           ),
         });
       }

@@ -11,6 +11,7 @@ import {
   branchPRs,
   createRepoFacts,
   mergeRepoFacts,
+  suppliedKeys,
 } from "./repo-facts";
 import type { WireRepoFacts } from "../../daemon/repo-facts";
 import { theme } from "../theme";
@@ -214,7 +215,7 @@ describe("mergeRepoFacts", () => {
     const merged = mergeRepoFacts(
       previous,
       [bare("/repo")],
-      new Set(["/other"]),
+      new Set(suppliedKeys(previous.slice(0, 2))),
     );
     expect(merged.map((r) => r.repoRoot)).toEqual(["/repo", "/other"]);
     // Inside the hold nothing is marked yet: not the held repo, and not the
@@ -230,13 +231,17 @@ describe("mergeRepoFacts", () => {
       mergeRepoFacts(merged, [warm("/repo")]).map((r) => r.repoRoot),
     ).toEqual(["/repo"]);
   });
-  it("does not hold a missing repo that had no fact to keep", () => {
+  it("holds a named repo even with no facts, so a total it made partial stays partial", () => {
+    const previous = [warm("/repo"), bare("/other")];
     expect(
       mergeRepoFacts(
-        [warm("/repo"), bare("/other")],
+        previous,
         [warm("/repo")],
-        new Set(["/other"]),
-      ).map((r) => r.repoRoot),
+        new Set(suppliedKeys(previous)),
+      ),
+    ).toEqual([warm("/repo"), bare("/other")]);
+    expect(
+      mergeRepoFacts(previous, [warm("/repo")]).map((r) => r.repoRoot),
     ).toEqual(["/repo"]);
   });
   it("leaves a repo the fresh answer no longer lists out", () => {
@@ -430,6 +435,32 @@ describe("the hold after a daemon restart", () => {
       expect(repo("/repo")?.branchPRs?.b1?.stale).toBe(true);
       expect(repo("/other")?.worktrees?.stale).toBe(true);
       expect(repo("/other")?.counts?.stale).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+  it("keeps the first deadline for what stays unconfirmed across a second restart", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    const repo = (root: string) =>
+      h.cache.data().repos.find((r) => r.repoRoot === root);
+    try {
+      await h.cache.refresh();
+      // Daemon B lists /repo with fresh counts only, and never /other.
+      const fresh = warm("/repo", 3, 2);
+      await h.answer("B", [{ ...bare("/repo"), counts: fresh.counts }]);
+      jest.advanceTimersByTime(8_000);
+      // Daemon C restarts inside the window and has nothing yet.
+      await h.answer("C", [bare("/repo")]);
+      jest.advanceTimersByTime(2_000);
+      // The first deadline: whatever no daemon has confirmed since the first
+      // restart is settled now, not 10s after the second one.
+      expect(h.roots()).toEqual(["/repo"]);
+      expect(repo("/repo")?.worktrees?.stale).toBe(true);
+      expect(repo("/repo")?.branchPRs?.b1?.stale).toBe(true);
+      // B's counts get a window of their own, from C's first answer.
+      expect(repo("/repo")?.counts?.stale).toBe(false);
+      jest.advanceTimersByTime(8_000);
+      expect(repo("/repo")?.counts?.stale).toBe(true);
     } finally {
       h.close();
     }
