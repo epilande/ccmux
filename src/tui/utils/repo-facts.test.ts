@@ -209,7 +209,7 @@ describe("mergeRepoFacts", () => {
     next.counts = { ...next.counts!, stale: true };
     expect(mergeRepoFacts([warm("/repo")], [next])[0]).toBe(next);
   });
-  it("holds a repo the answer does not list, every fact stale, only when named", () => {
+  it("holds a repo the answer does not list only when named, carrying its facts as they were", () => {
     const previous = [warm("/repo"), warm("/other", 6), warm("/third")];
     const merged = mergeRepoFacts(
       previous,
@@ -217,11 +217,14 @@ describe("mergeRepoFacts", () => {
       new Set(["/other"]),
     );
     expect(merged.map((r) => r.repoRoot)).toEqual(["/repo", "/other"]);
+    // Inside the hold nothing is marked yet: not the held repo, and not the
+    // listed one's missing facts either.
+    expect(merged[0]!.worktrees).toBe(previous[0]!.worktrees!);
     const other = merged[1]!;
     expect(other.worktrees?.value.worktrees).toHaveLength(6);
-    expect(other.worktrees?.stale).toBe(true);
-    expect(other.counts?.stale).toBe(true);
-    expect(other.branchPRs?.b1?.stale).toBe(true);
+    expect(other.worktrees?.stale).toBe(false);
+    expect(other.counts?.stale).toBe(false);
+    expect(other.branchPRs?.b1?.stale).toBe(false);
     // Once the hold ends, the next answer that still omits it drops it.
     expect(
       mergeRepoFacts(merged, [warm("/repo")]).map((r) => r.repoRoot),
@@ -245,7 +248,7 @@ describe("mergeRepoFacts", () => {
   });
 });
 
-it("keeps the counts on screen, stale, while a restarted daemon recomputes them", async () => {
+it("with no daemon id to tell a restart by, keeps a missing fact on screen, marked stale at once", async () => {
   let answer: WireRepoFacts[] = [warm("/repo")];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
     Response.json({
@@ -332,7 +335,8 @@ describe("the hold after a daemon restart", () => {
       // The new daemon's first answer lists only the caller's repo, bare.
       await h.answer("B", [bare("/repo")]);
       expect(h.roots()).toEqual(["/repo", "/other"]);
-      expect(h.cache.data().repos[1]?.worktrees?.stale).toBe(true);
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+      expect(h.cache.data().repos[1]?.worktrees?.stale).toBe(false);
       jest.advanceTimersByTime(9_000);
       await h.cache.refresh();
       expect(h.roots()).toEqual(["/repo", "/other"]);
@@ -365,7 +369,7 @@ describe("the hold after a daemon restart", () => {
       await h.answer("B", [warm("/repo", 3, 2)]);
       expect(h.roots()).toEqual(["/repo", "/other"]);
       expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
-      expect(h.cache.data().repos[1]?.worktrees?.stale).toBe(true);
+      expect(h.cache.data().repos[1]?.worktrees?.stale).toBe(false);
     } finally {
       h.close();
     }
@@ -378,7 +382,7 @@ describe("the hold after a daemon restart", () => {
       await h.cache.refresh();
       await h.answer("B", []);
       expect(h.roots()).toEqual(["/repo", "/other"]);
-      expect(h.cache.data().repos.every((r) => r.worktrees?.stale)).toBe(true);
+      expect(h.cache.data().repos.some((r) => r.worktrees?.stale)).toBe(false);
     } finally {
       h.close();
     }
@@ -399,6 +403,74 @@ describe("the hold after a daemon restart", () => {
       expect(h.roots()).toEqual(["/repo"]);
       // Against the latest answer accepted: its facts are untouched.
       expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("marks at the deadline only what the new daemon still has not produced", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    const repo = (root: string) =>
+      h.cache.data().repos.find((r) => r.repoRoot === root);
+    try {
+      await h.cache.refresh();
+      // /repo's worktrees are back fresh, its counts and branch not yet;
+      // /other is listed but bare.
+      const fresh = warm("/repo", 3, 2);
+      await h.answer("B", [
+        { ...bare("/repo"), worktrees: fresh.worktrees },
+        bare("/other"),
+      ]);
+      expect(repo("/repo")?.counts?.stale).toBe(false);
+      expect(repo("/other")?.worktrees?.stale).toBe(false);
+      // No poll needed: the deadline itself marks them.
+      h.state.unreachable = true;
+      jest.advanceTimersByTime(10_000);
+      expect(repo("/repo")?.worktrees).toEqual(fresh.worktrees!);
+      expect(repo("/repo")?.counts?.stale).toBe(true);
+      expect(repo("/repo")?.branchPRs?.b1?.stale).toBe(true);
+      expect(repo("/other")?.worktrees?.stale).toBe(true);
+      expect(repo("/other")?.counts?.stale).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+  it("keeps a fact that was already stale before the restart stale", async () => {
+    const before = warm("/repo");
+    before.counts = { ...before.counts!, stale: true };
+    const h = restartHarness([before]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      expect(h.cache.data().repos[0]?.counts?.stale).toBe(true);
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("never marks a fact the new daemon sends back inside the window", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    const marked = () =>
+      h.cache
+        .data()
+        .repos.some(
+          (r) =>
+            r.worktrees?.stale ||
+            r.counts?.stale ||
+            Object.values(r.branchPRs ?? {}).some((f) => f.stale),
+        );
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      expect(marked()).toBe(false);
+      jest.advanceTimersByTime(3_000);
+      await h.answer("B", [bare("/repo"), bare("/other")]);
+      expect(marked()).toBe(false);
+      jest.advanceTimersByTime(3_000);
+      await h.answer("B", [warm("/repo", 3, 2), warm("/other", 6, 2)]);
+      expect(marked()).toBe(false);
+      jest.advanceTimersByTime(5_000);
+      expect(marked()).toBe(false);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
     } finally {
       h.close();
     }

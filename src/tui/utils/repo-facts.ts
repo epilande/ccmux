@@ -14,17 +14,23 @@ function staled<T>(fact: RepoFact<T>): RepoFact<T> {
   return fact.stale ? fact : { ...fact, stale: true };
 }
 
-/** `repo` with every fact `prior` had and it lacks, carried over stale, or
- *  `repo` itself when there is nothing to carry. */
-function carryFacts(prior: WireRepoFacts, repo: WireRepoFacts): WireRepoFacts {
+/** `repo` with every fact `prior` had and it lacks, carried over (marked
+ *  stale when `mark`, as they were otherwise), or `repo` itself when there
+ *  is nothing to carry. */
+function carryFacts(
+  prior: WireRepoFacts,
+  repo: WireRepoFacts,
+  mark: boolean,
+): WireRepoFacts {
+  const carry = <T>(fact: RepoFact<T>) => (mark ? staled(fact) : fact);
   const merged: WireRepoFacts = { ...repo };
   let carried = false;
   if (!repo.worktrees && prior.worktrees) {
-    merged.worktrees = staled(prior.worktrees);
+    merged.worktrees = carry(prior.worktrees);
     carried = true;
   }
   if (!repo.counts && prior.counts) {
-    merged.counts = staled(prior.counts);
+    merged.counts = carry(prior.counts);
     carried = true;
   }
   const branches = Object.entries(prior.branchPRs ?? {}).filter(
@@ -33,7 +39,7 @@ function carryFacts(prior: WireRepoFacts, repo: WireRepoFacts): WireRepoFacts {
   if (branches.length) {
     merged.branchPRs = {
       ...Object.fromEntries(
-        branches.map(([branch, fact]) => [branch, staled(fact)]),
+        branches.map(([branch, fact]) => [branch, carry(fact)]),
       ),
       ...repo.branchPRs,
     };
@@ -50,36 +56,44 @@ function carryFacts(prior: WireRepoFacts, repo: WireRepoFacts): WireRepoFacts {
  * still lists means a NEW daemon whose cache is still cold. Replacing the
  * data wholesale blanked every count, the group label and the PR badges for
  * the seconds the new daemon took to recompute them. Each such fact is kept
- * instead, marked stale (drawn with `~`), until the fresh answer carries it.
- * There is no expiry: a fact the new daemon can never produce again stays
- * stale, as a failed refresh leaves it on the daemon itself.
+ * instead until the fresh answer carries it.
+ *
+ * `hold` is given while a restart hold is open: the first few seconds after
+ * a restarted daemon's first answer. Inside it a kept fact is shown exactly
+ * as it was, since the new daemon is expected to send it again any moment
+ * and a `~` on every count for a routine restart read as something wrong.
+ * (A fact already stale before the restart keeps its `~`.) Outside it,
+ * which is what the hold's deadline folds in, a kept fact is marked stale:
+ * drawn with `~`, it says the count could not be confirmed. There is no
+ * expiry: a fact the new daemon never produces again stays stale, as a
+ * failed refresh leaves it on the daemon itself.
  *
  * A repo the answer does not list at all is normally gone from scope (its
- * last session exited), and is dropped. Only a root in `hold` is kept, with
- * every fact stale: for a short window after a restarted daemon's first
- * answer, `hold` names the roots on screen before the restart that the new
- * daemon has not listed yet. It lists only the caller's own repo until its
- * first scan has found the sessions, and dropping the rest then shows a
- * smaller count with no `~`, which reads as real.
+ * last session exited), and is dropped. Only a root in `hold` is kept: the
+ * roots on screen before the restart that the new daemon has not listed
+ * yet. It lists only the caller's own repo until its first scan has found
+ * the sessions, and dropping the rest then shows a smaller count that reads
+ * as real.
  */
 export function mergeRepoFacts(
   previous: WireRepoFacts[],
   next: WireRepoFacts[],
-  hold: ReadonlySet<string> = new Set(),
+  hold?: ReadonlySet<string>,
 ): WireRepoFacts[] {
   if (!previous.length) return next;
+  const mark = !hold;
   const before = new Map(previous.map((repo) => [repo.repoRoot, repo]));
   const merged = next.map((repo) => {
     const prior = before.get(repo.repoRoot);
-    return prior ? carryFacts(prior, repo) : repo;
+    return prior ? carryFacts(prior, repo, mark) : repo;
   });
-  if (!hold.size) return merged;
+  if (!hold?.size) return merged;
   const listed = new Set(next.map((repo) => repo.repoRoot));
   for (const prior of previous) {
     if (listed.has(prior.repoRoot) || !hold.has(prior.repoRoot)) continue;
     const bare = { repoRoot: prior.repoRoot, repoName: prior.repoName };
-    const held = carryFacts(prior, bare);
-    // A repo with no fact to keep adds nothing but a `~` to every count.
+    const held = carryFacts(prior, bare, mark);
+    // A repo with no fact to keep adds nothing to any count.
     if (held !== bare) merged.push(held);
   }
   return merged;
@@ -116,8 +130,8 @@ export function createRepoFacts(options: {
   /** Whether an answer has been applied, and which daemon sent the last. */
   let answeredOnce = false;
   let daemonId: string | undefined;
-  /** The roots the last applied answer listed. */
-  let listed = new Set<string>();
+  /** The last applied answer, as the daemon sent it (nothing carried). */
+  let answered: WireRepoFacts[] = [];
   /**
    * The roots the restart hold may still keep (`mergeRepoFacts`): those on
    * screen before the restart that the new daemon has not listed yet. Each
@@ -129,7 +143,9 @@ export function createRepoFacts(options: {
    * The hold's deadline: a one-shot timer of its own rather than a time
    * checked on each answer, because the hold has to end on time with no
    * successful poll after it, while the daemon is down again, the stream
-   * has dropped or a sidebar is hidden.
+   * has dropped or a sidebar is hidden. It runs its full length even once
+   * every held root is listed: until it fires, a fact the new daemon has
+   * not sent yet is shown unmarked, and the deadline is what marks it.
    */
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   function endHold() {
@@ -142,10 +158,16 @@ export function createRepoFacts(options: {
     held = new Set(data().repos.map((repo) => repo.repoRoot));
     holdTimer = setTimeout(() => {
       endHold();
-      // Whatever the last accepted answer did not list was only held.
+      // Fold the last accepted answer over the screen as outside a hold:
+      // a repo it did not list was only held and goes, and a fact it still
+      // lacks stays, marked stale.
       const current = data();
-      const repos = current.repos.filter((repo) => listed.has(repo.repoRoot));
-      if (repos.length !== current.repos.length) setData({ ...current, repos });
+      const repos = mergeRepoFacts(current.repos, answered);
+      if (
+        repos.length !== current.repos.length ||
+        repos.some((repo, i) => repo !== current.repos[i])
+      )
+        setData({ ...current, repos });
     }, RESTART_HOLD_MS);
   }
   onCleanup(endHold);
@@ -178,12 +200,15 @@ export function createRepoFacts(options: {
         // every row a new object to reconcile.
         if (body === appliedBody) return;
         appliedBody = body;
-        listed = new Set(next.repos.map((repo) => repo.repoRoot));
-        for (const root of listed) held.delete(root);
-        if (holdTimer && !held.size) endHold();
+        answered = next.repos;
+        for (const repo of next.repos) held.delete(repo.repoRoot);
         setData({
           ...next,
-          repos: mergeRepoFacts(data().repos, next.repos, held),
+          repos: mergeRepoFacts(
+            data().repos,
+            next.repos,
+            holdTimer ? held : undefined,
+          ),
         });
       }
     } catch {

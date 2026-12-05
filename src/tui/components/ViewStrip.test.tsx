@@ -267,7 +267,7 @@ it("sums the repos that answered and marks the total partial when one never did"
   expect(frame).toContain("Start (11~)");
 });
 
-it("keeps the counts, marked stale, while a restarted daemon's answers come back bare", async () => {
+it("keeps the counts unmarked through a restart and marks only what the deadline still lacks", async () => {
   const warm = (root: string, trees: number): RepoFacts => ({
     repoRoot: root,
     repoName: root.slice(1),
@@ -312,14 +312,27 @@ it("keeps the counts, marked stale, while a restarted daemon's answers come back
     [{ repoRoot: "/repo", repoName: "repo" }],
     new Set(["/other"]),
   );
-  expect(factsText(merged[0])).toBe("main + 3 worktrees ~");
+  expect(factsText(merged[0])).toBe("main + 3 worktrees");
   setFacts(merged);
+  await setup.renderOnce();
+  expect(setup.captureCharFrame()).toContain(
+    "Sessions (1) ── Worktrees (59) ── Start (10) ─",
+  );
+  // The deadline: whatever the new daemon still has not produced is marked,
+  // the way the hold's timer folds the last answer (both repos, bare) over
+  // the screen.
+  const marked = mergeRepoFacts(merged, [
+    { repoRoot: "/repo", repoName: "repo" },
+    { repoRoot: "/other", repoName: "other" },
+  ]);
+  expect(factsText(marked[0])).toBe("main + 3 worktrees ~");
+  setFacts(marked);
   await setup.renderOnce();
   expect(setup.captureCharFrame()).toContain(
     "Sessions (1) ── Worktrees (59~) ── Start (10~) ─",
   );
   // Fresh facts replace the carried ones, and the `~` goes.
-  setFacts(mergeRepoFacts(merged, before));
+  setFacts(mergeRepoFacts(marked, before));
   await setup.renderOnce();
   expect(setup.captureCharFrame()).toContain(
     "Sessions (1) ── Worktrees (59) ── Start (10) ─",
