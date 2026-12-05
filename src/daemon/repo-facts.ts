@@ -32,6 +32,10 @@ export type WireRepoFacts = Omit<RepoFacts, "prs" | "issues">;
 export interface RepoFactsResponse {
   repos: WireRepoFacts[];
   headerPR: boolean;
+  /** This daemon instance, fixed for its lifetime. A TUI compares it across
+   *  answers: a change means a restarted daemon, whose cache starts cold.
+   *  Absent from a daemon older than the field. */
+  daemonId?: string;
 }
 export function wireRepoFacts(repos: RepoFacts[]): WireRepoFacts[] {
   return repos.map(({ prs: _prs, issues: _issues, ...rest }) => rest);

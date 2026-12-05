@@ -165,7 +165,11 @@ import {
   type IssueDetail,
   type PRDetail,
 } from "./source-detail";
-import { RepoFactsCache, wireRepoFacts } from "./repo-facts";
+import {
+  RepoFactsCache,
+  wireRepoFacts,
+  type RepoFactsResponse,
+} from "./repo-facts";
 import {
   countRepoWorktrees,
   listRepoWorktreeInventory,
@@ -710,6 +714,9 @@ export class DaemonServer {
    *  getAgentByType accessor pattern so the server never imports daemon state. */
   private getScanHealth: () => DaemonHealth;
   private headerPR = true;
+  /** Names this daemon instance on every `/repo-facts` answer (see
+   *  `RepoFactsResponse.daemonId`). */
+  private readonly daemonId = crypto.randomUUID();
   private repoFacts = new RepoFactsCache({
     roots: () => this.cachedSessionRepoRoots(),
     local: (root) => listRepoWorktreeInventory(root),
@@ -1528,7 +1535,8 @@ export class DaemonServer {
         {
           repos: wireRepoFacts(this.repoFacts.snapshot(roots)),
           headerPR: (await getPreferences()).headerFacts?.pr !== false,
-        },
+          daemonId: this.daemonId,
+        } satisfies RepoFactsResponse,
         { headers: corsHeaders },
       );
     }

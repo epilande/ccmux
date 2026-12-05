@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoot, createSignal } from "solid-js";
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, jest, spyOn } from "bun:test";
 import { associatedBranchPRs, type OpenPR } from "../../daemon/pr-list";
 import { runGit } from "../../daemon/worktree-git";
 import {
@@ -10,7 +10,10 @@ import {
   badgeText,
   branchPRs,
   createRepoFacts,
+  mergeRepoFacts,
+  suppliedKeys,
 } from "./repo-facts";
+import type { WireRepoFacts } from "../../daemon/repo-facts";
 import { theme } from "../theme";
 import type { BranchPR } from "../../types/session";
 
@@ -133,6 +136,433 @@ it("does not manufacture associations from a namesake PR in the repository list"
       ],
     ),
   ).toEqual([pr]);
+});
+
+/** A repo as a warm daemon answers it: worktrees, counts and one branch. */
+function warm(root: string, worktrees = 3, updatedAt = 1): WireRepoFacts {
+  return {
+    repoRoot: root,
+    repoName: root.slice(1),
+    worktrees: {
+      value: {
+        repoRoot: root,
+        repoName: root.slice(1),
+        worktrees: Array.from({ length: worktrees }, (_, n) => ({
+          path: `${root}/${n}`,
+          branch: `b${n}`,
+          isMain: n === 0,
+        })),
+      },
+      updatedAt,
+      stale: false,
+    },
+    counts: { value: { prs: 4, issues: 5 }, updatedAt, stale: false },
+    branchPRs: { b1: { value: [pr], updatedAt, stale: false } },
+  };
+}
+/** A repo as a restarted daemon first answers it: its cache is cold. */
+function bare(root: string): WireRepoFacts {
+  return { repoRoot: root, repoName: root.slice(1) };
+}
+
+describe("mergeRepoFacts", () => {
+  it("passes the first answer through untouched", () => {
+    const next = [warm("/repo")];
+    expect(mergeRepoFacts([], next)).toBe(next);
+  });
+  it("keeps each fact a cold daemon has not recomputed yet, marked stale", () => {
+    const previous = [warm("/repo")];
+    const [merged] = mergeRepoFacts(previous, [bare("/repo")]);
+    expect(merged?.worktrees).toEqual({
+      ...previous[0]!.worktrees!,
+      stale: true,
+    });
+    expect(merged?.counts).toEqual({ ...previous[0]!.counts!, stale: true });
+    expect(merged?.branchPRs?.b1).toEqual({
+      ...previous[0]!.branchPRs!.b1!,
+      stale: true,
+    });
+    // The fact on screen is not mutated in place.
+    expect(previous[0]!.worktrees!.stale).toBe(false);
+  });
+  it("takes each fresh fact as soon as it arrives, one key at a time", () => {
+    const previous = mergeRepoFacts([warm("/repo")], [bare("/repo")]);
+    const fresh = warm("/repo", 5, 2);
+    const partial: WireRepoFacts = {
+      ...bare("/repo"),
+      worktrees: fresh.worktrees,
+      branchPRs: { b2: { value: [], updatedAt: 2, stale: false } },
+    };
+    const [merged] = mergeRepoFacts(previous, [partial]);
+    expect(merged?.worktrees).toBe(fresh.worktrees!);
+    expect(merged?.counts?.stale).toBe(true);
+    expect(merged?.branchPRs?.b1?.stale).toBe(true);
+    expect(merged?.branchPRs?.b2).toBe(partial.branchPRs!.b2!);
+    const complete: WireRepoFacts = {
+      ...fresh,
+      branchPRs: { ...fresh.branchPRs, b2: partial.branchPRs!.b2! },
+    };
+    const [settled] = mergeRepoFacts([merged!], [complete]);
+    expect(settled).toBe(complete);
+  });
+  it("keeps a fresh answer's own stale fact as the daemon sent it", () => {
+    const next = warm("/repo", 3, 2);
+    next.counts = { ...next.counts!, stale: true };
+    expect(mergeRepoFacts([warm("/repo")], [next])[0]).toBe(next);
+  });
+  it("holds a repo the answer does not list only when named, carrying its facts as they were", () => {
+    const previous = [warm("/repo"), warm("/other", 6), warm("/third")];
+    const merged = mergeRepoFacts(
+      previous,
+      [bare("/repo")],
+      new Set(suppliedKeys(previous.slice(0, 2))),
+    );
+    expect(merged.map((r) => r.repoRoot)).toEqual(["/repo", "/other"]);
+    // Inside the hold nothing is marked yet: not the held repo, and not the
+    // listed one's missing facts either.
+    expect(merged[0]!.worktrees).toBe(previous[0]!.worktrees!);
+    const other = merged[1]!;
+    expect(other.worktrees?.value.worktrees).toHaveLength(6);
+    expect(other.worktrees?.stale).toBe(false);
+    expect(other.counts?.stale).toBe(false);
+    expect(other.branchPRs?.b1?.stale).toBe(false);
+    // Once the hold ends, the next answer that still omits it drops it.
+    expect(
+      mergeRepoFacts(merged, [warm("/repo")]).map((r) => r.repoRoot),
+    ).toEqual(["/repo"]);
+  });
+  it("holds a named repo even with no facts, so a total it made partial stays partial", () => {
+    const previous = [warm("/repo"), bare("/other")];
+    expect(
+      mergeRepoFacts(
+        previous,
+        [warm("/repo")],
+        new Set(suppliedKeys(previous)),
+      ),
+    ).toEqual([warm("/repo"), bare("/other")]);
+    expect(
+      mergeRepoFacts(previous, [warm("/repo")]).map((r) => r.repoRoot),
+    ).toEqual(["/repo"]);
+  });
+  it("leaves a repo the fresh answer no longer lists out", () => {
+    expect(
+      mergeRepoFacts([warm("/repo"), warm("/other")], [warm("/repo")]).map(
+        (r) => r.repoRoot,
+      ),
+    ).toEqual(["/repo"]);
+  });
+});
+
+it("with no daemon id to tell a restart by, keeps a missing fact on screen, marked stale at once", async () => {
+  let answer: WireRepoFacts[] = [warm("/repo")];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({
+      repos: answer,
+      headerPR: true,
+    })) as unknown as typeof fetch);
+  let dispose = () => {};
+  const cache = createRoot((d) => {
+    dispose = d;
+    return createRepoFacts({
+      connected: () => false,
+      sources: () => false,
+      cwd: () => "/repo",
+    });
+  });
+  try {
+    await cache.refresh();
+    expect(cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    answer = [bare("/repo")];
+    await cache.refresh();
+    const held = cache.data().repos[0];
+    expect(held?.worktrees?.value.worktrees).toHaveLength(3);
+    expect(held?.worktrees?.stale).toBe(true);
+    expect(held?.counts?.stale).toBe(true);
+    answer = [warm("/repo", 4, 2)];
+    await cache.refresh();
+    expect(cache.data().repos[0]?.worktrees?.value.worktrees).toHaveLength(4);
+    expect(cache.data().repos[0]?.worktrees?.stale).toBe(false);
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
+});
+
+/** A `createRepoFacts` whose answers, daemon id and clock the test sets
+ *  (fake timers: `Date.now` and every timer advance together). The
+ *  connection never changes: a restart under the SSE grace period never
+ *  leaves `connected`, so the daemon id is what reveals it. */
+function restartHarness(first: WireRepoFacts[], daemonId = "A") {
+  jest.useFakeTimers();
+  /** `unreachable`: every poll fails, as with the daemon down. */
+  const state = { answer: first, daemonId, unreachable: false };
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
+    if (state.unreachable) throw new TypeError("Unable to connect");
+    return Response.json({
+      repos: state.answer,
+      headerPR: true,
+      daemonId: state.daemonId,
+    });
+  }) as unknown as typeof fetch);
+  let dispose = () => {};
+  const cache = createRoot((d) => {
+    dispose = d;
+    return createRepoFacts({
+      connected: () => false,
+      sources: () => false,
+      cwd: () => "/repo",
+    });
+  });
+  return {
+    state,
+    cache,
+    roots: () => cache.data().repos.map((r) => r.repoRoot),
+    dispose: () => dispose(),
+    /** Answer as `daemonId` with `repos`. */
+    answer: async (daemonId: string, repos: WireRepoFacts[]) => {
+      state.daemonId = daemonId;
+      state.answer = repos;
+      await cache.refresh();
+    },
+    close: () => {
+      dispose();
+      fetchSpy.mockRestore();
+      jest.useRealTimers();
+    },
+  };
+}
+
+describe("the hold after a daemon restart", () => {
+  it("holds a repo the new daemon has not found yet, for a window opened by its first answer", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      // The new daemon's first answer lists only the caller's repo, bare.
+      await h.answer("B", [bare("/repo")]);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+      expect(h.cache.data().repos[1]?.worktrees?.stale).toBe(false);
+      jest.advanceTimersByTime(9_000);
+      await h.cache.refresh();
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      jest.advanceTimersByTime(2_000);
+      await h.cache.refresh();
+      expect(h.roots()).toEqual(["/repo"]);
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+  it("drops repos at once when the running daemon answers with an empty board", async () => {
+    // A caller outside any repo whose last session exits: the same daemon
+    // answers with no repos, and that is the truth, not a cold cache.
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("A", []);
+      expect(h.roots()).toEqual([]);
+    } finally {
+      h.close();
+    }
+  });
+  it("holds through a new daemon's first answer even when it is warm and partial", async () => {
+    // The caller's own repo can already be warm in the new daemon's first
+    // answer; nothing in the content says a restart happened.
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [warm("/repo", 3, 2)]);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+      expect(h.cache.data().repos[1]?.worktrees?.stale).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("holds through an empty first answer from a new daemon", async () => {
+    // A caller outside any repo: the new daemon has not found the sessions'
+    // repos yet, so it lists none.
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", []);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      expect(h.cache.data().repos.some((r) => r.worktrees?.stale)).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("expires the held repos at the deadline with no successful answer after it", async () => {
+    // The daemon goes away again mid-window (or the sidebar hides, or the
+    // stream drops): no poll succeeds, and the held repo must still go.
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [warm("/repo", 3, 2)]);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      h.state.unreachable = true;
+      jest.advanceTimersByTime(4_000);
+      await h.cache.refresh();
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      jest.advanceTimersByTime(6_000);
+      expect(h.roots()).toEqual(["/repo"]);
+      // Against the latest answer accepted: its facts are untouched.
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("marks at the deadline only what the new daemon still has not produced", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    const repo = (root: string) =>
+      h.cache.data().repos.find((r) => r.repoRoot === root);
+    try {
+      await h.cache.refresh();
+      // /repo's worktrees are back fresh, its counts and branch not yet;
+      // /other is listed but bare.
+      const fresh = warm("/repo", 3, 2);
+      await h.answer("B", [
+        { ...bare("/repo"), worktrees: fresh.worktrees },
+        bare("/other"),
+      ]);
+      expect(repo("/repo")?.counts?.stale).toBe(false);
+      expect(repo("/other")?.worktrees?.stale).toBe(false);
+      // No poll needed: the deadline itself marks them.
+      h.state.unreachable = true;
+      jest.advanceTimersByTime(10_000);
+      expect(repo("/repo")?.worktrees).toEqual(fresh.worktrees!);
+      expect(repo("/repo")?.counts?.stale).toBe(true);
+      expect(repo("/repo")?.branchPRs?.b1?.stale).toBe(true);
+      expect(repo("/other")?.worktrees?.stale).toBe(true);
+      expect(repo("/other")?.counts?.stale).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+  it("keeps the first deadline for what stays unconfirmed across a second restart", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    const repo = (root: string) =>
+      h.cache.data().repos.find((r) => r.repoRoot === root);
+    try {
+      await h.cache.refresh();
+      // Daemon B lists /repo with fresh counts only, and never /other.
+      const fresh = warm("/repo", 3, 2);
+      await h.answer("B", [{ ...bare("/repo"), counts: fresh.counts }]);
+      jest.advanceTimersByTime(8_000);
+      // Daemon C restarts inside the window and has nothing yet.
+      await h.answer("C", [bare("/repo")]);
+      jest.advanceTimersByTime(2_000);
+      // The first deadline: whatever no daemon has confirmed since the first
+      // restart is settled now, not 10s after the second one.
+      expect(h.roots()).toEqual(["/repo"]);
+      expect(repo("/repo")?.worktrees?.stale).toBe(true);
+      expect(repo("/repo")?.branchPRs?.b1?.stale).toBe(true);
+      // B's counts get a window of their own, from C's first answer.
+      expect(repo("/repo")?.counts?.stale).toBe(false);
+      jest.advanceTimersByTime(8_000);
+      expect(repo("/repo")?.counts?.stale).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+  it("keeps a fact that was already stale before the restart stale", async () => {
+    const before = warm("/repo");
+    before.counts = { ...before.counts!, stale: true };
+    const h = restartHarness([before]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      expect(h.cache.data().repos[0]?.counts?.stale).toBe(true);
+      expect(h.cache.data().repos[0]?.worktrees?.stale).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+  it("never marks a fact the new daemon sends back inside the window", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    const marked = () =>
+      h.cache
+        .data()
+        .repos.some(
+          (r) =>
+            r.worktrees?.stale ||
+            r.counts?.stale ||
+            Object.values(r.branchPRs ?? {}).some((f) => f.stale),
+        );
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      expect(marked()).toBe(false);
+      jest.advanceTimersByTime(3_000);
+      await h.answer("B", [bare("/repo"), bare("/other")]);
+      expect(marked()).toBe(false);
+      jest.advanceTimersByTime(3_000);
+      await h.answer("B", [warm("/repo", 3, 2), warm("/other", 6, 2)]);
+      expect(marked()).toBe(false);
+      jest.advanceTimersByTime(5_000);
+      expect(marked()).toBe(false);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+    } finally {
+      h.close();
+    }
+  });
+  it("stops the deadline when disposed", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      h.dispose();
+      // A cleared deadline never fires: the disposed data stays as it was.
+      jest.advanceTimersByTime(11_000);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+    } finally {
+      h.close();
+    }
+  });
+  it("stops holding a root once the new daemon has listed it", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      expect(h.roots()).toEqual(["/repo", "/other"]);
+      // The new daemon finds /other, then it leaves scope (its last session
+      // exits) inside the window: that is the truth, not a cold cache.
+      await h.answer("B", [bare("/repo"), bare("/other")]);
+      await h.answer("B", [bare("/repo")]);
+      expect(h.roots()).toEqual(["/repo"]);
+    } finally {
+      h.close();
+    }
+  });
+  it("holds only the roots that were on screen before the restart", async () => {
+    const h = restartHarness([warm("/repo")]);
+    try {
+      await h.cache.refresh();
+      // A repo the new daemon brings up for the first time, then drops.
+      await h.answer("B", [warm("/repo", 3, 2), warm("/new", 2, 2)]);
+      await h.answer("B", [warm("/repo", 3, 2)]);
+      expect(h.roots()).toEqual(["/repo"]);
+    } finally {
+      h.close();
+    }
+  });
+  it("does not extend the window when an empty answer arrives during it", async () => {
+    const h = restartHarness([warm("/repo"), warm("/other", 6)]);
+    try {
+      await h.cache.refresh();
+      await h.answer("B", [bare("/repo")]);
+      await h.answer("B", [warm("/repo", 3, 2)]);
+      jest.advanceTimersByTime(6_000);
+      // Read from content alone, a warm repo going missing looked like
+      // another restart, and pushed the deadline out.
+      await h.answer("B", []);
+      jest.advanceTimersByTime(5_000);
+      await h.cache.refresh();
+      expect(h.roots()).toEqual([]);
+    } finally {
+      h.close();
+    }
+  });
 });
 
 it("never lets an older poll overwrite a newer applied refresh and ignores disposed requests", async () => {
