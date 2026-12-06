@@ -1201,10 +1201,12 @@ export class DaemonServer {
    * starts one coalesced lookup, as main's enrichment always has, and is not
    * waited on. Nothing else here does I/O: the filesystem walk that names a
    * non-repo directory and the `gh` lookup are refreshes, scheduled to run
-   * once the frame has gone (`scheduleRefresh`), and only for what git has
-   * confirmed. A fresh entry's branch is confirmed already; a cold or stale
-   * one waits for git's answer (`onGitAnswered`). Until a cwd has ever been
-   * answered, its rows carry the session's own log facts.
+   * once the frame has gone (`scheduleRefresh`), and only once git has
+   * answered. With a fresh entry it has; with a cold or stale one, the PR
+   * lookup waits for the answer to this projection's own git lookup, and the
+   * walk for `onGitAnswered`. The lookup takes the branch git names, or the
+   * session's own when git names none, as main's does. Until a cwd has ever
+   * been answered, its rows carry the session's own log facts.
    */
   private projectSession(session: Readonly<Session>): EnrichedSession {
     const paneInfo = this.paneOf(session);
@@ -1212,7 +1214,11 @@ export class DaemonServer {
     const cached = this.gitInfoCache.get(cwd);
     const projected = this.composeSession(session, paneInfo, cached?.info);
     if (!cached || cached.expiresAt <= Date.now()) {
-      void this.getGitInfo(cwd);
+      // Chained here rather than run for every git answer: a lookup a
+      // local-only caller starts (`GET /worktrees`) must not start PR ones.
+      void this.getGitInfo(cwd).then((info) =>
+        this.refreshPRs(cwd, info.branch ?? session.gitBranch),
+      );
     } else {
       this.refreshPRs(cwd, projected.gitBranch);
       this.nameUnplacedDir(cwd, cached.info, session.project);
@@ -1238,7 +1244,9 @@ export class DaemonServer {
     });
   }
 
-  /** Refresh the PRs for a branch git has confirmed for `cwd`. */
+  /** Refresh the PRs for the branch a git answer gives `cwd` (or, when it
+   *  names none, the session's own), for a row the daemon sends. */
+
   private refreshPRs(cwd: string, branch: string | null): void {
     if (!this.headerPR || !branch) return;
     this.scheduleRefresh(
@@ -1409,10 +1417,9 @@ export class DaemonServer {
    * memory only, as a projection does. The git counterpart of
    * `onBranchPRsChanged`.
    *
-   * The answer is also what confirms the branch and the repository, so this
-   * is where the refreshes a projection held back start: the PR lookup for
-   * the branch git named, and, for a directory git places in no repository,
-   * the filesystem walk that names its project (`walkProject`).
+   * For a directory git places in no repository, this is also where the
+   * filesystem walk that names its project is scheduled (`walkProject`). PR
+   * lookups are not started here: whoever asked git may show no PRs at all.
    */
   private onGitAnswered(
     cwd: string,
@@ -1424,8 +1431,6 @@ export class DaemonServer {
       const after = this.gitFacts(session, cwd, next);
       if (!sameGitFacts(this.gitFacts(session, cwd, previous), after)) {
         this.rebroadcastSession(session.id);
-      } else {
-        this.refreshPRs(cwd, after.gitBranch);
       }
     }
     const first = rows[0];

@@ -679,6 +679,40 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(shown()).toBe("scratch");
   });
 
+  // `GET /worktrees` reads git for every session but shows no PRs, so the
+  // git lookups it starts must not start PR lookups either. A row the daemon
+  // sends is what asks for PRs, once git answers it.
+  it("starts PR lookups for the rows it sends, never for a local-only worktree read", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const cwd = "/tmp/ccmux-sse-local/repo";
+    internals.readGitInfo = async (dir) => gitAnswer(dir, "confirmed-feature");
+    addRow(daemon.manager, "row", cwd);
+    await settle();
+    const lookups: string[] = [];
+    internals.prResolver = new PRResolver({
+      lookup: async (_cwd, branch) => {
+        lookups.push(branch);
+        return null;
+      },
+      ghMissing: () => false,
+    });
+    internals.headerPR = true;
+
+    internals.gitInfoCache.get(cwd)!.expiresAt = 0;
+    const response = await internals.handleRequest(
+      new Request(`http://localhost/worktrees?cwd=${encodeURIComponent(cwd)}`),
+    );
+    expect(response.status).toBe(200);
+    await settle();
+    expect(lookups).toEqual([]);
+
+    internals.gitInfoCache.get(cwd)!.expiresAt = 0;
+    daemon.manager.updateSession("row", { status: "working" });
+    await settle();
+    expect(lookups).toEqual(["confirmed-feature"]);
+  });
+
   it("sends a new row's create before any update to it", async () => {
     const view = sidebar();
     const daemon = startDaemon();
