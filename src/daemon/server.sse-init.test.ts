@@ -801,18 +801,38 @@ describe("GET /events init ordering across a daemon restart", () => {
     });
     internals.headerPR = true;
 
-    internals.gitInfoCache.get(cwd)!.expiresAt = 0;
-    const response = await internals.handleRequest(
-      new Request(`http://localhost/worktrees?cwd=${encodeURIComponent(cwd)}`),
-    );
-    expect(response.status).toBe(200);
-    await settle();
+    const readWorktrees = async () => {
+      internals.gitInfoCache.get(cwd)!.expiresAt = 0;
+      const response = await internals.handleRequest(
+        new Request(
+          `http://localhost/worktrees?cwd=${encodeURIComponent(cwd)}`,
+        ),
+      );
+      expect(response.status).toBe(200);
+      await settle();
+    };
+    await readWorktrees();
     expect(lookups).toEqual([]);
 
+    // Not even when the answer it fetched changes, and the row is re-sent
+    // for that: the re-send asks for no PRs on the read's behalf.
+    const sent = recordBroadcasts(internals);
+    internals.readGitInfo = async (dir) => gitAnswer(dir, "renamed-feature");
+    await readWorktrees();
+    expect(
+      sent.some(
+        (e) =>
+          e.type === "session_updated" &&
+          e.session.gitBranch === "renamed-feature",
+      ),
+    ).toBe(true);
+    expect(lookups).toEqual([]);
+
+    // The row's own next frame asks.
     internals.gitInfoCache.get(cwd)!.expiresAt = 0;
     daemon.manager.updateSession("row", { status: "working" });
     await settle();
-    expect(lookups).toEqual(["confirmed-feature"]);
+    expect(lookups).toEqual(["renamed-feature"]);
   });
 
   it("sends a new row's create before any update to it", async () => {

@@ -1215,7 +1215,10 @@ export class DaemonServer {
    * session's own when git names none, as main's does. Until a cwd has ever
    * been answered, its rows carry the session's own log facts.
    */
-  private projectSession(session: Readonly<Session>): EnrichedSession {
+  private projectSession(
+    session: Readonly<Session>,
+    asksForPRs = true,
+  ): EnrichedSession {
     const paneInfo = this.paneOf(session);
     const cwd = paneInfo?.currentPath ?? session.cwd;
     const cached = this.gitInfoCache.get(cwd);
@@ -1223,11 +1226,11 @@ export class DaemonServer {
     if (!cached || cached.expiresAt <= Date.now()) {
       // Chained here rather than run for every git answer: a lookup a
       // local-only caller starts (`GET /worktrees`) must not start PR ones.
-      void this.getGitInfo(cwd).then((info) =>
-        this.refreshPRs(cwd, info.branch ?? session.gitBranch),
-      );
+      void this.getGitInfo(cwd).then((info) => {
+        if (asksForPRs) this.refreshPRs(cwd, info.branch ?? session.gitBranch);
+      });
     } else {
-      this.refreshPRs(cwd, projected.gitBranch);
+      if (asksForPRs) this.refreshPRs(cwd, projected.gitBranch);
       this.nameUnplacedDir(cwd, cached.info, session.project);
     }
     return projected;
@@ -1276,7 +1279,8 @@ export class DaemonServer {
     const gitInfo = await this.getGitInfo(cwd);
     // git has answered, so this does what main always did after the same
     // wait: walk a directory it places in no repository for its project,
-    // and look up PRs for the branch it confirmed.
+    // and look up PRs for the branch it names (the session's own when it
+    // names none).
     if (this.gitProjectName(gitInfo.mainRepoRoot, cwd) === null) {
       deriveProject(cwd, session.project, { homeDir: this.homeDir });
     }
@@ -1310,8 +1314,8 @@ export class DaemonServer {
     const effectiveCwd = paneCwd ?? session.cwd;
     const facts = this.gitFacts(session, effectiveCwd, gitInfo);
     // The cached value only. Refreshes start elsewhere, once git has
-    // confirmed the branch, and onBranchPRsChanged re-broadcasts when one
-    // lands a new value.
+    // answered, and onBranchPRsChanged re-broadcasts when one lands a new
+    // value.
     const branchPRs =
       localOnly || !this.headerPR
         ? null
@@ -1400,13 +1404,17 @@ export class DaemonServer {
   /**
    * Push one session's current enrichment to every SSE client. Used when
    * something OUTSIDE the session's own state changed what clients should see
-   * about it (a handoff queued, delivered or expired), where no
-   * `SessionManager` event is coming.
+   * about it (a handoff queued, delivered or expired, a git answer or walk
+   * that renamed it), where no `SessionManager` event is coming.
+   *
+   * `asksForPRs` false for a re-send a cache refresh caused (a git answer,
+   * the walk): whoever started that refresh may show no PRs at all, and the
+   * row's own demand has asked already.
    */
-  private rebroadcastSession(sessionId: string): void {
+  private rebroadcastSession(sessionId: string, asksForPRs = true): void {
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !this.visibleSessions.has(sessionId)) return;
-    const projected = this.projectSession(session);
+    const projected = this.projectSession(session, asksForPRs);
     this.recordBroadcast(projected);
     this.broadcastEvent({
       type: "session_updated",
@@ -1427,7 +1435,8 @@ export class DaemonServer {
    *
    * For a directory git places in no repository, this is also where the
    * filesystem walk that names its project is scheduled (`walkProject`). PR
-   * lookups are not started here: whoever asked git may show no PRs at all.
+   * lookups are not started here, not even by the re-sends: whoever asked
+   * git may show no PRs at all (a local-only `GET /worktrees`).
    */
   private onGitAnswered(
     cwd: string,
@@ -1441,7 +1450,7 @@ export class DaemonServer {
         !sameGitFacts(this.gitFacts(session, cwd, previous), after) ||
         this.projectRenamed(session, after.project)
       ) {
-        this.rebroadcastSession(session.id);
+        this.rebroadcastSession(session.id, false);
       }
     }
     const first = rows[0];
@@ -1479,7 +1488,7 @@ export class DaemonServer {
       if (
         this.projectRenamed(session, this.gitFacts(session, cwd, info).project)
       ) {
-        this.rebroadcastSession(session.id);
+        this.rebroadcastSession(session.id, false);
       }
     }
   }
