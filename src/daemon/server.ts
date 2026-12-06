@@ -388,14 +388,16 @@ interface SSEClient {
    * so they reach it AFTER the snapshot they postdate. Heartbeats are never
    * held, and past `INIT_BACKLOG_LIMIT` frames the client is ended instead.
    * Absent once `init` is sent, and from then on frames go straight to the
-   * controller. See `handleSSE`. Each carries the stamp its enrichment
-   * started at (see `frameStamps`).
+   * controller. See `handleSSE`. Only frames this client is to get at all are
+   * held (see `snapshotStamp`), so the replay is the buffer as it stands.
    */
-  pending?: { frame: string; stamp: number }[];
+  pending?: string[];
   /**
-   * The stamp taken with this client's snapshot. A held session frame whose
-   * enrichment started before it describes the row as it was before the
-   * snapshot did, so it is not replayed after `init`.
+   * The stamp taken with this client's snapshot, for the connection's whole
+   * life. A session frame whose enrichment started before it describes the
+   * row as it was before the snapshot did, so this client never gets it,
+   * whether it arrives while `init` is pending or after. A client without
+   * one gets every frame.
    */
   snapshotStamp?: number;
 }
@@ -734,17 +736,24 @@ export class DaemonServer {
    * Orders every session frame's enrichment against the others and against
    * each connecting client's snapshot. One counter for all rows, so a row
    * that is removed and comes back never reuses a stamp.
+   *
+   * Two rules hang off it. A row's frame goes out only if nothing for the
+   * row began after it has started (an event, a rebroadcast) or gone out (a
+   * PR refresh) since: `rowStamps`. And a client gets a frame only if it
+   * began at or after that client's snapshot: `broadcastEvent`, before it
+   * holds or sends.
    */
   private frameSeq = 0;
-  /** Each visible row's latest stamp: only the enrichment that holds it may
-   *  still send a frame for the row (see `rowFrame`). */
+  /** Each visible row's newest stamp: of the event or rebroadcast that last
+   *  started for it, or the PR refresh that last went out. Only a frame
+   *  holding it may still be sent (see `rowFrame`, `onBranchPRsChanged`). */
   private rowStamps = new Map<string, number>();
   /** Visible rows whose `session_created` has not gone out yet. Whichever of
    *  the row's frames is first to be sent carries it. */
   private createOwed = new Set<string>();
   /** The stamp a session frame's enrichment started at, keyed by the frame
    *  so `broadcastEvent` keeps its shape. A frame not in it (a removal, any
-   *  non-session event) always replays after `init`. */
+   *  non-session event) goes to every client. */
   private frameStamps = new WeakMap<SSEEvent, number>();
   /**
    * Last NORMALIZED pane-title summary broadcast for each visible session, so
@@ -1065,35 +1074,36 @@ export class DaemonServer {
       // on a cold cache this handler fires once per changed key, so
       // enriching every visible session here is sessions × keys calls.
       if (this.effectiveCwd(session, paneCache) !== cwd) continue;
-      // Not stamped: this send is conditional, and a stamp would make a
-      // pending event's frame stale even when this one then sends nothing.
-      // It only checks that no event or rebroadcast for the row started
-      // meanwhile, and records where its enrichment began, for the replay
-      // cursor.
-      const rowStamp = this.rowStamps.get(session.id);
-      const startedAt = this.frameSeq;
+      // A stamp of its own, but not the row's yet: this send is conditional,
+      // and taking the row's stamp now would make a pending event's frame
+      // stale even when this one then sends nothing. It becomes the row's
+      // only once the frame goes out, below.
+      const stamp = ++this.frameSeq;
       const enriched = await this.enrichSession(session);
       // A removal can land during that await, and it clears both sets. Re-read
       // rather than trusting the pre-await check: otherwise the set below
       // re-inserts a key nothing ever reaps (the sync iterates visible
       // sessions only) and the send announces a session that is already gone.
       if (!this.visibleSessions.has(session.id)) continue;
-      // A newer frame for the row is coming, or its create has not gone out
-      // yet: either one carries this PR, and a lone update would be stale or
-      // ignored.
-      if (this.rowStamps.get(session.id) !== rowStamp) continue;
+      // Something newer for the row started or went out meanwhile, or its
+      // create has not gone out yet: either one carries this PR, and a lone
+      // update would be stale or ignored.
+      if ((this.rowStamps.get(session.id) ?? 0) > stamp) continue;
       if (this.createOwed.has(session.id)) continue;
       if (enriched.gitBranch !== branch) continue;
       // Recorded off the enriched value rather than through
       // `recordBroadcast`: the send is conditional, and a session this loop
       // skips must keep whatever the last real broadcast told the clients.
       this.lastPaneSummary.set(session.id, enriched.summary);
+      // Going out, so a result for the row that began before this one is
+      // older than what clients are about to see, and must not follow it.
+      this.rowStamps.set(session.id, stamp);
       const frame: SSEEvent = {
         type: "session_updated",
         timestamp,
         session: enriched,
       };
-      this.frameStamps.set(frame, startedAt);
+      this.frameStamps.set(frame, stamp);
       this.broadcastEvent(frame);
     }
   }
@@ -4652,14 +4662,11 @@ export class DaemonServer {
           invocations,
           health,
         });
+        // Already only what this client is to get: `broadcastEvent` decided
+        // that before holding it.
         const pending = client.pending ?? [];
-        const cursor = client.snapshotStamp ?? 0;
         client.pending = undefined;
-        for (const held of pending) {
-          // Enriched before the snapshot was: `init` already has newer facts.
-          if (held.stamp < cursor) continue;
-          this.sendFrame(controller, held.frame);
-        }
+        for (const frame of pending) this.sendFrame(controller, frame);
       },
       cancel: () => {
         this.sseClients.delete(clientId);
@@ -6315,13 +6322,18 @@ export class DaemonServer {
     const holdable = event.type !== "heartbeat";
     const stamp = this.frameStamps.get(event) ?? Number.POSITIVE_INFINITY;
     for (const client of this.sseClients.values()) {
+      // Enriched from before this client's snapshot: its `init` has newer
+      // facts for the row, sent or still to come. Decided before holding or
+      // sending, so one rule covers both, and a frame it will never get does
+      // not count toward its backlog.
+      if (stamp < (client.snapshotStamp ?? 0)) continue;
       if (client.pending && holdable) {
         // Still waiting for its `init`: hold the frame until after it, unless
         // the backlog is full, in which case a fresh `init` is cheaper.
         if (client.pending.length >= this.initBacklogLimit) {
           this.endClient(client);
         } else {
-          client.pending.push({ frame, stamp });
+          client.pending.push(frame);
         }
       } else {
         this.sendFrame(client.controller, frame);

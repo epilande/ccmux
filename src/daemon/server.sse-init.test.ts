@@ -596,6 +596,125 @@ describe("GET /events init ordering across a daemon restart", () => {
     });
   });
 
+  // The same held result, landing once the client is live instead of while
+  // its `init` is pending: one rule decides both, so it is not sent here
+  // either. A client whose snapshot predates the result still gets it, since
+  // it is newer than anything that client has seen.
+  it("does not send a result its snapshot superseded to a client that already has init", async () => {
+    const daemon = startDaemon({ realEnrich: true });
+    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+    addRow(daemon.manager, "row");
+    await settle();
+    const older = await connect(daemon.internals);
+    cleanups.push(older.close);
+    await older.waitFor(1);
+
+    daemon.manager.setTmuxPane("row", "%1");
+    panes.set("%1", { ...paneB, paneId: "%1" });
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+    expect(shownRow(client.events, "row")?.branch).toBe("new");
+    releaseA();
+    await until(() =>
+      sent.some(
+        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
+      ),
+    );
+    await settle();
+
+    expect(client.events.map((e) => e.type)).toEqual(["init"]);
+    expect(shownRow(client.events, "row")).toEqual({
+      pane: "%1",
+      target: "work:b.0",
+      branch: "new",
+    });
+    expect(shownRow(older.events, "row")).toEqual({
+      pane: "%1",
+      target: "work:a.0",
+      branch: "old",
+    });
+  });
+
+  it("does not count a frame it will never replay toward a waiting client's backlog", async () => {
+    const daemon = startDaemon({ realEnrich: true });
+    daemon.internals.initBacklogLimit = 1;
+    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+    addRow(daemon.manager, "row");
+    addRow(daemon.manager, "other");
+    await settle();
+
+    daemon.manager.setTmuxPane("row", "%1");
+    panes.set("%1", { ...paneB, paneId: "%1" });
+    const releaseInit = holdInit(daemon.internals);
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    releaseA();
+    await until(() =>
+      sent.some(
+        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
+      ),
+    );
+    // The one change this client will replay fills its backlog exactly.
+    daemon.manager.updateSession("other", { status: "working" });
+    await until(() =>
+      sent.some(
+        (e) => e.type === "session_updated" && e.session.id === "other",
+      ),
+    );
+    expect(daemon.internals.sseClients.size).toBe(1);
+
+    releaseInit();
+    await client.waitFor(2);
+    await settle();
+    expect(
+      client.events.map((e) => ("session" in e ? e.session.id : e.type)),
+    ).toEqual(["init", "other"]);
+  });
+
+  // A PR refresh is the one frame that does not take its row's stamp when
+  // its enrichment starts (it may end up sending nothing). Once it goes out,
+  // though, an older result for the row must not follow it to live clients.
+  it("drops a result older than a PR refresh that already went out for its row", async () => {
+    const daemon = startDaemon({ realEnrich: true });
+    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+    addRow(daemon.manager, "row");
+    await settle();
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+
+    // An update enriching against pane A (its git read held); the pane then
+    // moves to B's directory with no session event, and a PR change for B
+    // refreshes the row before A's read returns.
+    daemon.manager.setTmuxPane("row", "%1");
+    panes.set("%1", { ...paneB, paneId: "%1" });
+    await daemon.internals.onBranchPRsChanged(paneB.currentPath, "new");
+    expect(
+      sent.some(
+        (e) => e.type === "session_updated" && e.session.gitBranch === "new",
+      ),
+    ).toBe(true);
+    releaseA();
+    await settle();
+    await settle();
+
+    expect(
+      sent.some(
+        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
+      ),
+    ).toBe(false);
+    expect(shownRow(client.events, "row")).toEqual({
+      pane: "%1",
+      target: "work:b.0",
+      branch: "new",
+    });
+  });
+
   it("introduces a row with its update when that update overtakes the row's create", async () => {
     const view = sidebar();
     const daemon = startDaemon();
