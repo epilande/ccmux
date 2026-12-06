@@ -4143,8 +4143,11 @@ describe("scanRepos with a git that does not answer", () => {
       process.env.PATH = originalPath;
     }
 
+    // The worktree path as git records it: physical, so a temp dir reached
+    // through a symlink (`/var` -> `/private/var` on macOS) is spelled the
+    // way the runner receives it.
     expect(seen).toContainEqual(
-      `${wt} rev-parse --verify refs/heads/feat/tip-runner^{commit}`,
+      `${normalizePath(wt)} rev-parse --verify refs/heads/feat/tip-runner^{commit}`,
     );
   });
 
