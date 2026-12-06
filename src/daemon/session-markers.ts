@@ -17,8 +17,14 @@ export interface SessionPidMarker {
   tty?: string;
   session_id: string;
   transcript_path?: string;
+  /**
+   * Epoch SECONDS. Every writer stamps fractional seconds (jq `now`, or
+   * `Date.now() / 1000`) so events inside one second still order; markers
+   * from older hook scripts carry whole seconds, which read the same way.
+   */
   timestamp: number;
   state?: "idle" | "working" | "waiting_permission" | "waiting_question";
+  /** Epoch seconds, same unit and precision rules as `timestamp`. */
   state_timestamp?: number;
   pending_tool?: string;
   permission_context?: string;

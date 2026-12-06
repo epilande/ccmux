@@ -65,7 +65,9 @@ export function makeExtension({ markersDir, version, now = Date.now }) {
   }
 
   function buildMarkerBody(sessionId, state) {
-    const ts = Math.floor(now() / 1000);
+    // Float epoch seconds, like every other marker writer: a whole-second
+    // stamp ties (or misorders) events that land in the same second.
+    const ts = now() / 1000;
     return JSON.stringify({
       agent_type: AGENT_TYPE,
       pid: process.pid,

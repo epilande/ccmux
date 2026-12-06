@@ -141,6 +141,23 @@ describe("omp ccmux extension", () => {
     expect(marker.state_timestamp).toBe(1_700_000_000);
   });
 
+  it("keeps sub-second precision in the marker stamps", async () => {
+    // Two events inside one wall-clock second must still order, so the
+    // stamp is float seconds, not floored to the whole second.
+    let clock = 1_700_000_000_250;
+    const fire = startExtension(() => clock);
+
+    await fire("session_start");
+    expect(readMarker("S1").state_timestamp).toBe(1_700_000_000.25);
+
+    clock = 1_700_000_000_750;
+    await fire("agent_start");
+    const marker = readMarker("S1");
+    expect(marker.state).toBe("working");
+    expect(marker.state_timestamp).toBe(1_700_000_000.75);
+    expect(marker.timestamp).toBe(1_700_000_000.75);
+  });
+
   it("flips working on agent_start and idle on agent_end", async () => {
     const fire = startExtension();
 
