@@ -494,7 +494,12 @@ function stallMountUnder(dir: string, blockMs: number): () => void {
       return realNative(path);
     }) as typeof fs.realpathSync.native),
   );
-  for (const name of ["existsSync", "readFileSync", "lstatSync", "statSync"] as const) {
+  for (const name of [
+    "existsSync",
+    "readFileSync",
+    "lstatSync",
+    "statSync",
+  ] as const) {
     const real = fs[name] as (...args: unknown[]) => unknown;
     spies.push(
       spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
@@ -503,7 +508,14 @@ function stallMountUnder(dir: string, blockMs: number): () => void {
       }) as never),
     );
   }
-  for (const name of ["realpath", "lstat", "stat", "readFile", "access", "readlink"] as const) {
+  for (const name of [
+    "realpath",
+    "lstat",
+    "stat",
+    "readFile",
+    "access",
+    "readlink",
+  ] as const) {
     const real = fsp[name] as (...args: unknown[]) => Promise<unknown>;
     spies.push(
       spyOn(fsp, name).mockImplementation(((...args: unknown[]) =>
@@ -539,7 +551,9 @@ describe("prune: a mount that stops answering", () => {
       const pending = scan(internals, query);
       await Bun.sleep(20);
       const healthAt = Date.now();
-      await internals.handleRequest(new Request("http://127.0.0.1:2269/health"));
+      await internals.handleRequest(
+        new Request("http://127.0.0.1:2269/health"),
+      );
       const healthMs = Date.now() - healthAt;
       const result = await within(pending, 5_000);
       const scanMs = Date.now() - started;
@@ -777,8 +791,9 @@ describe("fork base: a source that cannot be read", () => {
   // share one budget that leaves time to answer inside the picker's 15s.
   it("answers a hung source with the refusal over a real socket, in time", async () => {
     const { repo, linked, internals, source } = forkSource();
-    (internals as unknown as { forkSourceBudgetMs: number }).forkSourceBudgetMs =
-      600;
+    (
+      internals as unknown as { forkSourceBudgetMs: number }
+    ).forkSourceBudgetMs = 600;
     const unhang = gitIn(linked, "exec sleep 20");
     const { argv, restore } = withTmuxOnly();
     const daemon = listen(internals);

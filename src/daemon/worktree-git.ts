@@ -151,7 +151,8 @@ async function walkToPhysical(path: string): Promise<PhysicalPath> {
       physical = dirname(physical);
       continue;
     }
-    const next = physical === sep ? `${sep}${name}` : `${physical}${sep}${name}`;
+    const next =
+      physical === sep ? `${sep}${name}` : `${physical}${sep}${name}`;
     let isLink: boolean;
     try {
       isLink = (await lstat(next)).isSymbolicLink();
@@ -517,7 +518,10 @@ export async function readSymlinkDirectoriesAsync(
 
 /** The settings files that can name `symlinkDirectories`, most specific
  *  first, as Claude Code merges them. */
-function symlinkSettingsScopes(mainRepoRoot: string, homeDir: string): string[] {
+function symlinkSettingsScopes(
+  mainRepoRoot: string,
+  homeDir: string,
+): string[] {
   return [
     join(mainRepoRoot, ".claude", "settings.local.json"),
     join(mainRepoRoot, ".claude", "settings.json"),

@@ -467,7 +467,10 @@ export const ghPRStateLookup: PRStateLookup = async (
     const timer =
       timeoutMs === undefined
         ? undefined
-        : setTimeout(stop(`gh did not answer within ${timeoutMs}ms`), timeoutMs);
+        : setTimeout(
+            stop(`gh did not answer within ${timeoutMs}ms`),
+            timeoutMs,
+          );
     let exitCode: number;
     try {
       exitCode = await proc.exited;
@@ -728,15 +731,15 @@ export async function scanRepo(
       deps.signal?.aborted
         ? Promise.resolve<Classification>({})
         : classifyOne(entry, {
-        repoRoot,
-        repoName,
-        baseRefs,
-        upstreams,
-        setupSymlinks,
-        hosting,
-        git,
-        deps,
-      }),
+            repoRoot,
+            repoName,
+            baseRefs,
+            upstreams,
+            setupSymlinks,
+            hosting,
+            git,
+            deps,
+          }),
   );
   for (const result of results) {
     if (result.candidate) candidates.push(result.candidate);
@@ -770,7 +773,8 @@ function describeLiveChange(
   if (!was) return "appeared";
   if (now.status !== was.status) return `went ${now.status}`;
   if (now.pid !== was.pid) return `moved to pid ${now.pid ?? "none"}`;
-  if (now.tmuxPane !== was.tmuxPane) return `moved to pane ${now.tmuxPane ?? "none"}`;
+  if (now.tmuxPane !== was.tmuxPane)
+    return `moved to pane ${now.tmuxPane ?? "none"}`;
   return `moved to ${now.cwd}`;
 }
 

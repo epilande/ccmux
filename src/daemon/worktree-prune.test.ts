@@ -4123,7 +4123,11 @@ describe("scanRepos with a git that does not answer", () => {
     const { repo, wt } = await mergedRepo("tip-runner");
     const bin = join(root, "rows-gh-bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "gh"), `#!/bin/bash\necho '[{"number":1,"url":"u","state":"MERGED","isCrossRepository":false,"headRefOid":"x"}]'\n`, { mode: 0o755 });
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/bash\necho '[{"number":1,"url":"u","state":"MERGED","isCrossRepository":false,"headRefOid":"x"}]'\n`,
+      { mode: 0o755 },
+    );
     const originalPath = process.env.PATH;
     process.env.PATH = `${bin}:${originalPath}`;
     const seen: string[] = [];
