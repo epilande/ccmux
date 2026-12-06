@@ -6207,9 +6207,12 @@ export class DaemonServer {
                 }
               : {}),
           },
-          { layout },
+          // The request's own signal: it may wait for the repo lock behind
+          // another spawn, and a caller that leaves meanwhile gets nothing.
+          { layout, signal: req.signal },
         );
         if (!created.ok) {
+          if (req.signal.aborted) return callerGone(headers);
           return Response.json(
             { error: created.error },
             { status: 400, headers },

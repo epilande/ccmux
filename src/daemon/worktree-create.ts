@@ -418,6 +418,13 @@ export interface CreateWorktreeOptions {
     mainRepoRoot: string,
     worktreePath: string,
   ) => Promise<{ symlinked: string[]; included: string[] }>;
+  /**
+   * The request this is for. Checked once the repo lock is held, before
+   * the first write: a caller that hung up while this waited behind another
+   * spawn's lock gets nothing made. Past that point the creation finishes,
+   * so a checkout is never left half made.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -880,6 +887,12 @@ export async function createWorktree(
   if (trackedParent) return { ok: false, error: trackedParent };
 
   return withRepoLock(mainRepoRoot, async () => {
+    if (options.signal?.aborted) {
+      return {
+        ok: false as const,
+        error: "the caller hung up before the worktree was created",
+      };
+    }
     const openIfPresent = async (
       path: string,
     ): Promise<{ ok: true; result: WorktreeCreation } | null> => {

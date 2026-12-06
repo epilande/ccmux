@@ -61,6 +61,7 @@ import * as fsp from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { DaemonServer } from "./server";
+import { withRepoLock } from "./worktree-create";
 import { SessionManager } from "./sessions";
 import { AttentionTracker } from "./attention-tracker";
 import { InvocationManager } from "./invocation-manager";
@@ -889,6 +890,216 @@ describe("fork base: a source that cannot be read", () => {
       expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
       expect(argv).toHaveLength(0);
     } finally {
+      restore();
+    }
+  });
+
+  /** Every git call the daemon makes with `-C <dir>` whose arguments pass
+   *  `when` runs `bash -c <script>` instead (a hang, or a delay before the
+   *  real git). */
+  function gitWhen(
+    dir: string,
+    when: (args: string[]) => boolean,
+    script: string,
+  ): () => void {
+    const original = Bun.spawn;
+    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+      const [bin, flag, cwd] = spawned;
+      const hit =
+        bin === "git" && flag === "-C" && cwd === dir && when(spawned.slice(3));
+      return (original as (a: string[], b?: unknown) => unknown)(
+        hit ? ["bash", "-c", script, "git", ...spawned.slice(1)] : spawned,
+        opts,
+      );
+    }) as unknown as typeof Bun.spawn;
+    return () => {
+      Bun.spawn = original;
+    };
+  }
+
+  function setBudget(internals: Internals, ms: number): void {
+    (internals as unknown as { forkSourceBudgetMs: number }).forkSourceBudgetMs =
+      ms;
+  }
+
+  async function postFork(
+    url: string,
+    body: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ status: number; body: { error?: string } } | "timed out"> {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return {
+        status: res.status,
+        body: (await res.json()) as { error?: string },
+      };
+    } catch {
+      return "timed out";
+    }
+  }
+
+  // A name is given and the base is not, and git places the source in
+  // ANOTHER repository: the base is the destination's default whatever the
+  // source's HEAD says, so a HEAD read that is slow must not turn the fork
+  // into a refusal.
+  it("starts a named fork into another repository from its default, however slow the source's HEAD", async () => {
+    const { linked, internals, source } = forkSource();
+    const other = join(root, "other");
+    fixtureGit(root, "init", "-q", "--initial-branch=main", other);
+    fixtureGit(other, "commit", "-q", "--allow-empty", "-m", "other init");
+    setBudget(internals, 600);
+    const slowHead = gitWhen(
+      linked,
+      (args) => !args.includes("--git-common-dir"),
+      'sleep 1.5; exec git "$@"',
+    );
+    const { restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const res = await postFork(
+        daemon.url,
+        {
+          fork: source.id,
+          cwd: other,
+          worktree: { name: "named-fork" },
+          detach: true,
+        },
+        5_000,
+      );
+
+      expect(res).not.toBe("timed out");
+      expect((res as { status: number }).status).toBe(200);
+      expect(gitOut(join(other, ".claude", "worktrees", "named-fork"), [
+        "rev-parse",
+        "HEAD",
+      ])).toBe(gitOut(other, ["rev-parse", "HEAD"]));
+    } finally {
+      daemon.stop();
+      restore();
+      slowHead();
+    }
+  });
+
+  // The picker sends no cwd, so the destination is the source's own
+  // checkout, looked up before anything else. With nothing cached for it,
+  // that lookup is the first read the fork's budget has to cover.
+  it("answers the picker's fork in time when the destination lookup hangs on a cold cache", async () => {
+    const { linked, internals, source } = forkSource();
+    setBudget(internals, 600);
+    // Creating the session already asked git about its cwd; settle that,
+    // then forget it, as an expired entry would be.
+    await internals.getGitInfo(linked);
+    (
+      internals as unknown as { gitInfoCache: Map<string, unknown> }
+    ).gitInfoCache.delete(linked);
+    const hang = gitWhen(
+      linked,
+      (args) => args.includes("--show-toplevel"),
+      "exec sleep 20",
+    );
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const res = await postFork(
+        daemon.url,
+        { fork: source.id, worktree: { name: "named-fork" }, detach: true },
+        3_000,
+      );
+
+      expect(res).not.toBe("timed out");
+      expect((res as { status: number }).status).toBe(400);
+      expect((res as { body: { error?: string } }).body.error).toContain(
+        "--base",
+      );
+      expect(argv).toHaveLength(0);
+    } finally {
+      daemon.stop();
+      restore();
+      hang();
+    }
+  });
+
+  // git answered; resolving the common dir it named is the step that hangs.
+  // It is part of placing the source, so it is under the same budget.
+  it("answers in time when resolving the source's common dir hangs", async () => {
+    const { repo, internals, source } = forkSource();
+    setBudget(internals, 600);
+    const commonDir = join(repo, ".git");
+    const realRealpath = fsp.realpath;
+    const stall = spyOn(fsp, "realpath").mockImplementation(((
+      ...args: Parameters<typeof fsp.realpath>
+    ) =>
+      args[0] === commonDir
+        ? new Promise(() => {})
+        : realRealpath(...args)) as typeof fsp.realpath);
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const res = await postFork(
+        daemon.url,
+        {
+          fork: source.id,
+          cwd: repo,
+          worktree: { name: "named-fork" },
+          detach: true,
+        },
+        3_000,
+      );
+
+      expect(res).not.toBe("timed out");
+      expect((res as { status: number }).status).toBe(400);
+      expect((res as { body: { error?: string } }).body.error).toContain(
+        "--base",
+      );
+      expect(argv).toHaveLength(0);
+    } finally {
+      daemon.stop();
+      restore();
+      stall.mockRestore();
+    }
+  });
+
+  // The handler's own check passes, then the worktree engine waits for the
+  // repo lock. A caller that hangs up while queued there gets nothing made
+  // once the lock frees.
+  it("creates nothing for a fork its caller left while it was queued behind the repo lock", async () => {
+    const { repo, internals, source } = forkSource();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = withRepoLock(repo, () => gate);
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const res = await postFork(
+        daemon.url,
+        {
+          fork: source.id,
+          cwd: repo,
+          worktree: { name: "named-fork", base: "main" },
+          detach: true,
+        },
+        400,
+      );
+      expect(res).toBe("timed out");
+      release();
+      await held;
+      await Bun.sleep(1_000);
+
+      expect(gitOut(repo, ["branch", "--list", "named-fork"])).toBe("");
+      expect(
+        existsSync(join(repo, ".claude", "worktrees", "named-fork")),
+      ).toBe(false);
+      expect(argv).toHaveLength(0);
+    } finally {
+      release();
+      daemon.stop();
       restore();
     }
   });
