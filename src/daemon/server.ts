@@ -142,7 +142,6 @@ import {
   type SessionMatches,
 } from "./transcript-search";
 import {
-  pathIsWithin,
   runPrune,
   scanRepos,
   type PRState,
@@ -154,7 +153,6 @@ import {
   fetchPrune,
   listWorktrees,
   normalizePath,
-  readPipe,
   runMetadataGit,
   type GitRun,
 } from "./worktree-git";
@@ -292,7 +290,19 @@ function worktreeSessionsByRoot(
 
   for (const session of sessions) {
     if (session.worktreeRoot) {
-      push(session.worktreeRoot, worktreeSessionOf(session));
+      push(session.worktreeRoot, {
+        id: session.id,
+        agentType: session.agentType,
+        status: session.status,
+        tmuxPane: session.tmuxPane,
+        tmuxTarget: session.tmuxTarget,
+        pid: session.pid ?? null,
+        // Carried, not filtered out: a background agent still has to GATE a
+        // removal when it is working. What it must never get is the SIGTERM —
+        // its pid belongs to Claude's supervisor, not to ccmux, exactly as
+        // `handleKillSession` says.
+        background: isBackgroundSession(session),
+      });
     }
 
     // `session.subagents` only ever holds live ones — `updateSubagent` drops
@@ -322,60 +332,6 @@ function worktreeSessionsByRoot(
   }
   return byWorktree;
 }
-
-/** A session as the worktree scans list it. */
-function worktreeSessionOf(session: EnrichedSession): WorktreeSession {
-  return {
-    id: session.id,
-    agentType: session.agentType,
-    status: session.status,
-    tmuxPane: session.tmuxPane,
-    tmuxTarget: session.tmuxTarget,
-    pid: session.pid ?? null,
-    // Carried, not filtered out: a background agent still has to GATE a
-    // removal when it is working. What it must never get is the SIGTERM —
-    // its pid belongs to Claude's supervisor, not to ccmux, exactly as
-    // `handleKillSession` says.
-    background: isBackgroundSession(session),
-  };
-}
-
-/**
- * The prune scan's `sessionsFor`: {@link worktreeSessionsByRoot}, plus every
- * session git placed in no checkout, counted in each worktree its directory
- * is inside. git answers that way for a directory that no longer exists (an
- * agent whose `build/` was deleted under it) and, when it is older than 2.31,
- * for every directory, and keyed on the root alone such a session holds
- * nothing: the worktree it works in reads as free to remove. Containment
- * over-counts a worktree nested in another, which only withholds one more.
- *
- * Only for sessions git ANSWERED for. The directory resolved here is the one
- * git answered about (the pane's, else the session's); the session's own cwd
- * is compared as given, since resolving it touches a filesystem git was not
- * asked about, and a hung one would hang the daemon with it.
- */
-function pruneOccupancy(
-  sessions: EnrichedSession[],
-): (worktreePath: string) => WorktreeSession[] {
-  const byRoot = worktreeSessionsByRoot(sessions);
-  const rootless = sessions
-    .filter((session) => !session.worktreeRoot)
-    .map((session) => ({
-      dirs: [normalizePath(session.paneCwd ?? session.cwd), session.cwd],
-      entry: worktreeSessionOf(session),
-    }));
-  return (path) => [
-    ...(byRoot.get(path) ?? []),
-    ...rootless
-      .filter(({ dirs }) => dirs.some((dir) => pathIsWithin(path, dir)))
-      .map(({ entry }) => entry),
-  ];
-}
-
-/** Why every worktree is withheld from removal while a session's checkout is
- *  unknown. Short: the panel shows it on the row. */
-const OCCUPANCY_UNKNOWN_REASON =
-  "unknown whether an agent is here: git did not answer";
 
 /**
  * SSE client connection
@@ -450,18 +406,8 @@ interface GitInfo {
   worktreeRoot: string | null;
 }
 
-/** One git lookup's outcome, "no answer" kept apart from "not a repository". */
-interface GitLookup {
+interface GitInfoCacheEntry {
   info: GitInfo;
-  /**
-   * Why git gave no answer, when it gave none: it ran past its deadline, or
-   * could not be started at all. `info` is then {@link UNKNOWN_GIT_INFO}, fine
-   * to show and no basis for a decision (see `requireGitInfo`).
-   */
-  unanswered: "timeout" | "failed" | null;
-}
-
-interface GitInfoCacheEntry extends GitLookup {
   expiresAt: number;
 }
 
@@ -485,13 +431,6 @@ function isEchoedFlag(line: string): boolean {
 }
 
 const GIT_INFO_CACHE_TTL_MS = 30_000;
-/**
- * Longest a `git rev-parse` for enrichment may run. Every row's enrichment,
- * and with it a connecting client's `init`, waits on it, so a git that never
- * exits (a wedged network filesystem, a hung fsmonitor) must not hold them
- * forever. A normal answer takes milliseconds.
- */
-const GIT_INFO_TIMEOUT_MS = 5_000;
 /**
  * How many state frames a client still waiting for its `init` may have held
  * before its stream is closed instead. Past this the client is better served
@@ -781,9 +720,7 @@ export class DaemonServer {
    *  each test's server isolated. */
   private warnedAboutGitFlags = false;
   /** Coalesces concurrent lookups for one cwd onto a single git spawn. */
-  private gitInfoInflight = new Map<string, Promise<GitLookup>>();
-  /** {@link GIT_INFO_TIMEOUT_MS}; an instance field so tests can shorten it. */
-  private gitInfoTimeoutMs = GIT_INFO_TIMEOUT_MS;
+  private gitInfoInflight = new Map<string, Promise<GitInfo>>();
   /** {@link INIT_BACKLOG_LIMIT}; an instance field so tests can shrink it. */
   private initBacklogLimit = INIT_BACKLOG_LIMIT;
   /** `/repo-facts` caller directories resolved to a main checkout root. */
@@ -1115,49 +1052,8 @@ export class DaemonServer {
    * fires one git spawn per session instead of one per distinct cwd.
    */
   private async getGitInfo(cwd: string): Promise<GitInfo> {
-    return (await this.lookupGitInfo(cwd, false)).info;
-  }
-
-  /**
-   * Git facts a DECISION rests on (where a worktree goes, which ref a fork
-   * is cut from, whether two checkouts share a repository), or the reason
-   * there are none. Unlike {@link getGitInfo} it never takes "no answer" for
-   * one: it skips a cached timeout and asks git again, under the same
-   * deadline, and a git that still does not answer, or cannot be run, is
-   * reported as such rather than read as "not a repository", which would
-   * fork from the main checkout's branch or refuse a directory that is a
-   * repo.
-   */
-  private async requireGitInfo(
-    cwd: string,
-  ): Promise<{ ok: true; info: GitInfo } | { ok: false; error: string }> {
-    const { info, unanswered } = await this.lookupGitInfo(cwd, true);
-    if (!unanswered) return { ok: true, info };
-    const what =
-      unanswered === "timeout"
-        ? `git did not answer for ${cwd} within ${this.gitInfoTimeoutMs / 1000}s`
-        : `git could not be run for ${cwd}`;
-    return {
-      ok: false,
-      error: `${what}, so nothing was created. Try again once git responds there.`,
-    };
-  }
-
-  /** The cache, then any lookup already running, then a new one. A
-   *  `verified` caller skips a cached timeout; joining a running lookup is
-   *  fine either way, since its outcome says whether git answered. */
-  private lookupGitInfo(cwd: string, verified: boolean): Promise<GitLookup> {
     const cached = this.gitInfoCache.get(cwd);
-    if (
-      cached &&
-      cached.expiresAt > Date.now() &&
-      !(verified && cached.unanswered)
-    ) {
-      return Promise.resolve({
-        info: cached.info,
-        unanswered: cached.unanswered,
-      });
-    }
+    if (cached && cached.expiresAt > Date.now()) return cached.info;
 
     const inflight = this.gitInfoInflight.get(cwd);
     if (inflight) return inflight;
@@ -1174,46 +1070,20 @@ export class DaemonServer {
    * A thrown spawn (git missing, fork failure) is deliberately not cached: it
    * says nothing about this cwd, so the next call retries. A non-zero exit
    * (not a repo, deleted dir, unborn HEAD) is a real answer and is cached.
-   * Neither a thrown spawn nor a timeout is an answer at all, and the lookup
-   * says so (`unanswered`) rather than handing back a "not a repository".
-   *
-   * A git still running after {@link GIT_INFO_TIMEOUT_MS} is abandoned: the
-   * deadline aborts the read, which kills git and lets go of its stdout, and
-   * the caller gets {@link UNKNOWN_GIT_INFO}. This waits for the read to let
-   * go before returning, as `runGit` does with its pipes, so a caller that
-   * asks git again after a timeout never stacks a second reader on a pipe
-   * the first one still holds. The fallback IS cached: unlike a failed spawn,
-   * a hang is likely to repeat for this cwd, and every later event for the
-   * row would otherwise wait out the timeout again. The row shows no branch
-   * until the entry expires and git is asked again. It is cached AS a
-   * timeout, though, which `requireGitInfo` will not take for an answer.
    */
-  private async resolveGitInfo(cwd: string): Promise<GitLookup> {
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), this.gitInfoTimeoutMs);
+  private async resolveGitInfo(cwd: string): Promise<GitInfo> {
     try {
-      let info = UNKNOWN_GIT_INFO;
-      try {
-        info = await this.readGitInfo(cwd, deadline.signal);
-      } catch {
-        // A read the deadline aborted may reject as it lets go: that is the
-        // timeout below, not a failed spawn.
-        if (!deadline.signal.aborted) {
-          return { info: UNKNOWN_GIT_INFO, unanswered: "failed" };
-        }
-      }
-      const lookup: GitLookup = deadline.signal.aborted
-        ? { info: UNKNOWN_GIT_INFO, unanswered: "timeout" }
-        : { info, unanswered: null };
+      const info = await this.readGitInfo(cwd);
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
-        ...lookup,
+        info,
         expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS,
       });
-      return lookup;
+      return info;
+    } catch {
+      return UNKNOWN_GIT_INFO;
     } finally {
-      clearTimeout(timer);
       this.gitInfoInflight.delete(cwd);
     }
   }
@@ -1245,10 +1115,7 @@ export class DaemonServer {
    * repo still reports the literal `HEAD` (exit 0), which is pre-existing
    * behavior and unchanged.
    */
-  private async readGitInfo(
-    cwd: string,
-    signal: AbortSignal,
-  ): Promise<GitInfo> {
+  private async readGitInfo(cwd: string): Promise<GitInfo> {
     const proc = Bun.spawn(
       [
         "git",
@@ -1262,33 +1129,13 @@ export class DaemonServer {
         "--git-dir",
         "--git-common-dir",
       ],
-      // stderr is never read, so don't pay for a pipe on this path. The env
-      // is passed so `git` resolves through the CURRENT PATH (Bun otherwise
-      // uses the one it started with), which is how a test stands a stub in.
-      { stdout: "pipe", stderr: "ignore", env: process.env },
+      // stderr is never read, so don't pay for a pipe on this path.
+      { stdout: "pipe", stderr: "ignore" },
     );
-    // Past the deadline (see `resolveGitInfo`): kill git and stop waiting on
-    // it. The lookup waits for this read to settle, so nothing below may wait
-    // on git once aborted: `readPipe` cancels its reader (a child git started
-    // can hold stdout open after git dies), and the exit is raced against the
-    // abort (a git stuck in uninterruptible IO outlives even SIGKILL).
-    const abandoned = new Promise<null>((resolve) => {
-      signal.addEventListener(
-        "abort",
-        () => {
-          try {
-            proc.kill("SIGKILL");
-          } catch {
-            // Already exited.
-          }
-          resolve(null);
-        },
-        { once: true },
-      );
-    });
-    const stdout = await readPipe(proc.stdout, signal);
-    const exitCode = await Promise.race([proc.exited, abandoned]);
-    if (exitCode === null) return UNKNOWN_GIT_INFO;
+    const [stdout, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      proc.exited,
+    ]);
     const lines = stdout
       .trim()
       .split("\n")
@@ -2184,14 +2031,6 @@ export class DaemonServer {
    * into a locally visible `[gone]`) is run here rather than inside the scan
    * so it can be rate-limited: opening the prune surface twice in a row
    * should not pay for the network twice.
-   *
-   * Which worktree a session is in is the removal gate, so it is placed from
-   * git's own answer ({@link placeSessions}), never from the enrichment's
-   * fallback: a cached timeout is fine for a row to show and would drop the
-   * session out of every worktree here. A session git gives no answer for
-   * could be in any of them, so while there is one, no worktree is offered.
-   * Both the listing and the removal (which re-derives through this scan)
-   * refuse that way.
    */
   private async scanPruneCandidates(
     filter: string | null,
@@ -2199,22 +2038,12 @@ export class DaemonServer {
   ): Promise<PruneScan> {
     // Enriched ONCE and shared. Enrichment spawns git per distinct cwd, so
     // doing it separately for the repo list and the session map paid for the
-    // whole thing twice on every scan. Placing joins the same git spawns.
-    const live = this.sessionManager.getSessions();
-    const [enriched, placed] = await Promise.all([
-      this.enrichSessions(live),
-      this.placeSessions(live),
-    ]);
-    const sessions = enriched.map((session, i) => ({
-      ...session,
-      mainRepoRoot: placed[i].info.mainRepoRoot,
-      worktreeRoot: placed[i].info.worktreeRoot,
-    }));
-    const unplaced = placed.filter((place) => place.unanswered);
-    const repoRoots = await this.worktreeRepoRoots(sessions, filter, cwd);
-    const sessionsFor = pruneOccupancy(
-      sessions.filter((_, i) => !placed[i].unanswered),
+    // whole thing twice on every scan.
+    const sessions = await this.enrichSessions(
+      this.sessionManager.getSessions(),
     );
+    const repoRoots = await this.worktreeRepoRoots(sessions, filter, cwd);
+    const byWorktree = worktreeSessionsByRoot(sessions);
 
     // Fetches run together: they are independent network calls against
     // different repos, and serializing them made the scan's fixed cost the
@@ -2228,49 +2057,11 @@ export class DaemonServer {
     });
     await Promise.all(toFetch.map((root) => fetchPrune(root)));
 
-    const scan = await scanRepos(repoRoots, {
+    return scanRepos(repoRoots, {
       skipFetch: true,
-      sessionsFor,
+      sessionsFor: (path) => byWorktree.get(path) ?? [],
       openPR: (dir, branch) => cachedOpenPR(this.prResolver.get(dir, branch)),
     });
-    if (unplaced.length === 0) return scan;
-    console.warn(
-      `ccmux: git did not answer for ${unplaced.map((place) => place.cwd).join(", ")}, ` +
-        `so no worktree is offered for removal until it does`,
-    );
-    // Classified all the same, so each row still says why it is not offered.
-    return {
-      candidates: [],
-      skipped: [
-        ...scan.skipped,
-        ...scan.candidates.map(({ path, repoRoot, branch }) => ({
-          path,
-          repoRoot,
-          branch,
-          reason: OCCUPANCY_UNKNOWN_REASON,
-        })),
-      ],
-      open: scan.open,
-    };
-  }
-
-  /**
-   * Each session's directory and what git says of it NOW, for a decision
-   * (the prune gate) rather than a row: a cached timeout is skipped and git
-   * asked again, as `requireGitInfo` does, and a session git still gives no
-   * answer for is marked `unanswered` rather than read as being in no
-   * checkout. The directory is the one enrichment asks about.
-   */
-  private placeSessions(
-    sessions: readonly Session[],
-  ): Promise<Array<GitLookup & { cwd: string }>> {
-    const paneCache = this.getPaneCache();
-    return Promise.all(
-      sessions.map(async (session) => {
-        const cwd = this.effectiveCwd(session, paneCache);
-        return { cwd, ...(await this.lookupGitInfo(cwd, true)) };
-      }),
-    );
   }
 
   private async handleWorktreeCounts(
@@ -4604,11 +4395,9 @@ export class DaemonServer {
    * client ignores an unknown id) or resurrect a removed one, and
    * registering after `init` would simply miss those changes.
    *
-   * The wait is bounded on both sides. The enrichment's only await is git,
-   * which `resolveGitInfo` abandons after {@link GIT_INFO_TIMEOUT_MS}, and the
-   * buffer is capped at {@link INIT_BACKLOG_LIMIT} frames. A client that hits
-   * the cap, or whose enrichment fails, is dropped and its stream closed: it
-   * reconnects and gets a fresh `init` rather than a backlog.
+   * The buffer is capped at {@link INIT_BACKLOG_LIMIT} frames. A client that
+   * hits the cap, or whose enrichment fails, is dropped and its stream
+   * closed: it reconnects and gets a fresh `init` rather than a backlog.
    */
   private handleSSE(): Response {
     const clientId = crypto.randomUUID();
@@ -4983,15 +4772,10 @@ export class DaemonServer {
     cwd: string,
   ): Promise<string | null> {
     if (resolve(cwd) === resolve(session.cwd)) return null;
-    const [destinationRead, sourceRead] = await Promise.all([
-      this.requireGitInfo(cwd),
-      this.requireGitInfo(session.cwd),
+    const [destination, source] = await Promise.all([
+      this.getGitInfo(cwd),
+      this.getGitInfo(session.cwd),
     ]);
-    // Timed out is not "another repository": say which, not the advice below.
-    if (!destinationRead.ok) return destinationRead.error;
-    if (!sourceRead.ok) return sourceRead.error;
-    const destination = destinationRead.info;
-    const source = sourceRead.info;
     if (
       destination.mainRepoRoot !== null &&
       destination.mainRepoRoot === source.mainRepoRoot
@@ -5515,14 +5299,7 @@ export class DaemonServer {
           { status: 400, headers },
         );
       }
-      const gitRead = await this.requireGitInfo(cwd);
-      if (!gitRead.ok) {
-        return Response.json(
-          { error: gitRead.error },
-          { status: 400, headers },
-        );
-      }
-      const gitInfo = gitRead.info;
+      const gitInfo = await this.getGitInfo(cwd);
       if (!gitInfo.mainRepoRoot) {
         return Response.json(
           { error: `Not inside a git repository: ${cwd}` },
@@ -5551,35 +5328,17 @@ export class DaemonServer {
       // The base is only taken when the source shares this repository: a
       // `{path}` fork accepts any destination, and another repo's branch is
       // not a ref this one can cut from. The NAME is a label, so it travels
-      // either way. A same-repo source whose HEAD git will not read leaves no
-      // start point, and is refused rather than cut from the main checkout's
-      // branch, even when the request named the worktree itself.
+      // either way.
       let derivedName: string | undefined;
       if (forkSource) {
         const head = await readCheckoutHead(forkSource.session.cwd);
-        if (head) derivedName = slugForFork(head.label) || undefined;
-        if (creation.base === undefined) {
-          const sourceGit = await this.requireGitInfo(forkSource.session.cwd);
-          if (!sourceGit.ok) {
-            return Response.json(
-              { error: sourceGit.error },
-              { status: 400, headers },
-            );
-          }
-          if (sourceGit.info.mainRepoRoot === mainRepoRoot) {
-            if (!head) {
-              return Response.json(
-                {
-                  error:
-                    `Cannot read the HEAD of the fork's source checkout ` +
-                    `(${forkSource.session.cwd}), so there is nothing to cut the fork from, ` +
-                    `and nothing was created. Pass '--base <ref>', or try again once git ` +
-                    `can read it.`,
-                },
-                { status: 400, headers },
-              );
+        if (head) {
+          derivedName = slugForFork(head.label) || undefined;
+          if (creation.base === undefined) {
+            const sourceGit = await this.getGitInfo(forkSource.session.cwd);
+            if (sourceGit.mainRepoRoot === mainRepoRoot) {
+              creation.base = head.ref;
             }
-            creation.base = head.ref;
           }
         }
         // Refused here rather than left to `resolveWorktreeName`, whose

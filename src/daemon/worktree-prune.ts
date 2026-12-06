@@ -1027,7 +1027,7 @@ export interface OccupantPane {
  * there, never left. Both arguments must already be `normalizePath`ed — a
  * prefix test on mixed separators or a trailing slash is silently wrong.
  */
-export function pathIsWithin(root: string, path: string): boolean {
+function pathIsWithin(root: string, path: string): boolean {
   if (path === root) return true;
   return path.startsWith(root.endsWith(sep) ? root : root + sep);
 }

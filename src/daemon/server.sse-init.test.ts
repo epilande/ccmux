@@ -12,15 +12,6 @@
  * ghost row.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { DaemonServer } from "./server";
 import { SessionManager } from "./sessions";
 import { AttentionTracker } from "./attention-tracker";
@@ -39,12 +30,9 @@ type Internals = {
   enrichSession(session: Readonly<Session>): Promise<EnrichedSession>;
   enrichSessions(sessions: Session[]): Promise<EnrichedSession[]>;
   broadcastEvent(event: SSEEvent): void;
-  readGitInfo(cwd: string, signal: AbortSignal): Promise<unknown>;
-  getGitInfo(cwd: string): Promise<unknown>;
-  requireGitInfo(cwd: string): Promise<{ ok: boolean }>;
+  readGitInfo(cwd: string): Promise<unknown>;
   onBranchPRsChanged(cwd: string, branch: string): Promise<void>;
   getPaneCache(): Map<string, unknown>;
-  gitInfoTimeoutMs: number;
   initBacklogLimit: number;
   sseClients: Map<string, unknown>;
 };
@@ -395,100 +383,6 @@ describe("GET /events init ordering across a daemon restart", () => {
     ]);
     view.apply(client.events);
     expect(view.rows()).toEqual(["flash", "steady"]);
-  });
-
-  it("sends init without git facts when git never answers, instead of holding it forever", async () => {
-    const daemon = startDaemon({ realEnrich: true });
-    daemon.internals.gitInfoTimeoutMs = 50;
-    const signals: AbortSignal[] = [];
-    daemon.internals.readGitInfo = (_cwd, signal) => {
-      signals.push(signal);
-      // A git that never exits. Like the real read, this one lets go once
-      // the deadline aborts it, a moment after rather than in the same tick.
-      return new Promise((_, reject) =>
-        signal.addEventListener(
-          "abort",
-          () => setTimeout(() => reject(new Error("git read aborted")), 0),
-          { once: true },
-        ),
-      );
-    };
-    addRow(daemon.manager, "steady");
-    await settle();
-
-    const client = await connect(daemon.internals);
-    cleanups.push(client.close);
-    const [init] = await client.waitFor(1);
-
-    expect(init?.type).toBe("init");
-    if (init?.type !== "init") return;
-    expect(init.sessions.map((s) => s.id)).toEqual(["steady"]);
-    expect(init.sessions[0]?.gitBranch).toBeNull();
-    // The stuck read was told to give up (the real one kills its git).
-    expect(signals.length).toBeGreaterThan(0);
-    expect(signals.every((signal) => signal.aborted)).toBe(true);
-
-    // The fallback is cached like any other answer, so the next event for
-    // this cwd does not wait out the timeout again.
-    const reads = signals.length;
-    const second = await connect(daemon.internals);
-    cleanups.push(second.close);
-    expect((await second.waitFor(1))[0]?.type).toBe("init");
-    expect(signals.length).toBe(reads);
-  });
-
-  // A real git, through a wrapper whose child inherits its stdout and
-  // outlives it, which is what an fsmonitor or credential helper does. Killing
-  // git does not close that pipe, so a read still waiting on it would hold a
-  // reader per lookup until the child exits, and a decision path that asks
-  // git again after a timeout would add one every time.
-  it("lets go of a timed-out git's stdout before asking git again", async () => {
-    const bin = mkdtempSync(join(tmpdir(), "ccmux-git-stall-"));
-    const pids = join(bin, "pids");
-    writeFileSync(
-      join(bin, "git"),
-      `#!/bin/sh\nsleep 3 &\necho $! >> "${pids}"\nwait\n`,
-      { mode: 0o755 },
-    );
-    const path = process.env.PATH;
-    process.env.PATH = `${bin}:${path}`;
-    const daemon = startDaemon({ realEnrich: true });
-    daemon.internals.gitInfoTimeoutMs = 60;
-    const read = daemon.internals.readGitInfo.bind(daemon.internals);
-    let reading = 0;
-    daemon.internals.readGitInfo = async (cwd, signal) => {
-      reading++;
-      try {
-        return await read(cwd, signal);
-      } finally {
-        reading--;
-      }
-    };
-    try {
-      const started = Date.now();
-      await daemon.internals.getGitInfo(bin);
-      const outstanding = [reading];
-      for (let retry = 0; retry < 3; retry++) {
-        expect((await daemon.internals.requireGitInfo(bin)).ok).toBe(false);
-        outstanding.push(reading);
-      }
-      expect(outstanding).toEqual([0, 0, 0, 0]);
-      // Each one gave up at its deadline, not when the child let go.
-      expect(Date.now() - started).toBeLessThan(2_000);
-    } finally {
-      process.env.PATH = path;
-      // Absent if the stub never ran, which must not mask the real failure.
-      const children = existsSync(pids) ? readFileSync(pids, "utf8") : "";
-      for (const pid of children.split("\n")) {
-        if (!pid) continue;
-        try {
-          process.kill(Number(pid));
-        } catch {
-          // Already gone.
-        }
-      }
-      rmSync(bin, { recursive: true, force: true });
-    }
   });
 
   it("ends the stream of a client whose init backlog overflows, so it reconnects instead of buffering without bound", async () => {
