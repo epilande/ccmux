@@ -813,6 +813,24 @@ describe("store", () => {
       expect(store.state.selectedSessionId).toBeNull();
     });
 
+    it("never targets a selected row the filter hides", () => {
+      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+      store.actions.setSessions([
+        createMockSession({ id: "caller", status: "idle" }),
+        createMockSession({ id: "drawn", status: "working" }),
+      ]);
+      // The picker seeds the caller's pane session this way, drawn or not.
+      store.actions.applySidebarSelection("caller", null);
+      expect(store.state.selectedSessionId).toBe("caller");
+
+      const item = store.flatItems()[store.selectedIndex()];
+      expect(item?.type).toBe("session");
+      if (item?.type === "session") {
+        expect(item.filteredSession.session.id).toBe("drawn");
+      }
+      expect(store.selectedSession()?.id).toBe("drawn");
+    });
+
     it("should persist hideIdle state", async () => {
       const persisted: Record<string, unknown>[] = [];
       const store = createTUIStore({

@@ -791,6 +791,41 @@ describe("App", () => {
     expect(frame).not.toMatch(/Kill Session\?[\s\S]*alpha[\s\S]*Y confirm/);
   });
 
+  it("does not kill a caller session hide-idle keeps offscreen", async () => {
+    await renderApp(120, 20, { groupBy: "none", hideIdle: true });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          status: "working",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          status: "idle",
+          tmuxPane: "%20",
+        }),
+      ],
+      "%20",
+    );
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("beta");
+
+    // The caller (beta, idle) is hidden, so the cursor is drawn on alpha and
+    // x must name alpha, the only row on screen.
+    setup.mockInput.pressKey("x");
+    await setup.renderOnce();
+
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("Kill Session?");
+    expect(frame).toMatch(/Kill Session\?[\s\S]*alpha[\s\S]*Y confirm/);
+    expect(frame).not.toContain("beta");
+  });
+
   it("sidebar hydration with null state does not clobber active-pane default", async () => {
     const { getPromise, restore } = mockSidebarStateFetch({
       selectedSessionId: null,

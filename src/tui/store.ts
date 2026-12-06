@@ -1836,18 +1836,14 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     return idx >= 0 && idx < items.length ? items[idx] : null;
   });
 
-  // Derived: selected session (always by ID from full session list, not filtered index)
+  // Derived: the session every row action targets. Only ever the row the
+  // cursor is drawn on: a stored `selectedSessionId` the filters hide (the
+  // caller's idle row under hide-idle, a search miss, a collapsed group)
+  // falls back to the highlighted row, so `x` or `y` never reaches a session
+  // the user cannot see. A header (selected or fallback) yields null.
   const selectedSession = createMemo(() => {
-    if (state.selectedSessionId) {
-      return (
-        state.sessions.find((s) => s.id === state.selectedSessionId) ?? null
-      );
-    }
-    // When a header is selected (explicitly or via fallback), return null
     const item = selectedFlatItem();
-    if (!item || item.type === "header") return null;
-    // Fallback: first visible session (initial state, no explicit selection)
-    return item.filteredSession.session;
+    return item?.type === "session" ? item.filteredSession.session : null;
   });
 
   const selectedGroupHeader = createMemo(
@@ -2350,7 +2346,11 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       const merged =
         synthetic.length > 0 ? [...sessions, ...synthetic] : sessions;
       pinBandFallback();
-      const wasWaiting = selectedSession()?.status === "waiting";
+      // The stored selection, drawn or not: reconcileWaitingSelection acts on
+      // the id, not on the row the cursor happens to fall back to.
+      const wasWaiting =
+        state.sessions.find((s) => s.id === state.selectedSessionId)?.status ===
+        "waiting";
       batch(() => {
         setState("sessions", merged);
         const survivingIds = new Set(merged.map((session) => session.id));
@@ -3719,11 +3719,14 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     collapseAll() {
       localScrollTop = undefined;
       const items = flatItems();
+      // Read the cursor's row before collapsing: afterwards a hidden row
+      // falls back to the first drawn one, often a band row, which would
+      // keep the stale id and leave the cursor off any header.
+      const selected = selectedSession();
       const keys = activeGroupKeys();
       setCollapsedGroups(keys);
       persistCollapsedGroups(keys);
       // Band rows remain visible outside the collapsed groups.
-      const selected = selectedSession();
       if (state.selectedSessionId && !(selected && inBand(selected))) {
         setState("selectedSessionId", null);
         const firstHeader = items.find(
