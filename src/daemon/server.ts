@@ -862,10 +862,11 @@ export class DaemonServer {
    */
   //
   // The steps run as locate/repoLookup (side by side), then fetch, then the
-  // repos (side by side), so the worst case is about 3 + 8 + 20 = 31s. That
-  // has to fit the request's own timeout (`PRUNE_REQUEST_TIMEOUT_S`) and the
-  // Worktrees panel's 60s `SCAN_TIMEOUT_MS`, or a hang in one repo would cost
-  // the caller every other repo's answer too.
+  // repo roots, then the repos (side by side), so the worst case is about
+  // 3 + 8 + 2 + 20 = 33s. That has to fit the request's own timeout
+  // (`PRUNE_REQUEST_TIMEOUT_S`) and the Worktrees panel's 60s
+  // `SCAN_TIMEOUT_MS`, or a hang in one repo would cost the caller every
+  // other repo's answer too.
   private pruneDeadlines = {
     /** Resolving one session's directory on disk. */
     locate: 2_000,
@@ -2550,18 +2551,20 @@ export class DaemonServer {
     // killed, and the scan goes ahead on the refs the repo already has.
     //
     // One fetch per repo at a time: a fetch still running when the freshness
-    // window ends is waited on again, never joined by a second writer.
+    // window ends is waited on again, never joined by a second writer. The
+    // window still gates the WAIT as it gates a start, so a hung fetch costs
+    // at most one scan per window that wait, not every scan.
     const now = Date.now();
     const fetches: Promise<boolean>[] = [];
     for (const root of repoRoots) {
+      const last = this.worktreeFetchedAt.get(root) ?? 0;
+      if (now - last < WORKTREE_FETCH_TTL_MS) continue;
+      this.worktreeFetchedAt.set(root, now);
       const running = this.worktreeFetchInflight.get(root);
       if (running) {
         fetches.push(running);
         continue;
       }
-      const last = this.worktreeFetchedAt.get(root) ?? 0;
-      if (now - last < WORKTREE_FETCH_TTL_MS) continue;
-      this.worktreeFetchedAt.set(root, now);
       const started = fetchPrune(root).finally(() => {
         this.worktreeFetchInflight.delete(root);
       });
