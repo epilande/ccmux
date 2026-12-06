@@ -549,16 +549,27 @@ describe("prune: a mount that stops answering", () => {
     try {
       const started = Date.now();
       const pending = scan(internals, query);
-      await Bun.sleep(20);
-      const healthAt = Date.now();
-      await internals.handleRequest(
-        new Request("http://127.0.0.1:2269/health"),
-      );
-      const healthMs = Date.now() - healthAt;
+      // `/health` every 50ms for as long as the scan runs, timed from when
+      // each one was due: a thread blocked on the filesystem shows up here
+      // as a probe that ran late, whatever the scan does about it.
+      let scanning = true;
+      let worstHealthMs = 0;
+      const probing = (async () => {
+        while (scanning) {
+          const due = Date.now() + 50;
+          await Bun.sleep(50);
+          await internals.handleRequest(
+            new Request("http://127.0.0.1:2269/health"),
+          );
+          worstHealthMs = Math.max(worstHealthMs, Date.now() - due);
+        }
+      })();
       const result = await within(pending, 5_000);
       const scanMs = Date.now() - started;
+      scanning = false;
+      await probing;
 
-      expect(healthMs).toBeLessThan(500);
+      expect(worstHealthMs).toBeLessThan(500);
       expect(scanMs).toBeLessThan(3_000);
       expect(result).not.toBe(PENDING);
       const paths = candidatePaths(result as Scan);
@@ -576,7 +587,7 @@ describe("prune: a fetch that does not finish", () => {
   it("never runs two fetches for one repo at once", async () => {
     const { repo } = prunableRepo("repo");
     const { manager, internals } = createServer();
-    shortDeadline(internals, { fetch: 200 });
+    shortDeadline(internals, { fetch: 1_500 });
     workingBackgroundAgent(manager, repo);
     const original = Bun.spawn;
     let fetches = 0;
@@ -593,8 +604,12 @@ describe("prune: a fetch that does not finish", () => {
       // The freshness window has passed; the first fetch has not.
       internals.worktreeFetchedAt.clear();
       await scan(internals);
+      // Inside the new window: the hung fetch is not waited on again.
+      const started = Date.now();
+      await scan(internals);
 
       expect(fetches).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1_200);
     } finally {
       Bun.spawn = original;
     }
@@ -857,6 +872,24 @@ describe("fork base: a source that cannot be read", () => {
       daemon.stop();
       restore();
       slow();
+    }
+  });
+
+  // A linked worktree whose admin dir is gone is a broken checkout of this
+  // repository, not a directory outside every repository. Older git words
+  // it "not a git repository: <gitdir>", which must not read as outside.
+  it("refuses a named fork from a worktree whose admin dir is gone", async () => {
+    const { repo, internals, source } = forkSource();
+    rmSync(join(repo, ".git", "worktrees", "feature"), { recursive: true });
+    const { argv, restore } = withTmuxOnly();
+    try {
+      const res = await internals.handleRequest(namedFork(source.id, repo));
+
+      expect(res.status).toBe(400);
+      expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+      expect(argv).toHaveLength(0);
+    } finally {
+      restore();
     }
   });
 

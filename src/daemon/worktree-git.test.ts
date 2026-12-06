@@ -411,7 +411,11 @@ describe("readRepoPlacement", () => {
     const plain = join(root, "plain");
     mkdirSync(plain);
 
-    expect(await readRepoPlacement(plain, runGit)).toEqual({ kind: "outside" });
+    // Bounded, as the daemon runs it: that pins the C locale the match
+    // depends on.
+    expect(
+      await readRepoPlacement(plain, (cwd, args) => runGit(cwd, args, 10_000)),
+    ).toEqual({ kind: "outside" });
   });
 
   it("is unknown for a directory git cannot enter", async () => {
