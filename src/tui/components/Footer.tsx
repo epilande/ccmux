@@ -12,6 +12,9 @@ interface FooterProps {
   confirmMode?: boolean;
   helpMode?: boolean;
   previewFocused?: boolean;
+  /** A focused Sessions preview whose cursor is off the pane it was focused
+   *  on: keys are held back until the row returns, Tab/Esc, or Ctrl+N/P. */
+  previewFocusPaused?: boolean;
   groupBy?: GroupBy;
   newSessionMode?: boolean;
   /**
@@ -141,13 +144,16 @@ const RENAME_HINTS = "type a name · enter rename · empty or esc cancels";
 
 /**
  * A focused preview's keys. Sessions hands every other key to the pane, so
- * that is what it says; Worktrees and Start have nothing to type into, so
- * focus there only scrolls.
+ * that is what it says, unless the focused row has left the cursor and keys
+ * are paused; Worktrees and Start have nothing to type into, so focus there
+ * only scrolls.
  */
-export function previewFocusHints(view: View): string {
-  return view === "sessions"
-    ? "tab/esc exit focus · keys sent to pane"
-    : "j/k scroll · ^d/^u page · g/G ends · tab/esc exit focus";
+export function previewFocusHints(view: View, paused = false): string {
+  if (view !== "sessions")
+    return "j/k scroll · ^d/^u page · g/G ends · tab/esc exit focus";
+  return paused
+    ? "tab/esc exit focus · keys paused, focused row moved"
+    : "tab/esc exit focus · keys sent to pane";
 }
 
 /**
@@ -308,7 +314,10 @@ export const Footer: Component<FooterProps> = (props) => {
         </Match>
         <Match when={props.previewFocused}>
           <Text fg={theme.subtext}>
-            {previewFocusHints(props.view ?? "sessions")}
+            {previewFocusHints(
+              props.view ?? "sessions",
+              props.previewFocusPaused,
+            )}
           </Text>
         </Match>
         <Match when={props.confirmMode}>

@@ -1607,10 +1607,11 @@ describe("store", () => {
         createMockSession({ id: "caller", status: "working", tmuxPane: "%1" }),
       );
       expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(false);
       expect(store.selectedSession()?.id).toBe("drawn");
     });
 
-    it("ends focus when the focused row is hidden", () => {
+    it("pauses while the focused row is hidden and resumes when it returns", () => {
       const store = createTUIStore({ groupBy: "none", hideIdle: true });
       store.actions.setSessions([
         createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
@@ -1619,14 +1620,27 @@ describe("store", () => {
       store.actions.setSelectedSessionId("a");
       store.actions.enterPreviewFocus();
 
+      // A finished turn: idle (hidden) first, then unread (drawn again).
       store.actions.updateSession(
         createMockSession({ id: "a", status: "idle", tmuxPane: "%0" }),
       );
       expect(store.selectedSession()?.id).toBe("b");
-      expect(store.state.previewFocused).toBe(false);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(true);
+
+      store.actions.updateSession(
+        createMockSession({
+          id: "a",
+          status: "idle",
+          attentionState: "unread",
+          tmuxPane: "%0",
+        }),
+      );
+      expect(store.selectedSession()?.id).toBe("a");
+      expect(store.previewFocusPaused()).toBe(false);
     });
 
-    it("ends focus when the focused session moves to another pane", () => {
+    it("pauses when the focused session moves to another pane", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
         createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
@@ -1635,7 +1649,8 @@ describe("store", () => {
       store.actions.updateSession(
         createMockSession({ id: "a", status: "working", tmuxPane: "%9" }),
       );
-      expect(store.state.previewFocused).toBe(false);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(true);
     });
 
     it("follows an intentional retarget", () => {
@@ -1648,10 +1663,33 @@ describe("store", () => {
       store.actions.enterPreviewFocus();
       store.actions.retargetPreviewFocus(1);
       expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(false);
       expect(store.previewFocusTarget()).toEqual({
         sessionId: "b",
         pane: "%1",
       });
+    });
+
+    it("resumes a paused focus on the row Ctrl+N/P lands on", () => {
+      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+      store.actions.setSessions([
+        createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
+        createMockSession({ id: "b", status: "working", tmuxPane: "%1" }),
+        createMockSession({ id: "c", status: "working", tmuxPane: "%2" }),
+      ]);
+      store.actions.setSelectedSessionId("a");
+      store.actions.enterPreviewFocus();
+      store.actions.updateSession(
+        createMockSession({ id: "a", status: "idle", tmuxPane: "%0" }),
+      );
+      expect(store.previewFocusPaused()).toBe(true);
+      store.actions.retargetPreviewFocus(1);
+      expect(store.previewFocusPaused()).toBe(false);
+      expect(store.previewFocusTarget()).toEqual({
+        sessionId: "c",
+        pane: "%2",
+      });
+      expect(store.state.selectedSessionId).toBe("c");
     });
 
     it("leaves a panel preview's focus alone", () => {
@@ -1665,6 +1703,7 @@ describe("store", () => {
         createMockSession({ id: "a", status: "idle", tmuxPane: "%0" }),
       );
       expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(false);
     });
   });
 

@@ -4364,15 +4364,13 @@ export function App(props: AppProps) {
       } else if (event.ctrl && (key === "d" || key === "u")) {
         pagePreview(key === "d" ? 1 : -1);
       } else {
-        // Only to the pane the user focused: the store ends focus when the
-        // row under the cursor stops being it, and this holds even if a key
-        // ever beats that.
+        // Only to the pane the user focused. While the cursor is off it
+        // (`previewFocusPaused`) the key is swallowed here, never handed to
+        // another pane or to the list's own commands.
         const session = store.selectedSession();
-        const target = store.previewFocusTarget();
         if (
           session?.tmuxPane &&
-          session.tmuxPane === target?.pane &&
-          session.id === target.sessionId &&
+          !store.previewFocusPaused() &&
           ensureSameServer()
         ) {
           sendKeys(session.tmuxPane, event);
@@ -4925,7 +4923,9 @@ export function App(props: AppProps) {
                   onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
                   iconStyle={store.state.iconStyle}
                   width={store.state.previewWidth}
-                  focused={store.state.previewFocused}
+                  focused={
+                    store.state.previewFocused && !store.previewFocusPaused()
+                  }
                   refreshKey={previewRefreshKey()}
                   searchQuery={
                     store.state.searchMode ? store.state.searchQuery : undefined
@@ -4954,6 +4954,7 @@ export function App(props: AppProps) {
             confirmMode={store.state.confirmMode}
             helpMode={store.state.showHelp}
             previewFocused={store.state.previewFocused}
+            previewFocusPaused={store.previewFocusPaused()}
             groupBy={store.state.groupBy}
             newSessionMode={store.state.newSession !== null}
             newSessionOption={newSessionOptionMode()}

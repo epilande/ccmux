@@ -871,7 +871,60 @@ describe("App", () => {
       expect(sentTo()).toEqual(["%10"]);
     });
 
-    it("ends preview focus when the focused row is hidden", async () => {
+    it("pauses the keys while the focused row is hidden by a finished turn", async () => {
+      const calls: string[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = (async (url: string | URL) => {
+        calls.push(String(url));
+        return { ok: true, json: async () => ({}) } as Response;
+      }) as unknown as typeof fetch;
+      try {
+        await renderApp(120, 20, {
+          groupBy: "none",
+          hideIdle: true,
+          initialPreview: true,
+        });
+        sseCallbacks!.onInit(
+          [
+            row("s1", "web", "%10", "working"),
+            row("s2", "api", "%20", "working"),
+          ],
+          "%10",
+        );
+        await setup.renderOnce();
+        setup.mockInput.pressTab();
+        await setup.renderOnce();
+
+        // The daemon reports a finished turn idle first, which hide-idle
+        // drops, so the cursor falls back to api.
+        sseCallbacks!.onSessionUpdated(row("s1", "web", "%10", "idle"));
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("keys paused");
+        sendKeysSpy.mockClear();
+        for (const key of ["i", "x", "y"]) {
+          setup.mockInput.pressKey(key);
+          await setup.renderOnce();
+        }
+        expect(sentTo()).toEqual([]);
+        expect(setup.captureCharFrame()).not.toContain("Kill Session");
+        expect(calls.filter((url) => url.endsWith("/kill"))).toEqual([]);
+
+        // Then unread brings web back under the cursor, and the keys follow.
+        sseCallbacks!.onSessionUpdated({
+          ...row("s1", "web", "%10", "idle"),
+          attentionState: "unread",
+        });
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("keys sent to pane");
+        setup.mockInput.pressKey("i");
+        await setup.renderOnce();
+        expect(sentTo()).toEqual(["%10"]);
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+
+    it("leaves a paused focus on Esc", async () => {
       await renderApp(120, 20, {
         groupBy: "none",
         hideIdle: true,
@@ -887,19 +940,13 @@ describe("App", () => {
       await setup.renderOnce();
       setup.mockInput.pressTab();
       await setup.renderOnce();
-      sendKeysSpy.mockClear();
-      setup.mockInput.pressKey("i");
-      await setup.renderOnce();
-      expect(sentTo()).toEqual(["%10"]);
-
-      // web goes idle and leaves the list; the cursor falls back to api.
       sseCallbacks!.onSessionUpdated(row("s1", "web", "%10", "idle"));
       await setup.renderOnce();
-      expect(setup.captureCharFrame()).not.toContain("web");
-      sendKeysSpy.mockClear();
-      setup.mockInput.pressKey("i");
+      deliverEscape(setup.renderer);
       await setup.renderOnce();
-      expect(sentTo()).toEqual([]);
+      const frame = setup.captureCharFrame();
+      expect(frame).not.toContain("keys paused");
+      expect(frame).not.toContain("keys sent to pane");
     });
 
     it("moves the keys with an intentional Ctrl+N", async () => {

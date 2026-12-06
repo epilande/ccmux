@@ -18,6 +18,7 @@ async function renderFooter(props: {
   confirmMode?: boolean;
   helpMode?: boolean;
   previewFocused?: boolean;
+  previewFocusPaused?: boolean;
   groupBy?: GroupBy;
   newSessionMode?: boolean;
   newSessionOption?: "focused" | "dropdown";
@@ -33,6 +34,7 @@ async function renderFooter(props: {
         confirmMode={props.confirmMode}
         helpMode={props.helpMode}
         previewFocused={props.previewFocused}
+        previewFocusPaused={props.previewFocusPaused}
         groupBy={props.groupBy}
         newSessionMode={props.newSessionMode}
         newSessionOption={props.newSessionOption}
@@ -142,6 +144,16 @@ describe("Footer", () => {
       view: "worktrees",
     });
     expect(frame).toContain("j/k scroll");
+    expect(frame).not.toContain("keys sent to pane");
+  });
+
+  it("says a paused preview focus holds the keys back", async () => {
+    const frame = await renderFooter({
+      previewFocused: true,
+      previewFocusPaused: true,
+    });
+    expect(frame).toContain("keys paused");
+    expect(frame).toContain("tab/esc exit focus");
     expect(frame).not.toContain("keys sent to pane");
   });
 
