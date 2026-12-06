@@ -342,7 +342,7 @@ interface SSEClient {
   /**
    * Frames broadcast while this client's `init` is still being built, held
    * so they reach it AFTER the snapshot they postdate. Heartbeats are never
-   * held. Absent once `init` is
+   * held, and past `INIT_BACKLOG_LIMIT` frames the client is ended instead. Absent once `init` is
    * sent, and from then on frames go straight to the controller. See
    * `handleSSE`.
    */
@@ -422,6 +422,19 @@ function isEchoedFlag(line: string): boolean {
 }
 
 const GIT_INFO_CACHE_TTL_MS = 30_000;
+/**
+ * Longest a `git rev-parse` for enrichment may run. Every row's enrichment,
+ * and with it a connecting client's `init`, waits on it, so a git that never
+ * exits (a wedged network filesystem, a hung fsmonitor) must not hold them
+ * forever. A normal answer takes milliseconds.
+ */
+const GIT_INFO_TIMEOUT_MS = 5_000;
+/**
+ * How many state frames a client still waiting for its `init` may have held
+ * before its stream is closed instead. Past this the client is better served
+ * reconnecting for a fresh `init` than replaying a backlog.
+ */
+const INIT_BACKLOG_LIMIT = 1_000;
 /** How often to sweep visible sessions' (cwd, branch) keys through the
  *  PR resolver. Sweeps are cheap (cache reads that never spawn git; only
  *  expired PR keys spawn gh), and worst-case PR staleness = resolver TTL +
@@ -683,6 +696,10 @@ export class DaemonServer {
   private warnedAboutGitFlags = false;
   /** Coalesces concurrent lookups for one cwd onto a single git spawn. */
   private gitInfoInflight = new Map<string, Promise<GitInfo>>();
+  /** {@link GIT_INFO_TIMEOUT_MS}; an instance field so tests can shorten it. */
+  private gitInfoTimeoutMs = GIT_INFO_TIMEOUT_MS;
+  /** {@link INIT_BACKLOG_LIMIT}; an instance field so tests can shrink it. */
+  private initBacklogLimit = INIT_BACKLOG_LIMIT;
   /** `/repo-facts` caller directories resolved to a main checkout root. */
   private repoFactsRootCache = new Map<
     string,
@@ -1015,10 +1032,29 @@ export class DaemonServer {
    * A thrown spawn (git missing, fork failure) is deliberately not cached: it
    * says nothing about this cwd, so the next call retries. A non-zero exit
    * (not a repo, deleted dir, unborn HEAD) is a real answer and is cached.
+   *
+   * A git still running after {@link GIT_INFO_TIMEOUT_MS} is abandoned, and
+   * the read told to kill it: the caller gets {@link UNKNOWN_GIT_INFO}. The
+   * race is decided here rather than inside the read because a killed git can
+   * leave its stdout held open by a child it started, and the read waits on
+   * that pipe. The fallback IS cached: unlike a failed spawn, a hang is likely
+   * to repeat for this cwd, and every later event for the row would otherwise
+   * wait out the timeout again. The row shows no branch until the entry
+   * expires and git is asked again.
    */
   private async resolveGitInfo(cwd: string): Promise<GitInfo> {
+    const abort = new AbortController();
+    let timer: Timer | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        resolve(null);
+      }, this.gitInfoTimeoutMs);
+    });
     try {
-      const info = await this.readGitInfo(cwd);
+      const info =
+        (await Promise.race([this.readGitInfo(cwd, abort.signal), timedOut])) ??
+        UNKNOWN_GIT_INFO;
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
@@ -1029,6 +1065,7 @@ export class DaemonServer {
     } catch {
       return UNKNOWN_GIT_INFO;
     } finally {
+      clearTimeout(timer);
       this.gitInfoInflight.delete(cwd);
     }
   }
@@ -1060,7 +1097,10 @@ export class DaemonServer {
    * repo still reports the literal `HEAD` (exit 0), which is pre-existing
    * behavior and unchanged.
    */
-  private async readGitInfo(cwd: string): Promise<GitInfo> {
+  private async readGitInfo(
+    cwd: string,
+    signal: AbortSignal,
+  ): Promise<GitInfo> {
     const proc = Bun.spawn(
       [
         "git",
@@ -1076,6 +1116,18 @@ export class DaemonServer {
       ],
       // stderr is never read, so don't pay for a pipe on this path.
       { stdout: "pipe", stderr: "ignore" },
+    );
+    // Timed out (see `resolveGitInfo`): don't leave the git running.
+    signal.addEventListener(
+      "abort",
+      () => {
+        try {
+          proc.kill();
+        } catch {
+          // Already exited.
+        }
+      },
+      { once: true },
     );
     const [stdout, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -4337,6 +4389,12 @@ export class DaemonServer {
    * created row (which no later `session_updated` brings back, since the
    * client ignores an unknown id) or resurrect a removed one, and
    * registering after `init` would simply miss those changes.
+   *
+   * The wait is bounded on both sides. The enrichment's only await is git,
+   * which `resolveGitInfo` abandons after {@link GIT_INFO_TIMEOUT_MS}, and the
+   * buffer is capped at {@link INIT_BACKLOG_LIMIT} frames. A client that hits
+   * the cap, or whose enrichment fails, is dropped and its stream closed: it
+   * reconnects and gets a fresh `init` rather than a backlog.
    */
   private handleSSE(): Response {
     const clientId = crypto.randomUUID();
@@ -4368,18 +4426,13 @@ export class DaemonServer {
         try {
           sessions = await this.enrichSessions(matched);
         } catch (error) {
-          // Without an `init` this client would buffer forever. Drop it and
-          // end the stream; the client reconnects and gets a fresh one.
+          // Without an `init` this client would buffer forever.
           console.error("SSE init enrichment failed:", error);
-          this.sseClients.delete(clientId);
-          try {
-            controller.close();
-          } catch {
-            // Already closed by the client.
-          }
+          this.endClient(client);
           return;
         }
-        // Disconnected while enriching: `cancel` already dropped it.
+        // Gone while enriching: disconnected (`cancel` dropped it) or ended
+        // by the backlog cap.
         if (this.sseClients.get(clientId) !== client) return;
 
         this.sendToClient(controller, {
@@ -4526,6 +4579,22 @@ export class DaemonServer {
       );
     }
     return enriched;
+  }
+
+  /**
+   * Drop a client and close its stream, so it reconnects for a fresh `init`.
+   * A no-op past the first call: the client is only deleted if it is still
+   * the registered one, and closing an already-closed stream throws.
+   */
+  private endClient(client: SSEClient): void {
+    if (this.sseClients.get(client.id) === client) {
+      this.sseClients.delete(client.id);
+    }
+    try {
+      client.controller.close();
+    } catch {
+      // Already closed, by the client or by an earlier end.
+    }
   }
 
   private sendToClient(
@@ -5983,9 +6052,17 @@ export class DaemonServer {
     // idle timeout and the client's heartbeat check.
     const holdable = event.type !== "heartbeat";
     for (const client of this.sseClients.values()) {
-      // Still waiting for its `init`: hold the frame until after it.
-      if (client.pending && holdable) client.pending.push(frame);
-      else this.sendFrame(client.controller, frame);
+      if (client.pending && holdable) {
+        // Still waiting for its `init`: hold the frame until after it, unless
+        // the backlog is full, in which case a fresh `init` is cheaper.
+        if (client.pending.length >= this.initBacklogLimit) {
+          this.endClient(client);
+        } else {
+          client.pending.push(frame);
+        }
+      } else {
+        this.sendFrame(client.controller, frame);
+      }
     }
   }
 

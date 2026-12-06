@@ -330,4 +330,72 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(view.rows()).toEqual(["flash", "steady"]);
   });
 
+  it("sends init without git facts when git never answers, instead of holding it forever", async () => {
+    const daemon = startDaemon({ realEnrich: true });
+    daemon.internals.gitInfoTimeoutMs = 50;
+    const signals: AbortSignal[] = [];
+    daemon.internals.readGitInfo = (_cwd, signal) => {
+      signals.push(signal);
+      return new Promise(() => {}); // a git that never exits
+    };
+    addRow(daemon.manager, "steady");
+    await settle();
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    const [init] = await client.waitFor(1);
+
+    expect(init?.type).toBe("init");
+    if (init?.type !== "init") return;
+    expect(init.sessions.map((s) => s.id)).toEqual(["steady"]);
+    expect(init.sessions[0]?.gitBranch).toBeNull();
+    // The stuck read was told to give up (the real one kills its git).
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+
+    // The fallback is cached like any other answer, so the next event for
+    // this cwd does not wait out the timeout again.
+    const reads = signals.length;
+    const second = await connect(daemon.internals);
+    cleanups.push(second.close);
+    expect((await second.waitFor(1))[0]?.type).toBe("init");
+    expect(signals.length).toBe(reads);
+  });
+
+  it("ends the stream of a client whose init backlog overflows, so it reconnects instead of buffering without bound", async () => {
+    const daemon = startDaemon();
+    daemon.internals.initBacklogLimit = 3;
+    addRow(daemon.manager, "steady");
+    await settle();
+    const releaseInit = holdInit(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    expect(daemon.internals.sseClients.size).toBe(1);
+
+    // Heartbeats are not backlog: they never count toward the limit.
+    for (let i = 0; i < 5; i++) {
+      daemon.internals.broadcastEvent({
+        type: "heartbeat",
+        timestamp: "2024-01-15T12:00:00Z",
+      });
+    }
+    for (const id of ["a", "b", "c"]) addRow(daemon.manager, id);
+    await until(
+      () => sent.filter((e) => e.type === "session_created").length === 3,
+    );
+    expect(daemon.internals.sseClients.size).toBe(1);
+
+    addRow(daemon.manager, "d");
+    await until(() => daemon.internals.sseClients.size === 0);
+    await client.ended;
+
+    // Nothing is written once init lands for a client that is gone.
+    const before = client.events.length;
+    releaseInit();
+    await settle();
+    expect(client.events.length).toBe(before);
+    expect(client.events.every((e) => e.type === "heartbeat")).toBe(true);
+  });
 });
