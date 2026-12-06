@@ -1598,7 +1598,7 @@ describe("store", () => {
       ]);
       store.actions.applySidebarSelection("caller", null);
       store.actions.enterPreviewFocus();
-      expect(store.previewFocusTarget()).toEqual({
+      expect(store.previewFocusTarget()).toMatchObject({
         sessionId: "drawn",
         pane: "%0",
       });
@@ -1664,7 +1664,7 @@ describe("store", () => {
       store.actions.retargetPreviewFocus(1);
       expect(store.state.previewFocused).toBe(true);
       expect(store.previewFocusPaused()).toBe(false);
-      expect(store.previewFocusTarget()).toEqual({
+      expect(store.previewFocusTarget()).toMatchObject({
         sessionId: "b",
         pane: "%1",
       });
@@ -1685,11 +1685,132 @@ describe("store", () => {
       expect(store.previewFocusPaused()).toBe(true);
       store.actions.retargetPreviewFocus(1);
       expect(store.previewFocusPaused()).toBe(false);
-      expect(store.previewFocusTarget()).toEqual({
+      expect(store.previewFocusTarget()).toMatchObject({
         sessionId: "c",
         pane: "%2",
       });
       expect(store.state.selectedSessionId).toBe("c");
+    });
+
+    it("stays paused once the focused session is removed, even if its id returns", () => {
+      const store = createTUIStore({ groupBy: "none" });
+      store.actions.setSessions([
+        createMockSession({
+          id: "a",
+          status: "working",
+          tmuxPane: "%0",
+          pid: 100,
+        }),
+        createMockSession({
+          id: "b",
+          status: "working",
+          tmuxPane: "%1",
+          pid: 200,
+        }),
+      ]);
+      store.actions.setSelectedSessionId("a");
+      store.actions.enterPreviewFocus();
+      store.actions.removeSession("a");
+      // A pane-tracked id is the pane plus the agent type, so a new agent
+      // started in the same pane comes back as the same row id.
+      store.actions.addSession(
+        createMockSession({
+          id: "a",
+          status: "working",
+          tmuxPane: "%0",
+          pid: 300,
+        }),
+      );
+      store.actions.setSelectedSessionId("a");
+      expect(store.selectedSession()?.id).toBe("a");
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(true);
+    });
+
+    it("pauses when a different process takes the focused row in place", () => {
+      const store = createTUIStore({ groupBy: "none" });
+      store.actions.setSessions([
+        createMockSession({
+          id: "a",
+          status: "working",
+          tmuxPane: "%0",
+          pid: 100,
+        }),
+      ]);
+      store.actions.enterPreviewFocus();
+      store.actions.updateSession(
+        createMockSession({
+          id: "a",
+          status: "working",
+          tmuxPane: "%0",
+          pid: 300,
+        }),
+      );
+      expect(store.previewFocusPaused()).toBe(true);
+    });
+
+    it("resumes across a reconnect only for the same process", () => {
+      const same = createTUIStore({ groupBy: "none" });
+      const other = createTUIStore({ groupBy: "none" });
+      for (const store of [same, other]) {
+        store.actions.setSessions([
+          createMockSession({
+            id: "a",
+            status: "working",
+            tmuxPane: "%0",
+            pid: 100,
+          }),
+          createMockSession({
+            id: "b",
+            status: "working",
+            tmuxPane: "%1",
+            pid: 200,
+          }),
+        ]);
+        store.actions.setSelectedSessionId("a");
+        store.actions.enterPreviewFocus();
+        store.actions.setSessions([
+          createMockSession({
+            id: "b",
+            status: "working",
+            tmuxPane: "%1",
+            pid: 200,
+          }),
+        ]);
+        expect(store.previewFocusPaused()).toBe(true);
+      }
+      same.actions.setSessions([
+        createMockSession({
+          id: "a",
+          status: "working",
+          tmuxPane: "%0",
+          pid: 100,
+        }),
+        createMockSession({
+          id: "b",
+          status: "working",
+          tmuxPane: "%1",
+          pid: 200,
+        }),
+      ]);
+      same.actions.setSelectedSessionId("a");
+      expect(same.previewFocusPaused()).toBe(false);
+      other.actions.setSessions([
+        createMockSession({
+          id: "a",
+          status: "working",
+          tmuxPane: "%0",
+          pid: 300,
+        }),
+        createMockSession({
+          id: "b",
+          status: "working",
+          tmuxPane: "%1",
+          pid: 200,
+        }),
+      ]);
+      other.actions.setSelectedSessionId("a");
+      expect(other.previewFocusPaused()).toBe(true);
     });
 
     it("leaves a panel preview's focus alone", () => {

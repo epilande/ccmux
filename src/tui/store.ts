@@ -1847,15 +1847,41 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   });
 
   /**
-   * The session and pane a focused Sessions preview types into, fixed when
-   * the user focuses it (Tab) or retargets it (Ctrl+N/P). Null while
-   * unfocused, mid-retarget, and for the Worktrees and Start previews, which
-   * have nothing to type into.
+   * The agent run a focused Sessions preview types into, fixed when the user
+   * focuses it (Tab) or retargets it (Ctrl+N/P). Null while unfocused and for
+   * the Worktrees and Start previews, which have nothing to type into.
+   *
+   * The row id and pane alone do not name a run: a pane-tracked id is the
+   * pane plus the agent type, so a new agent started in the same pane comes
+   * back under the same id. The process and the agent's own session id do.
+   * `ended` marks a binding whose session was removed: no later row, however
+   * alike, is the run the user focused, so only Tab/Esc or Ctrl+N/P end the
+   * pause.
    */
   const [previewFocusTarget, setPreviewFocusTarget] = createSignal<{
     sessionId: string | null;
     pane: string | null;
+    pid: number | null;
+    nativeSessionId: string | null;
+    ended: boolean;
   } | null>(null);
+
+  function bindPreviewFocus(session: EnrichedSession | null) {
+    setPreviewFocusTarget({
+      sessionId: session?.id ?? null,
+      pane: session?.tmuxPane ?? null,
+      pid: session?.pid ?? null,
+      nativeSessionId: session?.nativeSessionId ?? null,
+      ended: false,
+    });
+  }
+
+  /** The bound session went away for good: keep the keys captured, paused. */
+  function endPreviewFocusBinding(sessionId: string) {
+    const target = previewFocusTarget();
+    if (!state.previewFocused || target?.sessionId !== sessionId) return;
+    setPreviewFocusTarget({ ...target, ended: true });
+  }
 
   /**
    * A focused Sessions preview whose cursor row is no longer the pane it was
@@ -1864,20 +1890,33 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
    * for an instant before it comes back unread) so the cursor falls back to
    * another, or bring back a stored selection the filters were hiding and
    * put the cursor on it, and the bound session can be removed outright or
-   * left out of a reconnect. Focus is paused rather than ended, whatever the
-   * cause: it keeps taking the keys, so they reach neither the wrong pane
-   * nor the list's own commands (`x` `y` would kill the row the cursor fell
-   * to), and it resumes by itself when the bound row is back under the
-   * cursor. Only the user ends it (Tab/Esc) or moves it (Ctrl+N/P).
+   * left out of a reconnect, or another agent run can take its row. Focus is
+   * paused rather than ended, whatever the cause: it keeps taking the keys,
+   * so they reach neither the wrong agent nor the list's own commands (`x`
+   * `y` would kill the row the cursor fell to). It resumes by itself only
+   * when the same run is back under the cursor, never after a removal. Only
+   * the user ends it (Tab/Esc) or moves it (Ctrl+N/P).
    */
   const previewFocusPaused = createMemo(() => {
     if (!state.previewFocused) return false;
     const target = previewFocusTarget();
     if (!target) return false;
+    if (target.ended) return true;
     const session = selectedSession();
-    return (
+    if (
       (session?.id ?? null) !== target.sessionId ||
       (session?.tmuxPane ?? null) !== target.pane
+    )
+      return true;
+    // Same row, maybe not the same run: a known process or agent session id
+    // that no longer matches is another agent in this pane.
+    if (target.pid !== null && (session?.pid ?? null) !== target.pid)
+      return true;
+    const nativeId = session?.nativeSessionId ?? null;
+    return (
+      target.nativeSessionId !== null &&
+      nativeId !== null &&
+      nativeId !== target.nativeSessionId
     );
   });
 
@@ -2263,6 +2302,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       s.filter((session) => session.id !== invocationId),
     );
     // A focused preview stays focused and pauses: see `previewFocusPaused`.
+    endPreviewFocusBinding(invocationId);
     if (state.selectedSessionId === invocationId) {
       setState("selectedSessionId", null);
     }
@@ -2475,6 +2515,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         setState("sessions", (s) =>
           s.filter((session) => session.id !== sessionId),
         );
+        endPreviewFocusBinding(sessionId);
         if (!wasSelected) return;
         // A focused preview stays focused and pauses (see
         // `previewFocusPaused`): ending it would hand the keys still being
@@ -3239,10 +3280,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           setState("selectedSessionId", session.id);
           setSelectedHeaderKey(null);
         }
-        setPreviewFocusTarget({
-          sessionId: session?.id ?? null,
-          pane: session?.tmuxPane ?? null,
-        });
+        bindPreviewFocus(session);
         setState("previewFocused", true);
       });
     },
@@ -3271,10 +3309,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           setState("selectedSessionId", session.id);
           setSelectedHeaderKey(null);
         }
-        setPreviewFocusTarget({
-          sessionId: session?.id ?? null,
-          pane: session?.tmuxPane ?? null,
-        });
+        bindPreviewFocus(session);
       });
     },
 

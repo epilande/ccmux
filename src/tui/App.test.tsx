@@ -1002,6 +1002,27 @@ describe("App", () => {
         );
       });
 
+      it("when the agent exits and a new one starts in the same pane", async () => {
+        await focusThenLose(
+          // Alone in the list, so the cursor falls back onto whatever row
+          // arrives next.
+          [{ ...row("s1", "web", "%10", "working"), pid: 100 }],
+          () => sseCallbacks!.onSessionRemoved("s1"),
+        );
+        // A pane-tracked row id is the pane plus the agent type, so the
+        // replacement arrives under the same id. It must not get the keys.
+        sseCallbacks!.onSessionCreated({
+          ...row("s1", "web", "%10", "working"),
+          pid: 300,
+        });
+        await setup.renderOnce();
+        sendKeysSpy.mockClear();
+        setup.mockInput.pressKey("i");
+        await setup.renderOnce();
+        expect(sentTo()).toEqual([]);
+        expect(setup.captureCharFrame()).toContain("keys paused");
+      });
+
       it("when a reconnect leaves the focused session out", async () => {
         await focusThenLose(
           [

@@ -152,7 +152,7 @@ export function previewFocusHints(view: View, paused = false): string {
   if (view !== "sessions")
     return "j/k scroll · ^d/^u page · g/G ends · tab/esc exit focus";
   return paused
-    ? "tab/esc exit focus · keys paused, focused row moved"
+    ? "tab/esc exit focus · ^n/^p retarget · keys paused"
     : "tab/esc exit focus · keys sent to pane";
 }
 
