@@ -692,7 +692,8 @@ export class DaemonServer {
   private lastPaneSummary = new Map<string, string | null>();
   /**
    * The project last put on the wire for each visible session, recorded by
-   * `recordBroadcast` beside `lastPaneSummary` and cleared with it. A row's
+   * `recordBroadcast` beside `lastPaneSummary` and cleared with it, and by
+   * `init` for a row nothing has been broadcast for yet. A row's
    * project can change with no event and no new git answer, when the walk
    * or another session's creation fills the shared project cache, so the
    * git and walk refreshes compare a row against this rather than against
@@ -4602,10 +4603,20 @@ export class DaemonServer {
           .getSessions()
           .filter((s) => isVisibleSession(s));
         for (const s of matched) this.visibleSessions.add(s.id);
+        const sessions = matched.map((s) => this.projectSession(s));
+        // A row nothing has been broadcast for is known to clients through
+        // `init` alone, so a later rename is measured against what this one
+        // carried. A row with a record keeps it: clients that saw its last
+        // broadcast never get this `init`.
+        for (const row of sessions) {
+          if (!this.lastProject.has(row.id)) {
+            this.lastProject.set(row.id, row.project);
+          }
+        }
         const initEvent: SSEEvent = {
           type: "init",
           timestamp: new Date().toISOString(),
-          sessions: matched.map((s) => this.projectSession(s)),
+          sessions,
           activePaneId: this.lastActivePaneId,
           // Snapshot of active + recently-finished invocations so a client
           // (re)connecting after a missed `invocation_finished` can reconcile

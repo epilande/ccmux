@@ -62,9 +62,9 @@ function gitAnswer(cwd: string, branch: string) {
 
 /** One daemon process: its own manager and server, as after a restart. git
  *  answers at once for every cwd unless a test replaces `readGitInfo`, so
- *  nothing shells out. */
-function startDaemon() {
-  const manager = new SessionManager();
+ *  nothing shells out. A test that passes a manager already holding
+ *  sessions gets a server that never saw them created. */
+function startDaemon(manager = new SessionManager()) {
   const server = new DaemonServer(
     manager,
     () => new Map(),
@@ -753,6 +753,32 @@ describe("GET /events init ordering across a daemon restart", () => {
     await settle();
 
     expect(shownProject(client.events, "first")).toBe("pane-cwd");
+  });
+
+  // A row whose first frame is `init` (its session existed before the
+  // server, as after a restart) has had nothing broadcast for it, and is
+  // still renamed when the walk names its directory.
+  it("renames a row a client first saw in init once the walk names its directory", async () => {
+    const paneCwd = "/tmp/ccmux-sse-init-first/pane-cwd";
+    const manager = new SessionManager();
+    addRow(manager, "row", "/tmp/ccmux-sse-init-first/log-cwd");
+    manager.setTmuxPane("row", "%9");
+    const daemon = startDaemon(manager);
+    const internals = daemon.internals as Internals & SourceInternals;
+    internals.getPaneCache = () =>
+      new Map([
+        ["%9", { paneId: "%9", currentPath: paneCwd, target: "work:9.0" }],
+      ]);
+    internals.readGitInfo = async () => NOT_A_REPO;
+    projectCache.delete(paneCwd);
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+    await settle();
+
+    expect(shownProject(client.events.slice(0, 1), "row")).toBe("log-cwd");
+    expect(shownProject(client.events, "row")).toBe("pane-cwd");
   });
 
   // `GET /worktrees` reads git for every session but shows no PRs, so the
