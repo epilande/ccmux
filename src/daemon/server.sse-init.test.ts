@@ -30,11 +30,16 @@ type Internals = {
   enrichSession(session: Readonly<Session>): Promise<EnrichedSession>;
   enrichSessions(sessions: Session[]): Promise<EnrichedSession[]>;
   broadcastEvent(event: SSEEvent): void;
+  readGitInfo(cwd: string, signal: AbortSignal): Promise<unknown>;
+  gitInfoTimeoutMs: number;
+  initBacklogLimit: number;
+  sseClients: Map<string, unknown>;
 };
 
 /** One daemon process: its own manager and server, as after a restart. The
- *  enrichment is stubbed so nothing shells out to git or tmux. */
-function startDaemon() {
+ *  enrichment is stubbed so nothing shells out to git or tmux, unless a test
+ *  asks for the real one (and stubs the git read underneath it instead). */
+function startDaemon({ realEnrich = false } = {}) {
   const manager = new SessionManager();
   const server = new DaemonServer(
     manager,
@@ -51,6 +56,7 @@ function startDaemon() {
     () => null,
   );
   const internals = server as unknown as Internals;
+  if (realEnrich) return { manager, internals };
   internals.enrichSession = async (s) =>
     mockEnrichedSession({
       id: s.id,
@@ -107,7 +113,7 @@ async function connect(internals: Internals) {
     await reader.cancel().catch(() => {});
     await pump;
   };
-  return { events, waitFor, close };
+  return { events, waitFor, close, ended: pump };
 }
 
 /** The TUI's own store, wired to the SSE callbacks the way `App.tsx` wires
@@ -128,6 +134,38 @@ function sidebar() {
     },
     rows: () => store.state.sessions.map((s) => s.id).sort(),
   };
+}
+
+/** Hold `init`'s enrichment open until the returned release is called. */
+function holdInit(internals: Internals): () => void {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const enrichSessions = internals.enrichSessions.bind(internals);
+  internals.enrichSessions = async (sessions) => {
+    await gate;
+    return enrichSessions(sessions);
+  };
+  return release;
+}
+
+/** Record every broadcast, so a test can wait until one has actually gone
+ *  out (the session manager's `change` fan-out is async). */
+function recordBroadcasts(internals: Internals): SSEEvent[] {
+  const sent: SSEEvent[] = [];
+  const broadcast = internals.broadcastEvent.bind(internals);
+  internals.broadcastEvent = (event) => {
+    sent.push(event);
+    broadcast(event);
+  };
+  return sent;
+}
+
+async function until(check: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!check() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  expect(check()).toBe(true);
 }
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -211,4 +249,85 @@ describe("GET /events init ordering across a daemon restart", () => {
     view.apply(events);
     expect(view.rows()).toEqual(["late", "steady"]);
   });
+  it("drops a create whose row was removed while the create was still enriching, so init is not followed by a ghost", async () => {
+    const view = sidebar();
+    const daemon = startDaemon();
+    addRow(daemon.manager, "steady");
+    await settle();
+
+    // `flash`'s own create enrichment is held across its removal: the
+    // removal has no await, so it is broadcast first.
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((r) => (releaseCreate = r));
+    const enrich = daemon.internals.enrichSession.bind(daemon.internals);
+    daemon.internals.enrichSession = async (s) => {
+      if (s.id === "flash") await createGate;
+      return enrich(s);
+    };
+    const releaseInit = holdInit(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+
+    addRow(daemon.manager, "flash");
+    daemon.manager.removeSession("flash");
+    await until(() => sent.some((e) => e.type === "session_removed"));
+    releaseCreate();
+    await settle();
+    releaseInit();
+    await client.waitFor(2);
+    await settle();
+
+    // The snapshot never had `flash`; its removal is harmless after init,
+    // and its stale create must not follow it.
+    expect(client.events.map((e) => e.type)).toEqual([
+      "init",
+      "session_removed",
+    ]);
+    view.apply(client.events);
+    expect(view.rows()).toEqual(["steady"]);
+  });
+
+  it("still delivers a row that was removed and created again while its first create was enriching", async () => {
+    const view = sidebar();
+    const daemon = startDaemon();
+    addRow(daemon.manager, "steady");
+    await settle();
+
+    // Only the FIRST incarnation's create enrichment is held.
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => (releaseFirst = r));
+    let flashCalls = 0;
+    const enrich = daemon.internals.enrichSession.bind(daemon.internals);
+    daemon.internals.enrichSession = async (s) => {
+      if (s.id === "flash" && ++flashCalls === 1) await firstGate;
+      return enrich(s);
+    };
+    const releaseInit = holdInit(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+
+    addRow(daemon.manager, "flash");
+    daemon.manager.removeSession("flash");
+    addRow(daemon.manager, "flash");
+    await until(() => sent.some((e) => e.type === "session_created"));
+    releaseFirst();
+    await settle();
+    releaseInit();
+    await client.waitFor(3);
+    await settle();
+
+    // One create, the new incarnation's; the stale first one is dropped.
+    expect(client.events.map((e) => e.type)).toEqual([
+      "init",
+      "session_removed",
+      "session_created",
+    ]);
+    view.apply(client.events);
+    expect(view.rows()).toEqual(["flash", "steady"]);
+  });
+
 });

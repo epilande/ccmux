@@ -4411,6 +4411,15 @@ export class DaemonServer {
   /**
    * Convert session event to SSE event, filtering paneless sessions.
    * Tracks visibility state so the TUI only sees pane-matched sessions.
+   *
+   * The three arms that carry a session await its enrichment, and a removal
+   * (or a demotion) does not, so the session can be gone, or replaced by a
+   * new incarnation under the same id, by the time its enrichment lands.
+   * Each re-checks with {@link isStillBroadcastable} after the await and
+   * drops a stale result: a `session_created` for a row whose
+   * `session_removed` already went out would put it back for good, most
+   * visibly behind a connecting client's `init`, which the client's later
+   * frames are replayed after.
    */
   private async sessionEventToSSE(
     event: SessionEvent,
@@ -4428,11 +4437,9 @@ export class DaemonServer {
         if (isVisibleSession(session)) {
           this.visibleSessions.add(session.id);
           this.recordBroadcast(session);
-          return {
-            type: "session_created",
-            timestamp,
-            session: await this.backfillInvocationLink(session),
-          };
+          const enriched = await this.backfillInvocationLink(session);
+          if (!this.isStillBroadcastable(session)) return null;
+          return { type: "session_created", timestamp, session: enriched };
         }
         return null;
       }
@@ -4446,19 +4453,15 @@ export class DaemonServer {
           // Pane just assigned — promote to visible as "created"
           this.visibleSessions.add(session.id);
           this.recordBroadcast(session);
-          return {
-            type: "session_created",
-            timestamp,
-            session: await this.backfillInvocationLink(session),
-          };
+          const enriched = await this.backfillInvocationLink(session);
+          if (!this.isStillBroadcastable(session)) return null;
+          return { type: "session_created", timestamp, session: enriched };
         }
         if (isVisibleNow && wasVisible) {
           this.recordBroadcast(session);
-          return {
-            type: "session_updated",
-            timestamp,
-            session: await this.backfillInvocationLink(session),
-          };
+          const enriched = await this.backfillInvocationLink(session);
+          if (!this.isStillBroadcastable(session)) return null;
+          return { type: "session_updated", timestamp, session: enriched };
         }
         if (!isVisibleNow && wasVisible) {
           // Pane lost — demote from visible
@@ -4488,6 +4491,19 @@ export class DaemonServer {
         return null;
       }
     }
+  }
+
+  /**
+   * Whether an enrichment that just landed is still about a row clients
+   * should see: the session is still SSE-visible, and it is still the stored
+   * object rather than a new incarnation under the same id (a removed id that
+   * comes back is a new `Session`, which emits its own events).
+   */
+  private isStillBroadcastable(session: Readonly<Session>): boolean {
+    return (
+      this.visibleSessions.has(session.id) &&
+      this.sessionManager.getSession(session.id) === session
+    );
   }
 
   /**
