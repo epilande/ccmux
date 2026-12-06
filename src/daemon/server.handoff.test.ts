@@ -1166,7 +1166,10 @@ describe("POST /handoff — the wire", () => {
         },
       },
     });
-    /** Every `session_updated` carrying `sessionId`, oldest first. */
+    /** Every state frame carrying `sessionId`, oldest first. A create counts:
+     *  a frame that overtakes the row's own create goes out as one (the
+     *  client has not seen the row yet), and the fixture's first update
+     *  routinely does. */
     const updates = (): WireSession[] =>
       frames
         .map(
@@ -1176,7 +1179,9 @@ describe("POST /handoff — the wire", () => {
               session?: WireSession;
             },
         )
-        .filter((e) => e.type === "session_updated")
+        .filter(
+          (e) => e.type === "session_updated" || e.type === "session_created",
+        )
         .map((e) => e.session)
         .filter((s): s is WireSession => s?.id === sessionId);
     return {
