@@ -97,7 +97,7 @@ esac
 mkdir -p "$MARKERS_DIR" 2>/dev/null || exit 0
 COPILOT_TTY=$(ps -p $PPID -o tty= 2>/dev/null | tr -d ' ')
 TRANSCRIPT_PATH="\${COPILOT_HOME:-$HOME/.copilot}/session-state/$SESSION_ID/events.jsonl"
-TS=$(date +%s 2>/dev/null) || TS=0
+# Stamps use jq's fractional "now", never whole-second "date +%s".
 
 if [ "$EVENT" = "session-start" ] && [ -f "$MARKER_FILE" ]; then
   # Copilot can emit userPromptSubmitted BEFORE sessionStart (observed on
@@ -105,20 +105,20 @@ if [ "$EVENT" = "session-start" ] && [ -f "$MARKER_FILE" ]; then
   # racing prompt/notification hook may have already written a fresher
   # state, so session-start on an existing marker refreshes identity only
   # and never touches state.
-  jq --arg ts "$TS" --arg pid "$PPID" --arg tty "\${COPILOT_TTY:-unknown}" \\
+  jq --arg pid "$PPID" --arg tty "\${COPILOT_TTY:-unknown}" \\
     --arg transcript "$TRANSCRIPT_PATH" \\
-    '. + {timestamp: ($ts|tonumber), transcript_path: $transcript} | if .pid == null then .pid = ($pid|tonumber) else . end | if .tty == null or .tty == "" then .tty = $tty else . end' \\
+    '. + {timestamp: now, transcript_path: $transcript} | if .pid == null then .pid = ($pid|tonumber) else . end | if .tty == null or .tty == "" then .tty = $tty else . end' \\
     "$MARKER_FILE" > "$MARKER_FILE.tmp" 2>/dev/null && mv "$MARKER_FILE.tmp" "$MARKER_FILE" 2>/dev/null || true
 elif [ -f "$MARKER_FILE" ]; then
-  jq --arg state "$STATE" --arg ts "$TS" --arg pid "$PPID" \\
+  jq --arg state "$STATE" --arg pid "$PPID" \\
     --arg tty "\${COPILOT_TTY:-unknown}" --arg tool "$PENDING_TOOL" --arg ctx "$PERMISSION_CTX" \\
-    '. + {state: $state, state_timestamp: ($ts|tonumber), timestamp: ($ts|tonumber), pending_tool: (if $tool == "" then null else $tool end), permission_context: (if $ctx == "" then null else $ctx end)} | if .pid == null then .pid = ($pid|tonumber) else . end | if .tty == null or .tty == "" then .tty = $tty else . end' \\
+    '. + {state: $state, state_timestamp: now, timestamp: now, pending_tool: (if $tool == "" then null else $tool end), permission_context: (if $ctx == "" then null else $ctx end)} | if .pid == null then .pid = ($pid|tonumber) else . end | if .tty == null or .tty == "" then .tty = $tty else . end' \\
     "$MARKER_FILE" > "$MARKER_FILE.tmp" 2>/dev/null && mv "$MARKER_FILE.tmp" "$MARKER_FILE" 2>/dev/null || true
 else
-  jq -nc --arg state "$STATE" --arg ts "$TS" --arg sid "$SESSION_ID" \\
+  jq -nc --arg state "$STATE" --arg sid "$SESSION_ID" \\
     --arg pid "$PPID" --arg tty "\${COPILOT_TTY:-unknown}" --arg transcript "$TRANSCRIPT_PATH" \\
     --arg tool "$PENDING_TOOL" --arg ctx "$PERMISSION_CTX" \\
-    '{agent_type: "copilot", pid: ($pid|tonumber), tty: $tty, session_id: $sid, transcript_path: $transcript, state: $state, state_timestamp: ($ts|tonumber), timestamp: ($ts|tonumber), pending_tool: (if $tool == "" then null else $tool end), permission_context: (if $ctx == "" then null else $ctx end)}' \\
+    '{agent_type: "copilot", pid: ($pid|tonumber), tty: $tty, session_id: $sid, transcript_path: $transcript, state: $state, state_timestamp: now, timestamp: now, pending_tool: (if $tool == "" then null else $tool end), permission_context: (if $ctx == "" then null else $ctx end)}' \\
     > "$MARKER_FILE.tmp" 2>/dev/null && mv "$MARKER_FILE.tmp" "$MARKER_FILE" 2>/dev/null || true
 fi
 

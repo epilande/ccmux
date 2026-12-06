@@ -256,3 +256,77 @@ describe("claude hook script execution (requires bash + jq)", () => {
     expect(marker.pending_tool).toBeNull();
   });
 });
+
+describe("claude state-notify marker timestamps (requires bash + jq)", () => {
+  let tempRoot: string;
+
+  beforeEach(() => {
+    tempRoot = join(
+      tmpdir(),
+      `ccmux-claude-stamp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    // A `date` that answers a fixed 2001 epoch: a script that stamps with
+    // `date +%s` (whole seconds) lands outside the run's window below, so
+    // this fails deterministically instead of only near a second boundary.
+    mkdirSync(join(tempRoot, "bin"), { recursive: true });
+    writeFileSync(join(tempRoot, "bin", "date"), "#!/bin/sh\necho 1000000000\n", {
+      mode: 0o755,
+    });
+    writeFileSync(join(tempRoot, "hook.sh"), STATE_NOTIFY_HOOK_SCRIPT, {
+      mode: 0o755,
+    });
+  });
+
+  afterEach(() => {
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  async function notify(notificationType: string): Promise<{
+    marker: Record<string, unknown>;
+    before: number;
+    after: number;
+  }> {
+    const ccmuxHome = join(tempRoot, "home");
+    const before = Date.now() / 1000;
+    const proc = Bun.spawn(["/bin/bash", join(tempRoot, "hook.sh")], {
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          session_id: "sid-stamp",
+          notification_type: notificationType,
+        }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        CCMUX_HOME: ccmuxHome,
+        PATH: `${join(tempRoot, "bin")}:${process.env.PATH}`,
+      },
+    });
+    expect(await proc.exited).toBe(0);
+    const after = Date.now() / 1000;
+    const marker = JSON.parse(
+      readFileSync(
+        join(ccmuxHome, "session-pids", "claude-sid-stamp.json"),
+        "utf-8",
+      ),
+    );
+    return { marker, before, after };
+  }
+
+  it("stamps fractional seconds when it creates the marker", async () => {
+    const { marker, before, after } = await notify("permission_prompt");
+    for (const key of ["state_timestamp", "timestamp"]) {
+      expect(marker[key]).toBeGreaterThanOrEqual(before);
+      expect(marker[key]).toBeLessThanOrEqual(after);
+    }
+  });
+
+  it("stamps fractional seconds when it updates an existing marker", async () => {
+    await notify("permission_prompt");
+    const { marker, before, after } = await notify("idle_prompt");
+    expect(marker.state).toBe("idle");
+    expect(marker.state_timestamp).toBeGreaterThanOrEqual(before);
+    expect(marker.state_timestamp).toBeLessThanOrEqual(after);
+  });
+});

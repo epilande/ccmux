@@ -59,4 +59,38 @@ describe("Antigravity hook scripts", () => {
       expect(marker.timestamp).toBeNumber();
     }
   });
+
+  it("stamps fractional seconds, not the whole-second `date +%s`", async () => {
+    mkdirSync(join(root, "bin"), { recursive: true });
+    // A `date` stuck in 2001: a whole-second `date +%s` stamp lands outside
+    // the run's window, so the old script fails this every time.
+    writeFileSync(join(root, "bin", "date"), "#!/bin/sh\necho 1000000000\n", {
+      mode: 0o755,
+    });
+    const scriptPath = join(root, "hook.sh");
+    const markerPath = join(root, "session-pids", "antigravity-conv-stamp.json");
+
+    // First run creates the marker, the second updates it.
+    for (const script of [PREINVOCATION_HOOK_SCRIPT, STOP_HOOK_SCRIPT]) {
+      writeFileSync(scriptPath, script, { mode: 0o755 });
+      const before = Date.now() / 1000;
+      const proc = Bun.spawn(["bash", scriptPath], {
+        env: {
+          ...process.env,
+          CCMUX_HOME: root,
+          PATH: `${join(root, "bin")}:${process.env.PATH}`,
+        },
+        stdin: new Blob([JSON.stringify({ conversationId: "conv-stamp" })]),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await proc.exited).toBe(0);
+      const after = Date.now() / 1000;
+      const marker = JSON.parse(readFileSync(markerPath, "utf-8"));
+      for (const key of ["state_timestamp", "timestamp"]) {
+        expect(marker[key]).toBeGreaterThanOrEqual(before);
+        expect(marker[key]).toBeLessThanOrEqual(after);
+      }
+    }
+  });
 });
