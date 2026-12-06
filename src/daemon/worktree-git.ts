@@ -18,7 +18,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 /**
  * Resolve a path through symlinks so git's recorded worktree path and a
@@ -44,20 +44,21 @@ export type PhysicalPath =
   | { known: true; path: string }
   | { known: false; reason: string };
 
-/** Symlink hops plus missing components a resolution may walk. */
+/** Symlinks a resolution may follow before it calls the path a loop. */
 const MAX_RESOLVE_STEPS = 64;
 
 /**
  * The physical location of `path`, for deciding what it is inside of.
  *
- * `realpath` when the path exists. When it does not (an agent's directory was
- * deleted under it), the deepest part that still exists is resolved and the
- * missing components are put back on: `alias/build` with `alias` a symlink to
- * a worktree and `build` gone is placed in that worktree, which the string
- * `alias/build` never is. A dangling symlink on the way is followed to where
- * it pointed, so a link whose target was deleted places by its target too.
- * What this cannot see is a deleted SYMLINK: a missing component is taken as
- * a plain directory, since nothing is left to say otherwise.
+ * Walked component by component as the kernel would (`walkToPhysical`), so
+ * it answers for a path that no longer exists too (an agent's directory was
+ * deleted under it): the part that still exists is resolved and the missing
+ * components are put back on. `alias/build` with `alias` a symlink to a
+ * worktree and `build` gone is placed in that worktree, which the string
+ * `alias/build` never is, and a dangling link is followed to where it
+ * pointed, a relative one from the directory it physically sits in. What
+ * this cannot see is a deleted SYMLINK: a missing component is taken as a
+ * plain directory, since nothing is left to say otherwise.
  *
  * Asynchronous and bounded, unlike {@link normalizePath}: this runs over the
  * cwds of live sessions, and a cwd on a mount that has stopped answering must
@@ -89,47 +90,86 @@ export async function resolvePhysicalPath(
   }
 }
 
+/**
+ * The walk itself, one component at a time, as the kernel walks a path:
+ * every `..` and every relative link target is applied to the PHYSICAL
+ * directory reached so far, never to the spelling that led there. A link is
+ * replaced by its target's components, so a relative one reached through
+ * another link (`alias -> wt/subdir`, `wt/subdir/link -> ../gone`) climbs
+ * from `wt/subdir`, where it really is, and lands in `wt`.
+ *
+ * The first component that does not exist ends the physical part; the rest
+ * is put back on as plain names. A `..` after that point is unknown: there is
+ * no directory left to climb out of, so nothing says where it leads.
+ */
 async function walkToPhysical(path: string): Promise<PhysicalPath> {
-  let current = resolve(path);
-  /** Missing components below `current`, innermost first. */
+  const unknown = (reason: string): PhysicalPath => ({ known: false, reason });
+  const partsOf = (spelling: string): string[] =>
+    spelling.split(sep).filter((part) => part !== "" && part !== ".");
+  /** Components still to walk, in order. */
+  const pending = partsOf(path);
+  /** Reached so far: every step exists and none of them is a link. */
+  let physical: string = sep;
+  /** Components from the first missing one on. */
   const missing: string[] = [];
-  for (let step = 0; step < MAX_RESOLVE_STEPS; step++) {
-    try {
-      const real = await realpath(current);
-      return { known: true, path: join(real, ...[...missing].reverse()) };
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        return { known: false, reason: `${current}: ${code ?? String(err)}` };
+  let links = 0;
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    if (missing.length > 0) {
+      if (name === "..") {
+        return unknown(`${path}: '..' past a directory that does not exist`);
       }
-    }
-    // `current` or something above it is missing. A dangling link here is
-    // followed to its target, since that is where this path really led.
-    let link: string | null = null;
-    try {
-      if ((await lstat(current)).isSymbolicLink()) {
-        link = await readlink(current);
-      }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        return { known: false, reason: `${current}: ${code ?? String(err)}` };
-      }
-    }
-    if (link !== null) {
-      current = resolve(dirname(current), link);
+      missing.push(name);
       continue;
     }
-    const parent = dirname(current);
-    if (parent === current) {
-      return { known: false, reason: `nothing of ${path} exists` };
+    if (name === "..") {
+      physical = dirname(physical);
+      continue;
     }
-    missing.push(basename(current));
-    current = parent;
+    const next = physical === sep ? `${sep}${name}` : `${physical}${sep}${name}`;
+    let isLink: boolean;
+    try {
+      isLink = (await lstat(next)).isSymbolicLink();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        missing.push(name);
+        continue;
+      }
+      return unknown(`${next}: ${code ?? String(err)}`);
+    }
+    if (!isLink) {
+      physical = next;
+      continue;
+    }
+    if (++links > MAX_RESOLVE_STEPS) {
+      return unknown(`${path}: more than ${MAX_RESOLVE_STEPS} links`);
+    }
+    let target: string;
+    try {
+      target = await readlink(next);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return unknown(`${next}: ${code ?? String(err)}`);
+    }
+    if (isAbsolute(target)) physical = sep;
+    pending.unshift(...partsOf(target));
+  }
+  // Canonical spelling for what exists (case, on a filesystem that folds
+  // it), so it compares equal to the paths git records.
+  let canonical: string;
+  try {
+    canonical = await realpath(physical);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return unknown(`${physical}: ${code ?? String(err)}`);
   }
   return {
-    known: false,
-    reason: `${path}: more than ${MAX_RESOLVE_STEPS} links or missing components`,
+    known: true,
+    path:
+      missing.length === 0
+        ? canonical
+        : `${canonical === sep ? "" : canonical}${sep}${missing.join(sep)}`,
   };
 }
 

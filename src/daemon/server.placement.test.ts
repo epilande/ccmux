@@ -266,6 +266,25 @@ describe("prune occupancy: where an agent is", () => {
     expect(existsSync(worktree)).toBe(true);
   });
 
+  // `wt/subdir/link -> ../deleted`, reached through `alias -> wt/subdir`,
+  // after `wt/deleted` is gone: the link's `..` is `wt`, so the agent is in
+  // the worktree, though the alias's own parent is not.
+  it("holds a worktree an agent reached through a relative link that now dangles", async () => {
+    const { repo, worktree } = prunableRepo("repo");
+    mkdirSync(join(worktree, "subdir"));
+    mkdirSync(join(worktree, "deleted"));
+    symlinkSync("../deleted", join(worktree, "subdir", "link"));
+    const alias = join(root, "alias");
+    symlinkSync(join(worktree, "subdir"), alias);
+    rmSync(join(worktree, "deleted"), { recursive: true });
+    const { manager, internals } = createServer();
+    workingBackgroundAgent(manager, join(alias, "link", "deeper"));
+
+    const result = await scan(internals, scoped(repo));
+
+    expect(candidatePaths(result)).not.toContain(realpathSync(worktree));
+  });
+
   it("holds a worktree whose agent's own directory inside it was deleted", async () => {
     const { repo, worktree } = prunableRepo("repo");
     const { manager, internals } = createServer();

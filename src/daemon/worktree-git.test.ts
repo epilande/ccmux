@@ -286,6 +286,65 @@ describe("resolvePhysicalPath", () => {
     });
   });
 
+  /**
+   * A relative link is read against the directory it physically sits in,
+   * never the spelling that led to it. Here the link is reached through
+   * `alias -> wt/subdir`, so its `..` is `wt`, not `alias`'s parent. Taken
+   * lexically, the agent lands outside the worktree it is still inside.
+   */
+  describe("a relative link reached through another link", () => {
+    function layout(): { wt: string; cwd: string } {
+      const wt = join(root, "wt");
+      mkdirSync(join(wt, "subdir"), { recursive: true });
+      mkdirSync(join(wt, "deleted"));
+      symlinkSync("../deleted", join(wt, "subdir", "link"));
+      symlinkSync(join(wt, "subdir"), join(root, "alias"));
+      return { wt, cwd: join(root, "alias", "link", "deeper") };
+    }
+
+    // A control: realpath answers this one whole.
+    it("places it inside the worktree while the target exists", async () => {
+      const { wt, cwd } = layout();
+
+      expect(await resolvePhysicalPath(cwd, 1_000)).toEqual({
+        known: true,
+        path: join(realpathSync(wt), "deleted", "deeper"),
+      });
+    });
+
+    it("still places it inside the worktree once the target is deleted", async () => {
+      const { wt, cwd } = layout();
+      rmSync(join(wt, "deleted"), { recursive: true });
+
+      expect(await resolvePhysicalPath(cwd, 1_000)).toEqual({
+        known: true,
+        path: join(realpathSync(wt), "deleted", "deeper"),
+      });
+    });
+  });
+
+  // `..` is only meaningful against a directory that exists: past a missing
+  // one, nothing says where it leads.
+  it("cannot place a path that climbs out of a missing directory", async () => {
+    const wt = join(root, "wt");
+    mkdirSync(wt);
+
+    // Spelled out: `join` would collapse the `..` before it got here.
+    const at = await resolvePhysicalPath(`${wt}/gone/../x`, 1_000);
+
+    expect(at.known).toBe(false);
+  });
+
+  // tmux's own spelling of a deleted cwd, a plain missing component.
+  it("places tmux's `(deleted)` spelling by the directory that holds it", async () => {
+    const wt = join(root, "wt");
+    mkdirSync(wt);
+
+    expect(
+      await resolvePhysicalPath(join(wt, "build (deleted)"), 1_000),
+    ).toEqual({ known: true, path: join(realpathSync(wt), "build (deleted)") });
+  });
+
   it("cannot place a path through a symlink loop", async () => {
     const loop = join(root, "loop");
     symlinkSync(loop, loop);
