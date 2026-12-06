@@ -918,8 +918,9 @@ describe("fork base: a source that cannot be read", () => {
   }
 
   function setBudget(internals: Internals, ms: number): void {
-    (internals as unknown as { forkSourceBudgetMs: number }).forkSourceBudgetMs =
-      ms;
+    (
+      internals as unknown as { forkSourceBudgetMs: number }
+    ).forkSourceBudgetMs = ms;
   }
 
   async function postFork(
@@ -974,10 +975,12 @@ describe("fork base: a source that cannot be read", () => {
 
       expect(res).not.toBe("timed out");
       expect((res as { status: number }).status).toBe(200);
-      expect(gitOut(join(other, ".claude", "worktrees", "named-fork"), [
-        "rev-parse",
-        "HEAD",
-      ])).toBe(gitOut(other, ["rev-parse", "HEAD"]));
+      expect(
+        gitOut(join(other, ".claude", "worktrees", "named-fork"), [
+          "rev-parse",
+          "HEAD",
+        ]),
+      ).toBe(gitOut(other, ["rev-parse", "HEAD"]));
     } finally {
       daemon.stop();
       restore();
@@ -1093,9 +1096,9 @@ describe("fork base: a source that cannot be read", () => {
       await Bun.sleep(1_000);
 
       expect(gitOut(repo, ["branch", "--list", "named-fork"])).toBe("");
-      expect(
-        existsSync(join(repo, ".claude", "worktrees", "named-fork")),
-      ).toBe(false);
+      expect(existsSync(join(repo, ".claude", "worktrees", "named-fork"))).toBe(
+        false,
+      );
       expect(argv).toHaveLength(0);
     } finally {
       release();
