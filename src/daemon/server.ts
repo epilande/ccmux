@@ -428,7 +428,8 @@ const GIT_INFO_CACHE_TTL_MS = 30_000;
  * cwds it has never seen. Past this, `init` goes out with those rows' log
  * facts, and each fills in when its git lands (`onGitInfoChanged`). A
  * latency choice, not a correctness one: nothing about ordering depends on
- * it, and a git that never answers costs a client this long, once.
+ * it. While git does not answer for a cwd, every client that connects waits
+ * this long.
  */
 const INIT_GIT_PREFETCH_MS = 3_000;
 /** How often to sweep visible sessions' (cwd, branch) keys through the
@@ -1025,27 +1026,39 @@ export class DaemonServer {
    * (not a repo, deleted dir, unborn HEAD) is a real answer and is cached.
    */
   private async resolveGitInfo(cwd: string): Promise<GitInfo> {
+    let info: GitInfo;
+    let previous: GitInfo | undefined;
     try {
-      const info = await this.readGitInfo(cwd);
-      const previous = this.gitInfoCache.get(cwd)?.info;
+      info = await this.readGitInfo(cwd);
+      previous = this.gitInfoCache.get(cwd)?.info;
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
         info,
         expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS,
       });
-      // Rows projected before this answer (cold, or stale) carry what the
-      // cache held then. Compared, so the TTL refresh of an unchanged answer
-      // does not re-broadcast the whole cwd every 30s.
-      if (!previous || !sameGitInfo(previous, info)) {
-        this.onGitInfoChanged(cwd, previous, info);
-      }
-      return info;
     } catch {
       return UNKNOWN_GIT_INFO;
     } finally {
       this.gitInfoInflight.delete(cwd);
     }
+    // Rows projected before this answer (cold, or stale) carry what the
+    // cache held then. Compared, so the TTL refresh of an unchanged answer
+    // does not re-broadcast the whole cwd every 30s. Outside the try above:
+    // the prune scan and the fork base wait on this lookup, and a broadcast
+    // that throws must not turn git's answer into "not a repository" for
+    // them.
+    if (!previous || !sameGitInfo(previous, info)) {
+      try {
+        this.onGitInfoChanged(cwd, previous, info);
+      } catch (err) {
+        console.error(
+          `ccmux: re-broadcast after git answered for ${cwd} failed:`,
+          err,
+        );
+      }
+    }
+    return info;
   }
 
   /**
@@ -4452,8 +4465,8 @@ export class DaemonServer {
    * The only wait is for git, and it comes first and is bounded
    * ({@link INIT_GIT_PREFETCH_MS}): on a just-restarted daemon every sidebar
    * reconnects to a cold git cache at once, and rows sent before git answers
-   * carry log facts until it does. A git that never answers costs the client
-   * that bound, once.
+   * carry log facts until it does. While git does not answer for a cwd, each
+   * client that connects waits out that bound.
    */
   private handleSSE(): Response {
     const clientId = crypto.randomUUID();

@@ -14,7 +14,7 @@
  * change. These tests drive git's timing through its one seam,
  * `readGitInfo`, and fold the real stream through the TUI's own reducer.
  */
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { DaemonServer } from "./server";
 import { SessionManager } from "./sessions";
 import { AttentionTracker } from "./attention-tracker";
@@ -509,6 +509,32 @@ describe("GET /events init ordering across a daemon restart", () => {
       target: "work:b.0",
       branch: "new",
     });
+  });
+
+  // The prune scan and the fork base wait on the same lookup that warms the
+  // cache, and re-sending rows rides on its answer. A send that throws must
+  // not read to them as "not a repository".
+  it("still hands git's answer to a waiting caller when re-sending its rows throws", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & {
+      getGitInfo(cwd: string): Promise<{ branch: string | null }>;
+      gitInfoCache: Map<string, { expiresAt: number }>;
+    };
+    addRow(daemon.manager, "row", "/tmp/ccmux-sse-throw");
+    await settle();
+    internals.gitInfoCache.get("/tmp/ccmux-sse-throw")!.expiresAt = 0;
+    internals.readGitInfo = async (cwd) => gitAnswer(cwd, "feature");
+    internals.broadcastEvent = () => {
+      throw new Error("client went away mid-send");
+    };
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const info = await internals.getGitInfo("/tmp/ccmux-sse-throw");
+      expect(info.branch).toBe("feature");
+      expect(logged).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("sends a new row's create before any update to it", async () => {
