@@ -349,16 +349,20 @@ export async function readRepoPlacement(
   if (res.exitCode === 0 && isAbsolute(commonDir)) {
     return { kind: "repo", commonDir: await normalizePathAsync(commonDir) };
   }
-  // git's own discovery verdict, and only that: exit 128 with the message
-  // LEADING its first line, in the C locale the bounded runner pins. A path
-  // can contain any words, and git quotes the path in its other messages
-  // ("cannot change to '<path>'"), so a match anywhere in stderr would read
-  // a directory git could not even enter as one it placed outside.
+  // git's own discovery verdict, and only that: exit 128 with the walk's
+  // message ("not a git repository (or any of the parent directories)", or
+  // "... (or any parent up to mount point ...)") LEADING its first line, in
+  // the C locale the bounded runner pins. A path can contain any words, and
+  // git quotes the path in its other messages ("cannot change to '<path>'"),
+  // so a match anywhere in stderr would read a directory git could not even
+  // enter as one it placed outside. The walk's form only, too: older git
+  // reports a worktree whose admin dir is gone as "not a git repository:
+  // <gitdir>", which is a broken checkout of SOME repository, not outside.
   const first = res.stderr.trim().split("\n")[0] ?? "";
   if (
     res.exitCode === 128 &&
     !res.timedOut &&
-    /^fatal: not a git repository\b/.test(first)
+    /^fatal: not a git repository \(or any\b/.test(first)
   ) {
     return { kind: "outside" };
   }
