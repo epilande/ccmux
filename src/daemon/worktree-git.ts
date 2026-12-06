@@ -256,6 +256,14 @@ export async function runGit(
     const proc = Bun.spawn(["git", "-C", cwd, ...args], {
       stdout: "pipe",
       stderr: "pipe",
+      // A bounded call is a read, and may be killed at its deadline, so it
+      // takes none of git's optional locks: `status` otherwise refreshes and
+      // rewrites the index under `index.lock`, and a kill mid-write leaves
+      // that lock behind to block the user's next commit. An unbounded call
+      // (a fetch, a mutation) is never killed, and keeps git's defaults.
+      ...(timeoutMs === undefined
+        ? {}
+        : { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }),
     });
     const controller = new AbortController();
     const stdout = readPipe(proc.stdout, controller.signal);

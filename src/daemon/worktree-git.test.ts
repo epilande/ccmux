@@ -12,7 +12,9 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -105,6 +107,39 @@ describe("runGit deadlines", () => {
       expect((await runGit(root, ["--version"])).exitCode).toBe(0);
     },
   );
+});
+
+/**
+ * A bounded read may be killed at its deadline, so it must not take git's
+ * optional locks: `git status` refreshes and rewrites the index by default,
+ * and a kill in the middle of that leaves `index.lock` behind, blocking the
+ * user's next commit.
+ */
+describe("bounded git reads", () => {
+  it("do not rewrite the index", async () => {
+    const repo = join(root, "repo");
+    await git(root, ["init", "-q", repo]);
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    await git(repo, ["add", "a.txt"]);
+    await git(repo, [
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-qm",
+      "a",
+    ]);
+    // Same content, different stat: status has an index entry to refresh.
+    utimesSync(join(repo, "a.txt"), new Date(2020, 0, 1), new Date(2020, 0, 1));
+    const index = join(repo, ".git", "index");
+    const before = statSync(index).ino;
+
+    const res = await runGit(repo, ["status", "--porcelain"], 10_000);
+
+    expect(res.exitCode).toBe(0);
+    expect(statSync(index).ino).toBe(before);
+  });
 });
 
 describe("parseUpstreamTrack", () => {
