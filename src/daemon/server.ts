@@ -1215,6 +1215,7 @@ export class DaemonServer {
       void this.getGitInfo(cwd);
     } else {
       this.refreshPRs(cwd, projected.gitBranch);
+      this.nameUnplacedDir(cwd, cached.info, session.project);
     }
     return projected;
   }
@@ -1428,15 +1429,20 @@ export class DaemonServer {
       }
     }
     const first = rows[0];
-    if (
-      first &&
-      this.gitProjectName(next.mainRepoRoot, cwd) === null &&
-      !projectCache.has(cwd)
-    ) {
-      this.scheduleRefresh(`project\0${cwd}`, () =>
-        this.walkProject(cwd, first.project),
-      );
-    }
+    if (first) this.nameUnplacedDir(cwd, next, first.project);
+  }
+
+  /**
+   * For a directory git has answered is in no repository, schedule the walk
+   * that names it (`walkProject`), unless its name is cached already. Called
+   * with an answer git has given, fresh: an expired one is no confirmation.
+   */
+  private nameUnplacedDir(cwd: string, info: GitInfo, fallback: string): void {
+    if (this.gitProjectName(info.mainRepoRoot, cwd) !== null) return;
+    if (projectCache.has(cwd)) return;
+    this.scheduleRefresh(`project\0${cwd}`, () =>
+      this.walkProject(cwd, fallback),
+    );
   }
 
   /**

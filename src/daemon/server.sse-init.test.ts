@@ -648,6 +648,37 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(shown()).toBe("scratch");
   });
 
+  // git can answer for a directory before any visible row lives there (a
+  // prefetch, an HTTP read). A row that arrives while that answer is fresh
+  // is still named by the walk, just never on the stack that sends it.
+  it("names a row that arrives in a directory git has already answered is no repository", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const paneCwd = "/tmp/ccmux-sse-s2-late/scratch";
+    internals.getPaneCache = () =>
+      new Map([
+        ["%9", { paneId: "%9", currentPath: paneCwd, target: "work:9.0" }],
+      ]);
+    internals.readGitInfo = async () => NOT_A_REPO;
+    await internals.getGitInfo(paneCwd);
+    projectCache.delete(paneCwd);
+    const sent = recordBroadcasts(internals);
+    addRow(daemon.manager, "row", "/tmp/ccmux-sse-s2-late/log");
+    daemon.manager.setTmuxPane("row", "%9");
+    const shown = () =>
+      rowsSent(sent)
+        .filter((row) => row.id === "row")
+        .at(-1)?.project;
+
+    // The frame that brought it into the directory carries its own project,
+    // and nothing walked on that stack.
+    expect(shown()).toBe("log");
+    expect(projectCache.has(paneCwd)).toBe(false);
+
+    await settle();
+    expect(shown()).toBe("scratch");
+  });
+
   it("sends a new row's create before any update to it", async () => {
     const view = sidebar();
     const daemon = startDaemon();
