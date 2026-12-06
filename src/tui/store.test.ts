@@ -1614,8 +1614,13 @@ describe("store", () => {
       // Remove the focused session: focus stays on, Lost, swallowing keys.
       store.actions.removeSession("b");
       expect(store.state.previewFocused).toBe(true);
-      expect(store.previewFocus().kind).toBe("lost");
-      expect(store.focusedSession()?.id).toBe("b");
+      expect(store.previewFocus()).toMatchObject({
+        kind: "lost",
+        sessionId: "b",
+        label: "test-project",
+      });
+      // Lost reads no row: the id may already belong to a replacement.
+      expect(store.focusedSession()).toBeNull();
       expect(store.selectedSession()?.id).toBe("a");
     });
 

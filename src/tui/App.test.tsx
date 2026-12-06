@@ -872,6 +872,8 @@ describe("App", () => {
       /** Text only the preview draws for the session it shows. */
       preview?: string;
       frame?: string[];
+      /** Text the frame must not show. */
+      absent?: string[];
     }[] = [
       {
         name: "F1 unfocused: x names the drawn row, not the hidden caller",
@@ -1066,6 +1068,18 @@ describe("App", () => {
         footer: "→ web · tab/esc exit",
       },
       {
+        name: "F3 Lost never previews a replacement that reuses the id",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onSessionRemoved("s1"),
+        event: () =>
+          sseCallbacks!.onSessionCreated(at("s1", "other", "%30", "working")),
+        sent: [],
+        footer: "agent gone · ^n/^p next · tab/esc exit",
+        preview: "web is gone",
+        absent: ["/code/other"],
+      },
+      {
         name: "F4 Ctrl+N skips a group header to the next pane",
         groupBy: "project",
         init: [web(), api()],
@@ -1153,6 +1167,7 @@ describe("App", () => {
         expect(frame).toContain(c.footer);
         if (c.preview) expect(frame).toContain(c.preview);
         for (const text of c.frame ?? []) expect(frame).toContain(text);
+        for (const text of c.absent ?? []) expect(frame).not.toContain(text);
         if (c.tab !== false) expect(frame).not.toContain("Kill Session");
         expect(kills).toEqual([]);
         expect(runHunkReviewSpy).not.toHaveBeenCalled();

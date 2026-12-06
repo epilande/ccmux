@@ -83,6 +83,9 @@ export interface PinnedFocus {
   sessionId: string;
   pane: string;
   pid: number | null;
+  /** The bound session's name, kept so a Lost pin can still say what it
+   *  was without reading a row a replacement may now hold. */
+  label: string;
 }
 
 /**
@@ -1919,14 +1922,17 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       sessionId: session.id,
       pane: session.tmuxPane,
       pid: session.pid ?? null,
+      label: session.project,
     });
     return true;
   }
-  /** The pinned session, by id from the full list (drawn or not); after it
-   *  is gone, the last copy seen, so the preview keeps naming it. */
+  /** The pinned session, by id from the full list (drawn or not); while a
+   *  reconnect has left it out, the last copy seen. None once Lost: the id
+   *  may already belong to a replacement, and a Lost preview draws the pin's
+   *  own label rather than any row. */
   const focusedSession = createMemo<EnrichedSession | null>((prev) => {
     const f = pinnedTarget();
-    if (!f) return null;
+    if (!f || f.kind === "lost") return null;
     const live = state.sessions.find((s) => s.id === f.sessionId);
     if (live) return live;
     return prev?.id === f.sessionId ? prev : null;
