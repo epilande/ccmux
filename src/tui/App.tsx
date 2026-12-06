@@ -4922,7 +4922,10 @@ export function App(props: AppProps) {
                   onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
                   iconStyle={store.state.iconStyle}
                   width={store.state.previewWidth}
-                  focused={store.state.previewFocused}
+                  focused={
+                    store.previewFocus().kind === "bound" ||
+                    store.previewFocus().kind === "scroll"
+                  }
                   refreshKey={previewRefreshKey()}
                   searchQuery={
                     store.state.searchMode ? store.state.searchQuery : undefined

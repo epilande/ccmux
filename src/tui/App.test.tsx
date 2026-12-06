@@ -869,6 +869,8 @@ describe("App", () => {
       keys?: string[];
       sent: string[];
       footer: string;
+      /** Text only the preview draws for the session it shows. */
+      preview?: string;
       frame?: string[];
     }[] = [
       {
@@ -1016,6 +1018,36 @@ describe("App", () => {
         footer: "reconnecting · keys held · tab/esc exit",
       },
       {
+        name: "F3 Lost, then Ctrl+N binds the row under the cursor",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onSessionRemoved("s1"),
+        event: () => setup.mockInput.pressKey("n", { ctrl: true }),
+        sent: delivered("%20"),
+        footer: "→ api · tab/esc exit",
+        preview: "/code/api",
+      },
+      {
+        name: "F3 Suspended, then Ctrl+N binds the row under the cursor",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onInit([api()], "%10"),
+        event: () => setup.mockInput.pressKey("n", { ctrl: true }),
+        sent: delivered("%20"),
+        footer: "→ api · tab/esc exit",
+        preview: "/code/api",
+      },
+      {
+        name: "F3 suspended, then created again with the same pid: Bound",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onInit([api()], "%10"),
+        event: () => sseCallbacks!.onSessionCreated(web()),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+        preview: "/code/web",
+      },
+      {
         name: "F4 Ctrl+N skips a group header to the next pane",
         groupBy: "project",
         init: [web(), api()],
@@ -1101,6 +1133,7 @@ describe("App", () => {
         const frame = setup.captureCharFrame();
         expect(sendKeysSpy.mock.calls.map((call) => call[0])).toEqual(c.sent);
         expect(frame).toContain(c.footer);
+        if (c.preview) expect(frame).toContain(c.preview);
         for (const text of c.frame ?? []) expect(frame).toContain(text);
         if (c.tab !== false) expect(frame).not.toContain("Kill Session");
         expect(kills).toEqual([]);

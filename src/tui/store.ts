@@ -3285,8 +3285,10 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     },
 
     /** Ctrl+N/P while focused: pin the next row with a pane, stepping from
-     *  the pinned row when it is drawn, else from the cursor. Headers and
-     *  paneless rows are skipped; with none left, nothing changes. */
+     *  the pinned row when it is drawn. Otherwise (a hidden, Suspended or
+     *  Lost pin, or a Scroll focus) the scan starts AT the cursor row, so
+     *  the row the user is looking at can be bound. Headers and paneless
+     *  rows are skipped; with none left, nothing changes. */
     retargetPreviewFocus(delta: number) {
       if (!state.previewFocused) return;
       const items = flatItems();
@@ -3299,7 +3301,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           )
         : -1;
       for (
-        let i = (from === -1 ? selectedIndex() : from) + delta;
+        let i = from === -1 ? selectedIndex() : from + delta;
         i >= 0 && i < items.length;
         i += delta
       ) {
