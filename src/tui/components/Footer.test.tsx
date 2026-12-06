@@ -18,6 +18,8 @@ async function renderFooter(props: {
   confirmMode?: boolean;
   helpMode?: boolean;
   previewFocused?: boolean;
+  previewFocusKind?: "unfocused" | "scroll" | "bound" | "suspended" | "lost";
+  previewFocusName?: string;
   groupBy?: GroupBy;
   newSessionMode?: boolean;
   newSessionOption?: "focused" | "dropdown";
@@ -33,6 +35,8 @@ async function renderFooter(props: {
         confirmMode={props.confirmMode}
         helpMode={props.helpMode}
         previewFocused={props.previewFocused}
+        previewFocusKind={props.previewFocusKind}
+        previewFocusName={props.previewFocusName}
         groupBy={props.groupBy}
         newSessionMode={props.newSessionMode}
         newSessionOption={props.newSessionOption}
@@ -76,8 +80,8 @@ describe("Footer", () => {
 
   it("renders preview focused help text", async () => {
     const frame = await renderFooter({ previewFocused: true });
-    expect(frame).toContain("exit focus");
-    expect(frame).toContain("keys sent to pane");
+    expect(frame).toContain("tab/esc exit");
+    expect(frame).toContain("→ pane");
   });
 
   it("draws its hints in subtext, which stays legible on light themes", async () => {
@@ -132,17 +136,37 @@ describe("Footer", () => {
     expect(frame).not.toContain("type to search");
   });
 
-  it("says a focused preview sends keys to the pane only in Sessions", async () => {
-    expect(await renderFooter({ previewFocused: true })).toContain(
-      "keys sent to pane",
-    );
+  it("names the pinned pane only in Sessions", async () => {
+    expect(
+      await renderFooter({
+        previewFocused: true,
+        previewFocusKind: "bound",
+        previewFocusName: "web",
+      }),
+    ).toContain("→ web · tab/esc exit");
     setup.renderer.destroy();
     const frame = await renderFooter({
       previewFocused: true,
       view: "worktrees",
     });
     expect(frame).toContain("j/k scroll");
-    expect(frame).not.toContain("keys sent to pane");
+    expect(frame).not.toContain("→");
+  });
+
+  // The pinned states must say what happened to a key in full at the
+  // narrowest picker: status first, and short enough not to wrap.
+  it.each([
+    ["suspended", "reconnecting · keys held · tab/esc exit"],
+    ["lost", "agent gone · ^n/^p next · tab/esc exit"],
+    ["bound", "→ a-very-long-project… · tab/esc exit"],
+  ] as const)("fits the %s line at 42 columns", async (kind, line) => {
+    const frame = await renderFooter({
+      previewFocused: true,
+      previewFocusKind: kind,
+      previewFocusName: "a-very-long-project-name-indeed",
+      width: 42,
+    });
+    expect(frame).toContain(line);
   });
 
   it("shows the new-session hints in newSessionMode", async () => {

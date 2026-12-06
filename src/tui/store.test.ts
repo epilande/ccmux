@@ -1590,11 +1590,19 @@ describe("store", () => {
   });
 
   describe("preview focus on session removal", () => {
-    it("removeSession should exit preview focus when focused session is removed", () => {
+    it("removeSession latches a pinned focus Lost rather than ending it", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
-        createMockSession({ id: "a", lastUserInputAt: "2024-01-01T13:00:00Z" }),
-        createMockSession({ id: "b", lastUserInputAt: "2024-01-01T12:00:00Z" }),
+        createMockSession({
+          id: "a",
+          tmuxPane: "%1",
+          lastUserInputAt: "2024-01-01T13:00:00Z",
+        }),
+        createMockSession({
+          id: "b",
+          tmuxPane: "%2",
+          lastUserInputAt: "2024-01-01T12:00:00Z",
+        }),
       ]);
 
       // Select and focus preview on "b"
@@ -1603,9 +1611,11 @@ describe("store", () => {
       expect(store.state.previewFocused).toBe(true);
       expect(store.selectedSession()?.id).toBe("b");
 
-      // Remove the focused session
+      // Remove the focused session: focus stays on, Lost, swallowing keys.
       store.actions.removeSession("b");
-      expect(store.state.previewFocused).toBe(false);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocus().kind).toBe("lost");
+      expect(store.focusedSession()?.id).toBe("b");
       expect(store.selectedSession()?.id).toBe("a");
     });
 
@@ -1626,11 +1636,11 @@ describe("store", () => {
       expect(store.selectedSession()?.id).toBe("a");
     });
 
-    it("setSessions should exit preview focus when focused session is dropped", () => {
+    it("setSessions suspends a pinned focus when the reconnect leaves it out", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
-        createMockSession({ id: "a" }),
-        createMockSession({ id: "b" }),
+        createMockSession({ id: "a", tmuxPane: "%1" }),
+        createMockSession({ id: "b", tmuxPane: "%2" }),
       ]);
 
       // Select and focus preview on "b"
@@ -1638,9 +1648,12 @@ describe("store", () => {
       store.actions.enterPreviewFocus();
       expect(store.state.previewFocused).toBe(true);
 
-      // Replace sessions without "b"
-      store.actions.setSessions([createMockSession({ id: "a" })]);
-      expect(store.state.previewFocused).toBe(false);
+      // Replace sessions without "b": a sparse init is not a removal.
+      store.actions.setSessions([
+        createMockSession({ id: "a", tmuxPane: "%1" }),
+      ]);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocus().kind).toBe("suspended");
       expect(store.state.selectedSessionId).toBeNull();
     });
 
@@ -6807,7 +6820,9 @@ describe("group rename and merge (#42)", () => {
       expect(store.state.selectedSessionId).toBeNull();
       expect(store.selectedSession()).toBeNull();
       expect(store.selectedHeaderKey()).toBeNull();
-      expect(store.state.previewFocused).toBe(false);
+      // The action target clears; a preview focus never read the cursor, so
+      // the new names leave it as it was.
+      expect(store.state.previewFocused).toBe(true);
     }
 
     it("clears it when another instance renames the alias away", () => {

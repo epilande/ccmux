@@ -826,6 +826,291 @@ describe("App", () => {
     expect(frame).not.toContain("beta");
   });
 
+  // Pinned preview focus (docs/architecture.md#previews), one row per way
+  // the list can change under it. F1: unfocused, row actions name the drawn
+  // row. F2: Bound, the preview and every key follow the pin, whatever the
+  // cursor, filters or sort do. F3: Suspended and Lost swallow every key, so
+  // the list never sees them; Lost is latched, Suspended resumes only on the
+  // same pane and pid. F4: Ctrl+N/P lands only on rows with a pane, and a
+  // header gets a scroll focus that forwards nothing.
+  describe("pinned preview focus (F1-F4)", () => {
+    type Row = ReturnType<typeof mockEnrichedSession>;
+    const at = (
+      id: string,
+      project: string,
+      tmuxPane: string,
+      status: "idle" | "working" | "waiting",
+      extra: Partial<Row> = {},
+    ): Row =>
+      mockEnrichedSession({
+        id,
+        project,
+        cwd: `/code/${project}`,
+        tmuxPane,
+        status,
+        pid: Number(tmuxPane.slice(1)) * 10,
+        ...extra,
+      });
+    // Builders, not shared rows: the store reconciles updates into the very
+    // objects it was given, so a shared row would carry one case's status
+    // into the next.
+    const web = () => at("s1", "web", "%10", "working");
+    const api = () => at("s2", "api", "%20", "working");
+    const delivered = (pane: string) => [pane, pane, pane, pane];
+    const cases: {
+      name: string;
+      groupBy?: "none" | "project";
+      collapsedGroups?: string[];
+      init: Row[];
+      active: string | null;
+      tab?: boolean;
+      before?: () => void;
+      event: () => void;
+      keys?: string[];
+      sent: string[];
+      footer: string;
+      frame?: string[];
+    }[] = [
+      {
+        name: "F1 unfocused: x names the drawn row, not the hidden caller",
+        init: [web(), at("s2", "api", "%20", "idle")],
+        active: "%20",
+        tab: false,
+        event: () => {},
+        keys: ["x"],
+        sent: [],
+        footer: "y confirm",
+        frame: ["Kill Session?", "web"],
+      },
+      {
+        name: "F2 hide-idle hides the pinned row",
+        init: [web(), api()],
+        active: "%10",
+        event: () =>
+          sseCallbacks!.onSessionUpdated({ ...web(), status: "idle" }),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F2 the hidden caller reappears above the pin",
+        init: [web(), at("s2", "api", "%20", "idle")],
+        active: "%20",
+        event: () => sseCallbacks!.onSessionUpdated(api()),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F2 a waiting row leaves the band into a collapsed group",
+        groupBy: "project",
+        collapsedGroups: ["web"],
+        init: [
+          at("s1", "web", "%10", "waiting"),
+          at("s3", "web", "%30", "working"),
+          api(),
+        ],
+        active: "%10",
+        event: () =>
+          sseCallbacks!.onSessionUpdated({ ...web(), status: "idle" }),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F2 another row starts waiting and sorts above the pin",
+        init: [web(), api()],
+        active: "%10",
+        event: () =>
+          sseCallbacks!.onSessionUpdated({ ...api(), status: "waiting" }),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F2 the agent's own session id changes (non-goal: same pane)",
+        init: [{ ...web(), nativeSessionId: "conv-a" }, api()],
+        active: "%10",
+        event: () =>
+          sseCallbacks!.onSessionUpdated({
+            ...web(),
+            nativeSessionId: "conv-b",
+          }),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F2 OpenCode 1 sibling activity moves its aggregate id",
+        init: [
+          { ...web(), agentType: "opencode", nativeSessionId: "foreground-a" },
+          api(),
+        ],
+        active: "%10",
+        event: () =>
+          sseCallbacks!.onSessionUpdated({
+            ...web(),
+            agentType: "opencode",
+            nativeSessionId: "sibling-b",
+          }),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F3 the pinned session is removed: Lost",
+        init: [web(), api()],
+        active: "%10",
+        event: () => sseCallbacks!.onSessionRemoved("s1"),
+        sent: [],
+        footer: "agent gone · ^n/^p next · tab/esc exit",
+      },
+      {
+        name: "F3 removed, then re-created with the same pid: still Lost",
+        init: [web(), api()],
+        active: "%10",
+        event: () => {
+          sseCallbacks!.onSessionRemoved("s1");
+          sseCallbacks!.onSessionCreated(web());
+        },
+        sent: [],
+        footer: "agent gone · ^n/^p next · tab/esc exit",
+      },
+      {
+        name: "F3 another process takes the pane in place: Lost",
+        init: [web(), api()],
+        active: "%10",
+        event: () => sseCallbacks!.onSessionUpdated({ ...web(), pid: 999 }),
+        sent: [],
+        footer: "agent gone · ^n/^p next · tab/esc exit",
+      },
+      {
+        name: "F3 a reconnect leaves the pin out: Suspended",
+        init: [web(), api()],
+        active: "%10",
+        event: () => sseCallbacks!.onInit([api()], "%10"),
+        sent: [],
+        footer: "reconnecting · keys held · tab/esc exit",
+      },
+      {
+        name: "F3 suspended, then back with the same pane and pid: Bound",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onInit([api()], "%10"),
+        event: () => sseCallbacks!.onInit([web(), api()], "%10"),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F3 suspended, then back with another pid: Lost",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onInit([api()], "%10"),
+        event: () =>
+          sseCallbacks!.onInit([{ ...web(), pid: 999 }, api()], "%10"),
+        sent: [],
+        footer: "agent gone · ^n/^p next · tab/esc exit",
+      },
+      {
+        name: "F3 suspended, then back with no pid yet: still Suspended",
+        init: [web(), api()],
+        active: "%10",
+        before: () => sseCallbacks!.onInit([api()], "%10"),
+        event: () =>
+          sseCallbacks!.onInit([{ ...web(), pid: null }, api()], "%10"),
+        sent: [],
+        footer: "reconnecting · keys held · tab/esc exit",
+      },
+      {
+        name: "F4 Ctrl+N skips a group header to the next pane",
+        groupBy: "project",
+        init: [web(), api()],
+        active: "%20",
+        event: () => setup.mockInput.pressKey("n", { ctrl: true }),
+        sent: delivered("%10"),
+        footer: "→ web · tab/esc exit",
+      },
+      {
+        name: "F4 Tab on a group header is a scroll focus",
+        groupBy: "project",
+        init: [web(), api()],
+        active: null,
+        event: () => {},
+        sent: [],
+        footer: "j/k scroll",
+      },
+    ];
+
+    // The footer is how a held key explains itself, so the narrowest picker
+    // must still say it in full (the status leads, the line fits 40 cells).
+    it.each([
+      ["Lost", () => sseCallbacks!.onSessionRemoved("s1"), "agent gone"],
+      [
+        "Suspended",
+        () => sseCallbacks!.onInit([api()], "%10"),
+        "reconnecting · keys held",
+      ],
+    ] as const)(
+      "the %s footer fits a 42-column picker",
+      async (_kind, lose, status) => {
+        await renderApp(42, 20, {
+          groupBy: "none",
+          hideIdle: true,
+          initialPreview: true,
+        });
+        sseCallbacks!.onInit([web(), api()], "%10");
+        await setup.renderOnce();
+        setup.mockInput.pressTab();
+        await setup.renderOnce();
+        lose();
+        await setup.renderOnce();
+        const footer = setup
+          .captureCharFrame()
+          .split("\n")
+          .find((line) => line.includes(status));
+        expect(footer).toContain("tab/esc exit");
+      },
+    );
+
+    it.each(cases)("$name", async (c) => {
+      const kills: string[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = (async (url: string | URL) => {
+        if (String(url).endsWith("/kill")) kills.push(String(url));
+        return { ok: true, json: async () => ({}) } as Response;
+      }) as unknown as typeof fetch;
+      try {
+        await renderApp(120, 20, {
+          groupBy: c.groupBy ?? "none",
+          collapsedGroups: c.collapsedGroups,
+          hideIdle: true,
+          initialPreview: true,
+        });
+        sseCallbacks!.onInit(c.init, c.active);
+        await setup.renderOnce();
+        if (c.tab !== false) {
+          setup.mockInput.pressTab();
+          await setup.renderOnce();
+        }
+        c.before?.();
+        await setup.renderOnce();
+        c.event();
+        await setup.renderOnce();
+        sendKeysSpy.mockClear();
+        runHunkReviewSpy.mockClear();
+        for (const key of c.keys ?? ["i", "x", "y", "d"]) {
+          setup.mockInput.pressKey(key);
+          await setup.renderOnce();
+        }
+        await new Promise((done) => setTimeout(done, 0));
+        await setup.renderOnce();
+        const frame = setup.captureCharFrame();
+        expect(sendKeysSpy.mock.calls.map((call) => call[0])).toEqual(c.sent);
+        expect(frame).toContain(c.footer);
+        for (const text of c.frame ?? []) expect(frame).toContain(text);
+        if (c.tab !== false) expect(frame).not.toContain("Kill Session");
+        expect(kills).toEqual([]);
+        expect(runHunkReviewSpy).not.toHaveBeenCalled();
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+  });
+
   it("sidebar hydration with null state does not clobber active-pane default", async () => {
     const { getPromise, restore } = mockSidebarStateFetch({
       selectedSessionId: null,

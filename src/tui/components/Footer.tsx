@@ -6,12 +6,17 @@ import { ACTIONS, PINNED, type FooterHint, type View } from "../actions";
 import { displayWidth, truncateText } from "../utils/format";
 import { theme } from "../theme";
 import { Text } from "./Text";
+import type { PreviewFocus } from "../store";
 
 interface FooterProps {
   searchMode: boolean;
   confirmMode?: boolean;
   helpMode?: boolean;
   previewFocused?: boolean;
+  /** Which preview focus is on (see `PreviewFocus` in the store). */
+  previewFocusKind?: PreviewFocus["kind"];
+  /** The pinned session's name, for the Bound line. */
+  previewFocusName?: string;
   groupBy?: GroupBy;
   newSessionMode?: boolean;
   /**
@@ -139,15 +144,30 @@ export const PALETTE_HINTS =
 /** The group rename prompt's keys. */
 const RENAME_HINTS = "type a name · enter rename · empty or esc cancels";
 
+/** The longest a pinned session's name may run in the Bound footer, so
+ *  the line stays inside a 42-column picker's 40-column footer. */
+const FOCUS_NAME_MAX = 20;
+
 /**
- * A focused preview's keys. Sessions hands every other key to the pane, so
- * that is what it says; Worktrees and Start have nothing to type into, so
- * focus there only scrolls.
+ * A focused preview's footer: what happens to a key, status first so a
+ * narrow footer keeps it, and every pinned line short enough for a 42-column
+ * picker. A scroll focus (Worktrees, Start, a header) only scrolls.
  */
-export function previewFocusHints(view: View): string {
-  return view === "sessions"
-    ? "tab/esc exit focus · keys sent to pane"
-    : "j/k scroll · ^d/^u page · g/G ends · tab/esc exit focus";
+export function previewFocusHints(
+  view: View,
+  kind: PreviewFocus["kind"] = "bound",
+  name?: string,
+): string {
+  if (view !== "sessions" || kind === "scroll")
+    return "j/k scroll · ^d/^u page · g/G ends · tab/esc exit focus";
+  if (kind === "suspended") return "reconnecting · keys held · tab/esc exit";
+  if (kind === "lost") return "agent gone · ^n/^p next · tab/esc exit";
+  const label = name || "pane";
+  const fitted =
+    label.length > FOCUS_NAME_MAX
+      ? `${label.slice(0, FOCUS_NAME_MAX - 1)}…`
+      : label;
+  return `→ ${fitted} · tab/esc exit`;
 }
 
 /**
@@ -308,7 +328,11 @@ export const Footer: Component<FooterProps> = (props) => {
         </Match>
         <Match when={props.previewFocused}>
           <Text fg={theme.subtext}>
-            {previewFocusHints(props.view ?? "sessions")}
+            {previewFocusHints(
+              props.view ?? "sessions",
+              props.previewFocusKind,
+              props.previewFocusName,
+            )}
           </Text>
         </Match>
         <Match when={props.confirmMode}>

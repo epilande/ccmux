@@ -77,6 +77,25 @@ import {
   type MatchSource,
 } from "./utils/grouping";
 
+/** A pinned preview focus: the pane and process Tab or Ctrl+N/P chose. */
+export interface PinnedFocus {
+  kind: "bound" | "suspended" | "lost";
+  sessionId: string;
+  pane: string;
+  pid: number | null;
+}
+
+/**
+ * Preview focus. Scroll is a preview with nothing to type into (a header,
+ * a paneless row, or the Worktrees and Start panels). Bound forwards keys
+ * to its pane; Suspended (a reconnect left the row out) and Lost (removed,
+ * or another pane or process holds the row) swallow them.
+ */
+export type PreviewFocus =
+  | { kind: "unfocused" }
+  | { kind: "scroll" }
+  | PinnedFocus;
+
 export type ConfirmAction =
   | "kill"
   | "kill-all"
@@ -1846,6 +1865,73 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     return item?.type === "session" ? item.filteredSession.session : null;
   });
 
+  // Preview focus, pinned. Tab binds it to the cursor row's pane and
+  // process; from then on the preview and the keys follow the pin, never the
+  // cursor, so no filter, sort, regroup or hide can move them. Only Tab/Esc
+  // end it and only Ctrl+N/P move it. Suspended (a reconnect left the row
+  // out) and Lost (removed, or another pane or process now holds the row)
+  // swallow keys. Conversation identity inside a pane is a non-goal: an
+  // agent that switches conversations in place keeps the keys, as a tmux
+  // attach would. See docs/architecture.md#previews.
+  const [previewFocus, setPreviewFocus] = createSignal<PreviewFocus>({
+    kind: "unfocused",
+  });
+  function setFocus(next: PreviewFocus) {
+    batch(() => {
+      setPreviewFocus(next);
+      setState("previewFocused", next.kind !== "unfocused");
+    });
+  }
+  function pinnedTarget(): PinnedFocus | null {
+    const f = previewFocus();
+    return f.kind === "bound" || f.kind === "suspended" || f.kind === "lost"
+      ? f
+      : null;
+  }
+  /** The one place a session event moves a pin: `present` with the row as
+   *  it now is, `omitted` from a reconnect's init, `removed` for good. */
+  function reconcileFocus(
+    sessionId: string,
+    event: "present" | "omitted" | "removed",
+    session?: EnrichedSession,
+  ) {
+    const f = pinnedTarget();
+    if (!f || f.kind === "lost" || f.sessionId !== sessionId) return;
+    if (event === "removed") return setFocus({ ...f, kind: "lost" });
+    if (event === "omitted") {
+      if (f.kind === "bound") setFocus({ ...f, kind: "suspended" });
+      return;
+    }
+    const pane = session?.tmuxPane ?? null;
+    const pid = session?.pid ?? null;
+    if (pane !== f.pane || (f.pid !== null && pid !== null && pid !== f.pid))
+      return setFocus({ ...f, kind: "lost" });
+    if (f.kind === "suspended") {
+      if (f.pid !== null && pid === f.pid) setFocus({ ...f, kind: "bound" });
+      return;
+    }
+    if (f.pid === null && pid !== null) setFocus({ ...f, pid });
+  }
+  function bindFocus(session: EnrichedSession | null): boolean {
+    if (!session?.tmuxPane) return false;
+    setFocus({
+      kind: "bound",
+      sessionId: session.id,
+      pane: session.tmuxPane,
+      pid: session.pid ?? null,
+    });
+    return true;
+  }
+  /** The pinned session, by id from the full list (drawn or not); after it
+   *  is gone, the last copy seen, so the preview keeps naming it. */
+  const focusedSession = createMemo<EnrichedSession | null>((prev) => {
+    const f = pinnedTarget();
+    if (!f) return null;
+    const live = state.sessions.find((s) => s.id === f.sessionId);
+    if (live) return live;
+    return prev?.id === f.sessionId ? prev : null;
+  }, null);
+
   const selectedGroupHeader = createMemo(
     (): Extract<FlatItem, { type: "header" }> | null => {
       const item = selectedFlatItem();
@@ -2016,14 +2102,14 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const key = session && sessionGroupKey(session);
     const drawn = !!key && headers.some((h) => h.groupKey === key);
     // A row the names just hid stops being the action target whether or not
-    // anything takes its place: the preview, a search Enter and preview focus
-    // would otherwise keep acting on a session nobody can see. One that was
-    // never drawn is left alone: the sidebar selects its pane's session by
-    // id before the session itself has arrived.
+    // anything takes its place: the preview and a search Enter would
+    // otherwise keep acting on a session nobody can see (a pinned preview
+    // focus is unaffected; it never reads the cursor). One that was never
+    // drawn is left alone: the sidebar selects its pane's session by id
+    // before the session itself has arrived.
     if (!drawn && !rowDrawn) return;
     batch(() => {
       setState("selectedSessionId", null);
-      setState("previewFocused", false);
       setSelectedHeaderKey(drawn ? key : null);
     });
   }
@@ -2089,7 +2175,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     if (!filteredSessions().some((fs) => fs.session.id === selected.id)) {
       setState("selectedSessionId", null);
       setSelectedHeaderKey(null);
-      setState("previewFocused", false);
       return;
     }
     if (!attentionBand) return;
@@ -2218,8 +2303,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     setState("sessions", (s) =>
       s.filter((session) => session.id !== invocationId),
     );
+    reconcileFocus(invocationId, "removed");
     if (state.selectedSessionId === invocationId) {
-      if (state.previewFocused) setState("previewFocused", false);
       setState("selectedSessionId", null);
     }
   }
@@ -2361,10 +2446,12 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           state.selectedSessionId &&
           !merged.some((s) => s.id === state.selectedSessionId)
         ) {
-          if (state.previewFocused) {
-            setState("previewFocused", false);
-          }
           setState("selectedSessionId", null);
+        }
+        const pin = pinnedTarget();
+        if (pin) {
+          const back = merged.find((s) => s.id === pin.sessionId);
+          reconcileFocus(pin.sessionId, back ? "present" : "omitted", back);
         }
         reconcileWaitingSelection(wasWaiting);
       });
@@ -2382,7 +2469,10 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         return;
       }
       pinBandFallback();
-      setState("sessions", (s) => [...s, session]);
+      batch(() => {
+        setState("sessions", (s) => [...s, session]);
+        reconcileFocus(session.id, "present", session);
+      });
     },
 
     /**
@@ -2405,6 +2495,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           state.sessions[idx]?.status === "waiting";
         batch(() => {
           setState("sessions", idx, reconcile(session));
+          reconcileFocus(session.id, "present", session);
           reconcileWaitingSelection(wasWaiting);
         });
       }
@@ -2432,10 +2523,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         setState("sessions", (s) =>
           s.filter((session) => session.id !== sessionId),
         );
+        reconcileFocus(sessionId, "removed");
         if (!wasSelected) return;
-        if (state.previewFocused) {
-          setState("previewFocused", false);
-        }
         // Drop the dead id first. selectedIndex() falls back to 0 when the
         // id is missing, which is the jump-to-top this exists to stop.
         setState("selectedSessionId", null);
@@ -3129,7 +3218,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       if (options.sidebar) return;
       const next = !state.showPreview;
       setState("showPreview", next);
-      if (!next) setState("previewFocused", false);
+      if (!next) setFocus({ kind: "unfocused" });
       persistUIState({ showPreview: next });
     },
 
@@ -3183,12 +3272,50 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       persistUIState({ groupBy: next, collapsedGroups: [], pinnedGroups: [] });
     },
 
+    /** Tab in Sessions: pin to the cursor row's pane, or scroll focus on a
+     *  header or a row with no pane. */
     enterPreviewFocus() {
-      setState("previewFocused", true);
+      if (selectedGroupHeader() || !bindFocus(selectedSession()))
+        setFocus({ kind: "scroll" });
+    },
+
+    /** Tab in a Worktrees or Start preview: nothing to type into. */
+    enterScrollFocus() {
+      setFocus({ kind: "scroll" });
+    },
+
+    /** Ctrl+N/P while focused: pin the next row with a pane, stepping from
+     *  the pinned row when it is drawn, else from the cursor. Headers and
+     *  paneless rows are skipped; with none left, nothing changes. */
+    retargetPreviewFocus(delta: number) {
+      if (!state.previewFocused) return;
+      const items = flatItems();
+      const pin = pinnedTarget();
+      const from = pin
+        ? items.findIndex(
+            (i) =>
+              i.type === "session" &&
+              i.filteredSession.session.id === pin.sessionId,
+          )
+        : -1;
+      for (
+        let i = (from === -1 ? selectedIndex() : from) + delta;
+        i >= 0 && i < items.length;
+        i += delta
+      ) {
+        const item = items[i]!;
+        if (item.type !== "session" || !item.filteredSession.session.tmuxPane)
+          continue;
+        batch(() => {
+          selectItemAt(i);
+          bindFocus(item.filteredSession.session);
+        });
+        return;
+      }
     },
 
     exitPreviewFocus() {
-      setState("previewFocused", false);
+      setFocus({ kind: "unfocused" });
     },
 
     toggleHelp() {
@@ -3892,6 +4019,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     selectedIndex,
     selectedFlatItem,
     selectedSession,
+    previewFocus,
+    focusedSession,
     selectedHeaderKey,
     selectedGroupHeader,
     selectedGroupSessions,
