@@ -1,5 +1,8 @@
 import type { Component, JSX } from "solid-js";
 import { theme } from "../theme";
+import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
+import { truncateText } from "../utils/format";
+import { Text } from "./Text";
 
 /**
  * Columns a preview may draw a line in: its share of the terminal, less the
@@ -38,3 +41,25 @@ export const PreviewFrame: Component<{
     {props.children}
   </box>
 );
+
+/**
+ * The Sessions preview of a Lost pin: its pane is gone or now holds another
+ * process, so nothing is captured. It names what the pin was and how to
+ * move on, instead of showing a replacement that reuses the id.
+ */
+export const LostPreview: Component<{ label: string; width: number }> = (
+  props,
+) => {
+  const dims = useSharedTerminalDimensions();
+  const fit = (text: string) =>
+    truncateText(text, previewContentWidth(dims().width, props.width));
+  return (
+    <PreviewFrame width={props.width}>
+      <Text>
+        <b>{fit(`${props.label} is gone`)}</b>
+      </Text>
+      <Text fg={theme.subtext}>{fit("keys are held, nothing is sent")}</Text>
+      <Text fg={theme.subtext}>{fit("^n/^p picks a live pane")}</Text>
+    </PreviewFrame>
+  );
+};
