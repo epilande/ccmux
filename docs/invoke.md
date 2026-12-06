@@ -117,7 +117,7 @@ inv_ab12cd - claude - running - 12s running
 inv_x9 - gemini - failed (rate_limit) - 2s
 ```
 
-Finished records linger for up to 5 minutes measured **from when the invocation started** (not from when it finished), then age out; running invocations are never aged out. The window to observe a terminal state after the invoke returns is therefore 5 minutes minus the runtime: a quick invoke leaves nearly the full 5 minutes, but a long run (a multi-minute agent task, or one that hits its timeout) can age out within a minute of finishing, so poll promptly after a long invoke. The store is per-daemon-process and in-memory, so a daemon restart clears it. `--json` emits the raw `InvocationRecord[]` (fields: `invocationId`, `agent`, `cwd`, `startedAt`, `status`, `durationMs?`, `sessionId?`, `paneId?`, `kind?`).
+Finished records linger for 5 minutes measured **from when the invocation finished**, then age out; running invocations are never aged out. Every invoke, quick or long, leaves the same 5-minute window to observe its terminal state after it returns. The store is per-daemon-process and in-memory, so a daemon restart clears it. `--json` emits the raw `InvocationRecord[]` (fields: `invocationId`, `agent`, `cwd`, `startedAt`, `status`, `durationMs?`, `finishedAt?`, `sessionId?`, `paneId?`, `kind?`).
 
 ### Statuses
 
