@@ -1846,80 +1846,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     return item?.type === "session" ? item.filteredSession.session : null;
   });
 
-  /**
-   * The agent run a focused Sessions preview types into, fixed when the user
-   * focuses it (Tab) or retargets it (Ctrl+N/P). Null while unfocused and for
-   * the Worktrees and Start previews, which have nothing to type into.
-   *
-   * The row id and pane alone do not name a run: a pane-tracked id is the
-   * pane plus the agent type, so a new agent started in the same pane comes
-   * back under the same id. The process and the agent's own session id do.
-   * `ended` marks a binding whose session was removed: no later row, however
-   * alike, is the run the user focused, so only Tab/Esc or Ctrl+N/P end the
-   * pause.
-   */
-  const [previewFocusTarget, setPreviewFocusTarget] = createSignal<{
-    sessionId: string | null;
-    pane: string | null;
-    pid: number | null;
-    nativeSessionId: string | null;
-    ended: boolean;
-  } | null>(null);
-
-  function bindPreviewFocus(session: EnrichedSession | null) {
-    setPreviewFocusTarget({
-      sessionId: session?.id ?? null,
-      pane: session?.tmuxPane ?? null,
-      pid: session?.pid ?? null,
-      nativeSessionId: session?.nativeSessionId ?? null,
-      ended: false,
-    });
-  }
-
-  /** The bound session went away for good: keep the keys captured, paused. */
-  function endPreviewFocusBinding(sessionId: string) {
-    const target = previewFocusTarget();
-    if (!state.previewFocused || target?.sessionId !== sessionId) return;
-    setPreviewFocusTarget({ ...target, ended: true });
-  }
-
-  /**
-   * A focused Sessions preview whose cursor row is no longer the pane it was
-   * focused on. A passive change must never move where typed keys land: a
-   * session update can hide the focused row (hide-idle drops a finished turn
-   * for an instant before it comes back unread) so the cursor falls back to
-   * another, or bring back a stored selection the filters were hiding and
-   * put the cursor on it, and the bound session can be removed outright or
-   * left out of a reconnect, or another agent run can take its row. Focus is
-   * paused rather than ended, whatever the cause: it keeps taking the keys,
-   * so they reach neither the wrong agent nor the list's own commands (`x`
-   * `y` would kill the row the cursor fell to). It resumes by itself only
-   * when the same run is back under the cursor, never after a removal. Only
-   * the user ends it (Tab/Esc) or moves it (Ctrl+N/P).
-   */
-  const previewFocusPaused = createMemo(() => {
-    if (!state.previewFocused) return false;
-    const target = previewFocusTarget();
-    if (!target) return false;
-    if (target.ended) return true;
-    const session = selectedSession();
-    if (
-      (session?.id ?? null) !== target.sessionId ||
-      (session?.tmuxPane ?? null) !== target.pane
-    )
-      return true;
-    // Same row, maybe not the same run: a known process or agent session id
-    // that no longer matches is another agent in this pane.
-    if (target.pid !== null && (session?.pid ?? null) !== target.pid)
-      return true;
-    const nativeId = session?.nativeSessionId ?? null;
-    return (
-      target.nativeSessionId !== null &&
-      nativeId !== null &&
-      nativeId !== target.nativeSessionId
-    );
-  });
-
   const selectedGroupHeader = createMemo(
     (): Extract<FlatItem, { type: "header" }> | null => {
       const item = selectedFlatItem();
@@ -2090,15 +2016,14 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const key = session && sessionGroupKey(session);
     const drawn = !!key && headers.some((h) => h.groupKey === key);
     // A row the names just hid stops being the action target whether or not
-    // anything takes its place: the preview and a search Enter would
-    // otherwise keep acting on a session nobody can see. A focused preview
-    // stays focused and pauses (`previewFocusPaused`) rather than letting the
-    // keys still being typed reach the list. One that was never drawn is left
-    // alone: the sidebar selects its pane's session by id before the session
-    // itself has arrived.
+    // anything takes its place: the preview, a search Enter and preview focus
+    // would otherwise keep acting on a session nobody can see. One that was
+    // never drawn is left alone: the sidebar selects its pane's session by
+    // id before the session itself has arrived.
     if (!drawn && !rowDrawn) return;
     batch(() => {
       setState("selectedSessionId", null);
+      setState("previewFocused", false);
       setSelectedHeaderKey(drawn ? key : null);
     });
   }
@@ -2162,32 +2087,13 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     );
     if (!selected || selected.status === "waiting") return;
     if (!filteredSessions().some((fs) => fs.session.id === selected.id)) {
-      // A focused preview bound to this row keeps the id, so the cursor and
-      // the keys come back to it when it is drawn again (a finished turn is
-      // idle before it is unread). It is not the action target meanwhile:
-      // `selectedSession` only returns a drawn row, and focus is paused.
-      // Its group opens now, as it would for a row still drawn: by the
-      // unread update the row is no longer waiting, so nothing would open
-      // it then and it would come back inside a collapsed group.
-      if (
-        state.previewFocused &&
-        previewFocusTarget()?.sessionId === selected.id
-      ) {
-        expandLeavingBand(selected);
-        return;
-      }
       setState("selectedSessionId", null);
       setSelectedHeaderKey(null);
+      setState("previewFocused", false);
       return;
     }
-    expandLeavingBand(selected);
-  }
-
-  /** Open the group a row leaving the attention band returns to. With the
-   *  band off it never left, so a collapsed group stays collapsed. */
-  function expandLeavingBand(session: EnrichedSession) {
     if (!attentionBand) return;
-    const key = sessionGroupKey(session);
+    const key = sessionGroupKey(selected);
     if (state.groupBy === "none" || !collapsedGroups().has(key)) return;
     const expanded = new Set(collapsedGroups());
     expanded.delete(key);
@@ -2312,9 +2218,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     setState("sessions", (s) =>
       s.filter((session) => session.id !== invocationId),
     );
-    // A focused preview stays focused and pauses: see `previewFocusPaused`.
-    endPreviewFocusBinding(invocationId);
     if (state.selectedSessionId === invocationId) {
+      if (state.previewFocused) setState("previewFocused", false);
       setState("selectedSessionId", null);
     }
   }
@@ -2452,12 +2357,13 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         for (const id of state.markedSessions) {
           if (!survivingIds.has(id)) forgetSessionMark(id);
         }
-        // A focused preview stays focused and pauses: see
-        // `previewFocusPaused`.
         if (
           state.selectedSessionId &&
           !merged.some((s) => s.id === state.selectedSessionId)
         ) {
+          if (state.previewFocused) {
+            setState("previewFocused", false);
+          }
           setState("selectedSessionId", null);
         }
         reconcileWaitingSelection(wasWaiting);
@@ -2526,11 +2432,10 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         setState("sessions", (s) =>
           s.filter((session) => session.id !== sessionId),
         );
-        endPreviewFocusBinding(sessionId);
         if (!wasSelected) return;
-        // A focused preview stays focused and pauses (see
-        // `previewFocusPaused`): ending it would hand the keys still being
-        // typed to the list, where `x` kills the row the cursor lands on.
+        if (state.previewFocused) {
+          setState("previewFocused", false);
+        }
         // Drop the dead id first. selectedIndex() falls back to 0 when the
         // id is missing, which is the jump-to-top this exists to stop.
         setState("selectedSessionId", null);
@@ -3278,57 +3183,12 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       persistUIState({ groupBy: next, collapsedGroups: [], pinnedGroups: [] });
     },
 
-    /**
-     * Focus the Sessions preview on the row under the cursor. The row becomes
-     * the stored selection too, so a fallback cursor (no explicit selection,
-     * or one the filters hide) is not taken over by a row that sorts or
-     * reappears above it.
-     */
     enterPreviewFocus() {
-      const session = selectedSession();
-      batch(() => {
-        if (session && state.selectedSessionId !== session.id) {
-          setState("selectedSessionId", session.id);
-          setSelectedHeaderKey(null);
-        }
-        bindPreviewFocus(session);
-        setState("previewFocused", true);
-      });
-    },
-
-    /** Focus a Worktrees or Start preview: a scroll mode, bound to no pane. */
-    enterPanelPreviewFocus() {
-      batch(() => {
-        setPreviewFocusTarget(null);
-        setState("previewFocused", true);
-      });
-    },
-
-    /**
-     * Ctrl+N/P in a focused Sessions preview: an intentional retarget, so
-     * focus binds to the next row's pane (and a paused focus resumes there).
-     */
-    retargetPreviewFocus(delta: number) {
-      if (!state.previewFocused) return;
-      const target = previewFocusTarget();
-      this.moveSelection(delta);
-      if (!target) return;
-      const session = selectedSession();
-      batch(() => {
-        // Commit the row, as Tab does, so the binding survives a reorder.
-        if (session && state.selectedSessionId !== session.id) {
-          setState("selectedSessionId", session.id);
-          setSelectedHeaderKey(null);
-        }
-        bindPreviewFocus(session);
-      });
+      setState("previewFocused", true);
     },
 
     exitPreviewFocus() {
-      batch(() => {
-        setPreviewFocusTarget(null);
-        setState("previewFocused", false);
-      });
+      setState("previewFocused", false);
     },
 
     toggleHelp() {
@@ -4032,8 +3892,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     selectedIndex,
     selectedFlatItem,
     selectedSession,
-    previewFocusTarget,
-    previewFocusPaused,
     selectedHeaderKey,
     selectedGroupHeader,
     selectedGroupSessions,

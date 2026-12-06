@@ -1619,7 +1619,7 @@ export function App(props: AppProps) {
     // Only with something to scroll: a repo header in Worktrees draws a
     // summary with no body.
     if (key === "tab" && previewBox()) {
-      store.actions.enterPanelPreviewFocus();
+      store.actions.enterPreviewFocus();
       return true;
     }
     return false;
@@ -4358,21 +4358,14 @@ export function App(props: AppProps) {
       if (key === "tab" || key === "escape") {
         store.actions.exitPreviewFocus();
       } else if (event.ctrl && (key === "n" || key === "p")) {
-        store.actions.retargetPreviewFocus(key === "n" ? 1 : -1);
+        store.actions.moveSelection(key === "n" ? 1 : -1);
       } else if (event.meta && (key === "h" || key === "l")) {
         store.actions.resizePreview(key === "h" ? 5 : -5);
       } else if (event.ctrl && (key === "d" || key === "u")) {
         pagePreview(key === "d" ? 1 : -1);
       } else {
-        // Only to the pane the user focused. While the cursor is off it
-        // (`previewFocusPaused`) the key is swallowed here, never handed to
-        // another pane or to the list's own commands.
         const session = store.selectedSession();
-        if (
-          session?.tmuxPane &&
-          !store.previewFocusPaused() &&
-          ensureSameServer()
-        ) {
+        if (session?.tmuxPane && ensureSameServer()) {
           sendKeys(session.tmuxPane, event);
           setPreviewRefreshKey((k) => k + 1);
         }
@@ -4923,9 +4916,7 @@ export function App(props: AppProps) {
                   onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
                   iconStyle={store.state.iconStyle}
                   width={store.state.previewWidth}
-                  focused={
-                    store.state.previewFocused && !store.previewFocusPaused()
-                  }
+                  focused={store.state.previewFocused}
                   refreshKey={previewRefreshKey()}
                   searchQuery={
                     store.state.searchMode ? store.state.searchQuery : undefined
@@ -4954,7 +4945,6 @@ export function App(props: AppProps) {
             confirmMode={store.state.confirmMode}
             helpMode={store.state.showHelp}
             previewFocused={store.state.previewFocused}
-            previewFocusPaused={store.previewFocusPaused()}
             groupBy={store.state.groupBy}
             newSessionMode={store.state.newSession !== null}
             newSessionOption={newSessionOptionMode()}
