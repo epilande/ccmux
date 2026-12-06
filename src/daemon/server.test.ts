@@ -6982,6 +6982,148 @@ describe("worktree prune endpoints", () => {
     expect(res.status).not.toBe(400);
     expect(body.error ?? "").not.toContain("the limit is");
   });
+
+  // Occupancy is the removal gate, and it is read off git: which checkout a
+  // session's directory is in. A session git does not place falls out of
+  // that map, and the worktree it is working in reads as unoccupied.
+  describe("when git cannot say which worktree a session is in", () => {
+    /** A working paneless agent in `cwd`. Nothing else gates the merged
+     *  worktree, so it is the session alone that keeps it off the list. */
+    function agentIn(cwd: string) {
+      const ctx = createServer();
+      ctx.manager.createBackgroundSession({
+        daemonShort: "held",
+        pid: null,
+        cwd,
+        logPath: null,
+        version: null,
+        status: "working",
+        attentionType: null,
+        pendingTool: null,
+        lastPrompt: null,
+        lastActivityAt: null,
+      });
+      return ctx;
+    }
+
+    async function scan(internals: ServerInternals, repo: string) {
+      const res = await internals.handleRequest(
+        new Request(
+          `http://127.0.0.1:2269/worktrees/prune-candidates?repo=${encodeURIComponent(repo)}`,
+        ),
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        candidates: Array<{ path: string }>;
+        skipped: Array<{
+          path: string;
+          repoRoot: string;
+          branch: string | null;
+          reason: string;
+        }>;
+      };
+    }
+
+    /** Make git's read for `cwd` hang, settling only when the lookup gives
+     *  up on it (as the real read does), or fail outright. */
+    function breakGitFor(
+      internals: ServerInternals,
+      cwd: string,
+      how: "hang" | "fail",
+    ): () => void {
+      const read = internals.readGitInfo;
+      const timeout = internals.gitInfoTimeoutMs;
+      internals.gitInfoTimeoutMs = 50;
+      internals.readGitInfo = (dir, signal) => {
+        if (dir !== cwd) return read.call(internals, dir, signal);
+        if (how === "fail") return Promise.reject(new Error("spawn failed"));
+        return unansweredRead(signal);
+      };
+      return () => {
+        internals.readGitInfo = read;
+        internals.gitInfoTimeoutMs = timeout;
+      };
+    }
+
+    it("keeps an occupied worktree off the list while git does not answer for its agent", async () => {
+      const { repo, worktree } = makePruneFixture();
+      const { internals } = agentIn(worktree);
+      expect((await scan(internals, repo)).skipped).toContainEqual({
+        path: realpathSync(worktree),
+        repoRoot: realpathSync(repo),
+        branch: "feat/done",
+        reason: "an agent is working here",
+      });
+
+      internals.gitInfoCache.clear();
+      breakGitFor(internals, worktree, "hang");
+      const held = await scan(internals, repo);
+
+      expect(held.candidates.map((c) => c.path)).not.toContain(
+        realpathSync(worktree),
+      );
+      expect(held.skipped).toContainEqual(
+        expect.objectContaining({
+          path: realpathSync(worktree),
+          reason: expect.stringContaining("git did not answer"),
+        }),
+      );
+      // The removal re-derives the scan, so it refuses too.
+      const res = await post(internals, { paths: [worktree], repo });
+      expect(res.status).toBe(409);
+      expect(existsSync(worktree)).toBe(true);
+    });
+
+    it("keeps it off the list when git cannot be run for its agent at all", async () => {
+      const { repo, worktree } = makePruneFixture();
+      const { internals } = agentIn(worktree);
+      await scan(internals, repo);
+      internals.gitInfoCache.clear();
+      breakGitFor(internals, worktree, "fail");
+
+      const held = await scan(internals, repo);
+
+      expect(held.candidates.map((c) => c.path)).not.toContain(
+        realpathSync(worktree),
+      );
+      expect(held.skipped).toContainEqual(
+        expect.objectContaining({ path: realpathSync(worktree) }),
+      );
+    });
+
+    // Display enrichment takes a cached timeout for an answer, so the rows
+    // stop waiting on a hung git. The gate does not: it asks git again.
+    it("asks git again when a timeout is all the cache has, and gates on its answer", async () => {
+      const { repo, worktree } = makePruneFixture();
+      const { internals } = agentIn(worktree);
+      await scan(internals, repo);
+      internals.gitInfoCache.clear();
+      const restore = breakGitFor(internals, worktree, "hang");
+      expect((await internals.getGitInfo(worktree)).mainRepoRoot).toBeNull();
+      restore();
+
+      expect((await scan(internals, repo)).skipped).toContainEqual(
+        expect.objectContaining({
+          path: realpathSync(worktree),
+          reason: "an agent is working here",
+        }),
+      );
+    });
+
+    // git answers, but for no checkout: the agent's directory inside the
+    // worktree is gone. Where it is still says which worktree it holds.
+    it("counts an agent whose directory inside the worktree no longer exists", async () => {
+      const { repo, worktree } = makePruneFixture();
+      const { internals } = agentIn(join(worktree, "build"));
+
+      expect((await scan(internals, repo)).skipped).toContainEqual(
+        expect.objectContaining({
+          path: realpathSync(worktree),
+          reason: "an agent is working here",
+        }),
+      );
+    });
+  });
 });
 
 /**

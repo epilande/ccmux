@@ -142,6 +142,7 @@ import {
   type SessionMatches,
 } from "./transcript-search";
 import {
+  pathIsWithin,
   runPrune,
   scanRepos,
   type PRState,
@@ -291,19 +292,7 @@ function worktreeSessionsByRoot(
 
   for (const session of sessions) {
     if (session.worktreeRoot) {
-      push(session.worktreeRoot, {
-        id: session.id,
-        agentType: session.agentType,
-        status: session.status,
-        tmuxPane: session.tmuxPane,
-        tmuxTarget: session.tmuxTarget,
-        pid: session.pid ?? null,
-        // Carried, not filtered out: a background agent still has to GATE a
-        // removal when it is working. What it must never get is the SIGTERM —
-        // its pid belongs to Claude's supervisor, not to ccmux, exactly as
-        // `handleKillSession` says.
-        background: isBackgroundSession(session),
-      });
+      push(session.worktreeRoot, worktreeSessionOf(session));
     }
 
     // `session.subagents` only ever holds live ones — `updateSubagent` drops
@@ -333,6 +322,60 @@ function worktreeSessionsByRoot(
   }
   return byWorktree;
 }
+
+/** A session as the worktree scans list it. */
+function worktreeSessionOf(session: EnrichedSession): WorktreeSession {
+  return {
+    id: session.id,
+    agentType: session.agentType,
+    status: session.status,
+    tmuxPane: session.tmuxPane,
+    tmuxTarget: session.tmuxTarget,
+    pid: session.pid ?? null,
+    // Carried, not filtered out: a background agent still has to GATE a
+    // removal when it is working. What it must never get is the SIGTERM —
+    // its pid belongs to Claude's supervisor, not to ccmux, exactly as
+    // `handleKillSession` says.
+    background: isBackgroundSession(session),
+  };
+}
+
+/**
+ * The prune scan's `sessionsFor`: {@link worktreeSessionsByRoot}, plus every
+ * session git placed in no checkout, counted in each worktree its directory
+ * is inside. git answers that way for a directory that no longer exists (an
+ * agent whose `build/` was deleted under it) and, when it is older than 2.31,
+ * for every directory, and keyed on the root alone such a session holds
+ * nothing: the worktree it works in reads as free to remove. Containment
+ * over-counts a worktree nested in another, which only withholds one more.
+ *
+ * Only for sessions git ANSWERED for. The directory resolved here is the one
+ * git answered about (the pane's, else the session's); the session's own cwd
+ * is compared as given, since resolving it touches a filesystem git was not
+ * asked about, and a hung one would hang the daemon with it.
+ */
+function pruneOccupancy(
+  sessions: EnrichedSession[],
+): (worktreePath: string) => WorktreeSession[] {
+  const byRoot = worktreeSessionsByRoot(sessions);
+  const rootless = sessions
+    .filter((session) => !session.worktreeRoot)
+    .map((session) => ({
+      dirs: [normalizePath(session.paneCwd ?? session.cwd), session.cwd],
+      entry: worktreeSessionOf(session),
+    }));
+  return (path) => [
+    ...(byRoot.get(path) ?? []),
+    ...rootless
+      .filter(({ dirs }) => dirs.some((dir) => pathIsWithin(path, dir)))
+      .map(({ entry }) => entry),
+  ];
+}
+
+/** Why every worktree is withheld from removal while a session's checkout is
+ *  unknown. Short: the panel shows it on the row. */
+const OCCUPANCY_UNKNOWN_REASON =
+  "unknown whether an agent is here: git did not answer";
 
 /**
  * SSE client connection
@@ -2131,6 +2174,14 @@ export class DaemonServer {
    * into a locally visible `[gone]`) is run here rather than inside the scan
    * so it can be rate-limited: opening the prune surface twice in a row
    * should not pay for the network twice.
+   *
+   * Which worktree a session is in is the removal gate, so it is placed from
+   * git's own answer ({@link placeSessions}), never from the enrichment's
+   * fallback: a cached timeout is fine for a row to show and would drop the
+   * session out of every worktree here. A session git gives no answer for
+   * could be in any of them, so while there is one, no worktree is offered.
+   * Both the listing and the removal (which re-derives through this scan)
+   * refuse that way.
    */
   private async scanPruneCandidates(
     filter: string | null,
@@ -2138,12 +2189,22 @@ export class DaemonServer {
   ): Promise<PruneScan> {
     // Enriched ONCE and shared. Enrichment spawns git per distinct cwd, so
     // doing it separately for the repo list and the session map paid for the
-    // whole thing twice on every scan.
-    const sessions = await this.enrichSessions(
-      this.sessionManager.getSessions(),
-    );
+    // whole thing twice on every scan. Placing joins the same git spawns.
+    const live = this.sessionManager.getSessions();
+    const [enriched, placed] = await Promise.all([
+      this.enrichSessions(live),
+      this.placeSessions(live),
+    ]);
+    const sessions = enriched.map((session, i) => ({
+      ...session,
+      mainRepoRoot: placed[i].info.mainRepoRoot,
+      worktreeRoot: placed[i].info.worktreeRoot,
+    }));
+    const unplaced = placed.filter((place) => place.unanswered);
     const repoRoots = await this.worktreeRepoRoots(sessions, filter, cwd);
-    const byWorktree = worktreeSessionsByRoot(sessions);
+    const sessionsFor = pruneOccupancy(
+      sessions.filter((_, i) => !placed[i].unanswered),
+    );
 
     // Fetches run together: they are independent network calls against
     // different repos, and serializing them made the scan's fixed cost the
@@ -2157,11 +2218,49 @@ export class DaemonServer {
     });
     await Promise.all(toFetch.map((root) => fetchPrune(root)));
 
-    return scanRepos(repoRoots, {
+    const scan = await scanRepos(repoRoots, {
       skipFetch: true,
-      sessionsFor: (path) => byWorktree.get(path) ?? [],
+      sessionsFor,
       openPR: (dir, branch) => cachedOpenPR(this.prResolver.get(dir, branch)),
     });
+    if (unplaced.length === 0) return scan;
+    console.warn(
+      `ccmux: git did not answer for ${unplaced.map((place) => place.cwd).join(", ")}, ` +
+        `so no worktree is offered for removal until it does`,
+    );
+    // Classified all the same, so each row still says why it is not offered.
+    return {
+      candidates: [],
+      skipped: [
+        ...scan.skipped,
+        ...scan.candidates.map(({ path, repoRoot, branch }) => ({
+          path,
+          repoRoot,
+          branch,
+          reason: OCCUPANCY_UNKNOWN_REASON,
+        })),
+      ],
+      open: scan.open,
+    };
+  }
+
+  /**
+   * Each session's directory and what git says of it NOW, for a decision
+   * (the prune gate) rather than a row: a cached timeout is skipped and git
+   * asked again, as `requireGitInfo` does, and a session git still gives no
+   * answer for is marked `unanswered` rather than read as being in no
+   * checkout. The directory is the one enrichment asks about.
+   */
+  private placeSessions(
+    sessions: readonly Session[],
+  ): Promise<Array<GitLookup & { cwd: string }>> {
+    const paneCache = this.getPaneCache();
+    return Promise.all(
+      sessions.map(async (session) => {
+        const cwd = this.effectiveCwd(session, paneCache);
+        return { cwd, ...(await this.lookupGitInfo(cwd, true)) };
+      }),
+    );
   }
 
   private async handleWorktreeCounts(
