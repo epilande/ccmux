@@ -46,6 +46,7 @@ import {
   readSymlinkDirectories,
   readSymlinkDirectoriesAsync,
   readDirtyState,
+  readPipe,
   readUpstreamStates,
   resolveBaseRefs,
   resolvePhysicalPath,
@@ -453,9 +454,17 @@ export const ghPRStateLookup: PRStateLookup = async (
     // Killed rather than left behind: a scan that has given up on this repo
     // (the signal) or a `gh` past its own bound must not outlive the answer
     // it was started for. Read-only, so a kill loses nothing.
+    //
+    // The bound covers the OUTPUT as well as the exit, read together: a
+    // `gh` can exit while a child it left behind still holds stdout open,
+    // and a read awaited after the exit would then outlive both bounds.
+    // Stopping cancels the reader as well as killing the process, as the
+    // bounded git runner does (`readPipe`).
     let stopped: string | null = null;
+    const reading = new AbortController();
     const stop = (why: string) => () => {
       stopped ??= why;
+      reading.abort();
       try {
         proc.kill("SIGKILL");
       } catch {
@@ -472,8 +481,12 @@ export const ghPRStateLookup: PRStateLookup = async (
             timeoutMs,
           );
     let exitCode: number;
+    let output: string;
     try {
-      exitCode = await proc.exited;
+      [exitCode, output] = await Promise.all([
+        proc.exited,
+        readPipe(proc.stdout, reading.signal),
+      ]);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
@@ -485,7 +498,7 @@ export const ghPRStateLookup: PRStateLookup = async (
 
     let rows: GhPRRow[];
     try {
-      rows = (await new Response(proc.stdout).json()) as GhPRRow[];
+      rows = JSON.parse(output) as GhPRRow[];
     } catch (err) {
       return failed(
         `gh pr list did not return valid JSON: ${errorMessage(err)}`,
@@ -702,6 +715,10 @@ export async function scanRepo(
   const entries = await listWorktrees(repoRoot, git);
   const linked = entries.filter((e) => !e.isMain && !e.bare);
   if (linked.length === 0) return { candidates, skipped, open };
+  // An abandoned scan starts nothing new, filesystem reads included, and
+  // every await is a point it may have been abandoned at. Its result is not
+  // used, so stopping here is all it takes.
+  if (deps.signal?.aborted) return { candidates, skipped, open };
 
   // One network call per repo, not per worktree: this is what turns a branch
   // deleted on GitHub into a locally visible `[gone]`.
@@ -712,6 +729,7 @@ export async function scanRepo(
     readUpstreamStates(repoRoot, git),
   ]);
   const repoName = basename(repoRoot);
+  if (deps.signal?.aborted) return { candidates, skipped, open };
   // Read once per repo, not per worktree: it is the same file for all of them.
   const setupSymlinks = await readSymlinkDirectoriesAsync(repoRoot);
   // Same reasoning, one step lazier: the remote classification is repo-level
@@ -864,6 +882,7 @@ async function classifyOne(
   // in this worktree as easily as in any other.
   if (deps.unlocated) return skip(deps.unlocated);
 
+  if (deps.signal?.aborted) return {};
   const sessions = deps.sessionsFor?.(await normalizePathAsync(path)) ?? [];
   // A session that HOLDS the worktree whatever the refs or GitHub say, and
   // the three shapes it comes in:
@@ -1083,6 +1102,7 @@ async function buildCandidate(
 ): Promise<PruneCandidate> {
   const dirtyState = await readDirtyState(path, ctx.git, {
     setupSymlinks: ctx.setupSymlinks,
+    signal: ctx.deps.signal,
   });
   return {
     path,
@@ -1099,7 +1119,8 @@ async function buildCandidate(
     ignoredFiles: dirtyState.ignoredFiles,
     ignoredDirs: dirtyState.ignoredDirs,
     branchDeletion: branchDeletionFor(args.reason),
-    adminDir: await readAdminDir(path),
+    // Not read for a scan already abandoned: its answer is discarded.
+    adminDir: ctx.deps.signal?.aborted ? null : await readAdminDir(path),
     sessions: args.sessions,
   };
 }

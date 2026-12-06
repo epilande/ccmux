@@ -220,7 +220,7 @@ export type GitRun = (cwd: string, args: string[]) => Promise<GitResult>;
  */
 /** Read a pipe to the end. Abort cancels the reader so a hung pipe cannot
  *  outlive the deadline that killed git. */
-async function readPipe(
+export async function readPipe(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal,
 ): Promise<string> {
@@ -617,7 +617,12 @@ export interface DirtyState {
 export async function readDirtyState(
   worktreePath: string,
   git: GitRun = runGit,
-  options: { setupSymlinks?: string[] } = {},
+  options: {
+    setupSymlinks?: string[];
+    /** A scan that was abandoned: no `lstat` is started past it, and the
+     *  answer is the unreadable one, which nobody will use anyway. */
+    signal?: AbortSignal;
+  } = {},
 ): Promise<DirtyState> {
   const res = await git(worktreePath, [
     "status",
@@ -626,15 +631,14 @@ export async function readDirtyState(
   ]);
   // An unreadable worktree is reported dirty: refusing to remove something we
   // could not inspect is the safe direction for a destructive action.
-  if (res.exitCode !== 0) {
-    return {
-      dirty: true,
-      modified: 0,
-      untracked: 0,
-      ignoredFiles: [],
-      ignoredDirs: [],
-    };
-  }
+  const unreadable: DirtyState = {
+    dirty: true,
+    modified: 0,
+    untracked: 0,
+    ignoredFiles: [],
+    ignoredDirs: [],
+  };
+  if (res.exitCode !== 0) return unreadable;
 
   const setupSymlinks = new Set(
     (options.setupSymlinks ?? []).map((entry) => entry.replace(/\/+$/, "")),
@@ -652,6 +656,7 @@ export async function readDirtyState(
       if (isCollapsedDirectory(path)) ignoredDirs.push(path);
       else ignoredFiles.push(path);
     } else if (line.startsWith("??")) {
+      if (options.signal?.aborted) return unreadable;
       if (
         await isSetupSymlink(worktreePath, line.slice(3).trim(), setupSymlinks)
       ) {

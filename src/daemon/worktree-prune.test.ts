@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PICKER_PANE_TITLE, SIDEBAR_PANE_TITLE } from "../lib/config";
@@ -4051,6 +4052,17 @@ describe("scanRepos with a git that does not answer", () => {
       if (args[0] === "worktree" && args[1] === "list") await held;
       return runGit(cwd, args);
     };
+    // Filesystem reads count too: the settings files, existence checks and
+    // the like that classification starts after an await.
+    const fsSpies = (["readFile", "stat", "lstat", "realpath"] as const).map(
+      (name) => {
+        const real = fsp[name] as (...args: unknown[]) => Promise<unknown>;
+        return spyOn(fsp, name).mockImplementation(((...args: unknown[]) => {
+          if (expired) startedLate.push(`${name} ${String(args[0])}`);
+          return real(...args);
+        }) as never);
+      },
+    );
 
     const scan = await scanRepos([repo], {
       skipFetch: true,
@@ -4064,6 +4076,7 @@ describe("scanRepos with a git that does not answer", () => {
     expired = true;
     release();
     await Bun.sleep(300);
+    for (const spy of fsSpies) spy.mockRestore();
 
     expect(scan.candidates).toEqual([]);
     expect(startedLate).toEqual([]);
@@ -4112,6 +4125,59 @@ describe("scanRepos with a git that does not answer", () => {
       expect(scan.candidates).toEqual([]);
       const pid = Number(readFileSync(pidFile, "utf-8").trim());
       expect(alive(pid)).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  /** A `gh` first on PATH that leaves a child holding its stdout, then
+   *  exits 0: the exit says done, the pipe never closes until the child does. */
+  function ghLeavingStdoutOpen(): () => void {
+    const bin = join(root, "lingering-gh-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "gh"), "#!/bin/bash\n(sleep 3) &\nexit 0\n", {
+      mode: 0o755,
+    });
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    return () => {
+      process.env.PATH = originalPath;
+    };
+  }
+
+  // The bound covers reading gh's answer, not only waiting for it to exit.
+  it("bounds a gh whose output never ends, not just its exit", async () => {
+    const { wt } = await mergedRepo("open-stdout");
+    const restore = ghLeavingStdoutOpen();
+    try {
+      const started = Date.now();
+      const lookup = await ghPRStateLookup(wt, "feat/open-stdout", undefined, {
+        timeoutMs: 300,
+      });
+
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(lookup.ok).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stops reading gh's output once the scan is abandoned", async () => {
+    const { wt } = await mergedRepo("open-stdout-abort");
+    const restore = ghLeavingStdoutOpen();
+    const abandon = new AbortController();
+    setTimeout(() => abandon.abort(), 300);
+    try {
+      const started = Date.now();
+      const lookup = await ghPRStateLookup(
+        wt,
+        "feat/open-stdout-abort",
+        undefined,
+        { signal: abandon.signal },
+      );
+
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(lookup.ok).toBe(false);
     } finally {
       restore();
     }
