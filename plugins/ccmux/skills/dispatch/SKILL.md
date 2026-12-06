@@ -216,10 +216,10 @@ removal deletes.
   headless on tasks needing interactive approval (notably file writes) while answering
   trivial prompts fine. Fire one throwaway `ccmux invoke <agent> "reply with: ok"` with a
   short `--timeout` first; if it doesn't return cleanly, route the task elsewhere.
-- **The store ages out 5 minutes after an invoke STARTS, not after it finishes** (running
-  invokes never age out), so a long worker can finish and immediately be gone from `list`.
-  If an id disappears and you have its redirect file, **trust the file**. Poll promptly
-  after long invokes and pull `result` quickly for subprocess agents.
+- **The store ages out 5 minutes after an invoke FINISHES** (running invokes never age
+  out), so a poll gap longer than that can miss a worker's terminal state in `list`. If an
+  id disappears and you have its redirect file, **trust the file**. Pull `result` quickly
+  for subprocess agents.
 - **The store is in-memory per daemon.** `ccmux daemon restart` clears all records and
   result files; don't restart mid-orchestration.
 - **`result` is ephemeral.** Per-daemon temp dir, ~5 MiB cap per invoke (truncated beyond),

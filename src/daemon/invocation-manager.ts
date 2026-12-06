@@ -35,7 +35,8 @@ const PRE_START_CANCEL_SWEEP_MS = 30_000;
 
 /**
  * How long a finished `InvocationRecord` lingers in the store before the
- * sweep reaps it. Long enough that a fire-and-poll caller can observe the
+ * sweep reaps it, measured from `finishedAt` so a long run gets the same
+ * observation window as a quick one. Long enough that a fire-and-poll caller can observe the
  * terminal state via `ccmux invoke list` after the invoke returns, short
  * enough that the store stays bounded. Reuses the same purge-on-access +
  * `.unref()` sweep-timer idiom as the cancel-before-start stash.
@@ -80,6 +81,8 @@ export interface InvocationRecord {
   /** Set at finish. From `InvokeSuccess.durationMs` on success, else
    * computed from `startedAt`. */
   durationMs?: number;
+  /** `Date.now()` stamped at finish. Starts the finished-record TTL. */
+  finishedAt?: number;
   /** Native session id when extractable (Claude tmux + OpenCode). */
   sessionId?: string;
   /** tmux pane the invoke landed in (Claude tmux path). Back-filled by
@@ -321,6 +324,7 @@ export class InvocationManager extends EventEmitter {
     // re-create a malformed empty-`agent` record.
     const record = this.records.get(invocationId);
     if (!record) return;
+    record.finishedAt = Date.now();
     if (result.success) {
       record.status = "succeeded";
       record.durationMs = result.durationMs;
@@ -331,7 +335,7 @@ export class InvocationManager extends EventEmitter {
       // non-success kind (timeout included) stays `failed`, disambiguated
       // by `kind`.
       record.status = result.kind === "cancelled" ? "cancelled" : "failed";
-      record.durationMs = Date.now() - startedAt;
+      record.durationMs = record.finishedAt - startedAt;
       record.kind = result.kind;
       if (result.paneId) record.paneId = result.paneId;
     }
@@ -399,8 +403,12 @@ export class InvocationManager extends EventEmitter {
     const cutoff = Date.now() - FINISHED_RECORD_TTL_MS;
     for (const [id, record] of this.records) {
       // Only reap terminal records; a still-running invocation lingers
-      // regardless of age (a 30-minute invoke is legitimate).
-      if (record.status !== "running" && record.startedAt < cutoff) {
+      // regardless of age (a 30-minute invoke is legitimate). The clock
+      // starts at finish, so a long run is not reaped the moment it ends.
+      if (
+        record.status !== "running" &&
+        (record.finishedAt ?? record.startedAt) < cutoff
+      ) {
         this.records.delete(id);
       }
     }

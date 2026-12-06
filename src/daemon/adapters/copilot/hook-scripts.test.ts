@@ -18,9 +18,13 @@ function markerPath(sessionId: string): string {
   return join(root, "session-pids", `copilot-${sessionId}.json`);
 }
 
-async function runEvent(event: string, payload: unknown): Promise<string> {
+async function runEvent(
+  event: string,
+  payload: unknown,
+  env: Record<string, string> = {},
+): Promise<string> {
   const proc = Bun.spawn(["bash", scriptPath, event], {
-    env: { ...process.env, CCMUX_HOME: root },
+    env: { ...process.env, CCMUX_HOME: root, ...env },
     stdin: new Blob([JSON.stringify(payload)]),
     stdout: "pipe",
     stderr: "pipe",
@@ -111,6 +115,36 @@ describe("Copilot hook scripts", () => {
     expect(marker.state).toBe("idle");
     expect(marker.pending_tool).toBeNull();
     expect(marker.permission_context).toBeNull();
+  });
+
+  it("stamps fractional seconds on every marker write", async () => {
+    mkdirSync(join(root, "bin"), { recursive: true });
+    // A `date` stuck in 2001: a whole-second `date +%s` stamp lands outside
+    // each run's window, so the old script fails this every time.
+    writeFileSync(join(root, "bin", "date"), "#!/bin/sh\necho 1000000000\n", {
+      mode: 0o755,
+    });
+    const env = { PATH: `${join(root, "bin")}:${process.env.PATH}` };
+    const runs: Array<[string, Record<string, unknown>, string[]]> = [
+      // Creates the marker.
+      ["prompt", { sessionId: "sess-ts", prompt: "hi" }, ["state_timestamp", "timestamp"]],
+      // Updates the state on an existing marker.
+      ["stop", { sessionId: "sess-ts" }, ["state_timestamp", "timestamp"]],
+      // A late session-start refreshes identity (and `timestamp`) only.
+      ["session-start", { sessionId: "sess-ts", cwd: "/tmp/x" }, ["timestamp"]],
+    ];
+    for (const [event, payload, keys] of runs) {
+      const before = Date.now() / 1000;
+      await runEvent(event, payload, env);
+      // Exclusive bound one ms past the sample: jq's `now` has sub-ms
+      // precision, while Date.now() is floored to the ms it is still in.
+      const after = (Date.now() + 1) / 1000;
+      const marker = JSON.parse(readFileSync(markerPath("sess-ts"), "utf-8"));
+      for (const key of keys) {
+        expect(marker[key]).toBeGreaterThanOrEqual(before);
+        expect(marker[key]).toBeLessThan(after);
+      }
+    }
   });
 
   it("removes the marker on sessionEnd", async () => {

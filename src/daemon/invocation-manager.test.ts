@@ -1103,4 +1103,46 @@ describe("InvocationManager store + finish", () => {
       resetClock();
     }
   });
+
+  it("starts a finished record's TTL when it finishes, not when it started", async () => {
+    const t0 = 1_700_000_000_000;
+    setSystemTime(new Date(t0));
+    try {
+      let release: (r: InvokeResult) => void = () => {};
+      const invoker: Invoker = {
+        kind: "claude-interactive",
+        invoke: () =>
+          new Promise<InvokeResult>((r) => {
+            release = r;
+          }),
+      };
+      const mgr = makeManager({ claude: invoker });
+
+      const pending = mgr.invoke(makeInput("inv_long"));
+      // A 4-minute run: finish() reads the clock at t0 + 4min.
+      setSystemTime(new Date(t0 + 4 * 60_000));
+      release({
+        success: true,
+        invocationId: "inv_long",
+        text: "x",
+        durationMs: 4 * 60_000,
+      });
+      await pending;
+
+      // 6 min after start but only 2 min after finish: still observable.
+      setSystemTime(new Date(t0 + 6 * 60_000));
+      expect(mgr.listInvocations().map((r) => r.invocationId)).toContain(
+        "inv_long",
+      );
+      expect(mgr.getInvocation("inv_long")?.finishedAt).toBe(t0 + 4 * 60_000);
+
+      // Past 5 min since finish: reaped.
+      setSystemTime(new Date(t0 + 9 * 60_000 + 1));
+      expect(mgr.listInvocations().map((r) => r.invocationId)).not.toContain(
+        "inv_long",
+      );
+    } finally {
+      resetClock();
+    }
+  });
 });
