@@ -419,10 +419,11 @@ export interface CreateWorktreeOptions {
     worktreePath: string,
   ) => Promise<{ symlinked: string[]; included: string[] }>;
   /**
-   * The request this is for. Checked once the repo lock is held, before
-   * the first write: a caller that hung up while this waited behind another
-   * spawn's lock gets nothing made. Past that point the creation finishes,
-   * so a checkout is never left half made.
+   * The request this is for. Checked once the repo lock is held and again
+   * before each write that precedes the creation: a caller that hung up
+   * while this waited behind another spawn's lock, or during the reads
+   * after it, gets nothing made. From `git worktree add` on, the creation
+   * finishes, so a checkout is never left half made.
    */
   signal?: AbortSignal;
 }
@@ -887,12 +888,19 @@ export async function createWorktree(
   if (trackedParent) return { ok: false, error: trackedParent };
 
   return withRepoLock(mainRepoRoot, async () => {
-    if (options.signal?.aborted) {
-      return {
-        ok: false as const,
-        error: "the caller hung up before the worktree was created",
-      };
-    }
+    // Asked again before every write that precedes the creation, not only
+    // once the lock is ours: the reads between taking the lock and the
+    // first write are awaits too, and a caller can leave during any of them.
+    // From `git worktree add` on, the creation finishes.
+    const callerLeft = (): { ok: false; error: string } | null =>
+      options.signal?.aborted
+        ? {
+            ok: false,
+            error: "the caller hung up before the worktree was created",
+          }
+        : null;
+    const leftAtLock = callerLeft();
+    if (leftAtLock) return leftAtLock;
     const openIfPresent = async (
       path: string,
     ): Promise<{ ok: true; result: WorktreeCreation } | null> => {
@@ -928,6 +936,8 @@ export async function createWorktree(
       );
       if (!existing.ok) return existing;
       if (existing.worktree) {
+        const left = callerLeft();
+        if (left) return left;
         await ensureWorktreesExcluded(
           mainRepoRoot,
           git,
@@ -952,6 +962,8 @@ export async function createWorktree(
         }));
       const hit = request.reuseExisting(listed);
       if (hit) {
+        const left = callerLeft();
+        if (left) return left;
         await ensureWorktreesExcluded(mainRepoRoot, git, hit.path);
         const opened = await openIfPresent(hit.path);
         if (opened) return opened;
@@ -976,6 +988,8 @@ export async function createWorktree(
     const resolvedPath = resolveWorktreePath(mainRepoRoot, slug, layout);
     if (!resolvedPath.ok) return resolvedPath;
     const path = resolvedPath.path;
+    const leftBeforeExclude = callerLeft();
+    if (leftBeforeExclude) return leftBeforeExclude;
     await ensureWorktreesExcluded(mainRepoRoot, git, path);
 
     // Registered with git already: open it, whatever is on disk.
@@ -1032,6 +1046,8 @@ export async function createWorktree(
       // check above and this line: `rmdir` fails on a directory that gained
       // content in between, where a recursive delete would have taken it. The
       // check stays for the message, since it can say more than an errno can.
+      const leftBeforeClear = callerLeft();
+      if (leftBeforeClear) return leftBeforeClear;
       try {
         await rmdir(path);
       } catch {
@@ -1083,6 +1099,10 @@ export async function createWorktree(
       ? ["worktree", "add", path, branchName]
       : ["worktree", "add", "-b", branchName, path, based.base];
 
+    // The exclude line above is the repo's own idempotent setup, not part of
+    // this worktree, so stopping here still leaves nothing half made.
+    const leftBeforeAdd = callerLeft();
+    if (leftBeforeAdd) return leftBeforeAdd;
     const added = await git(mainRepoRoot, args);
     if (added.exitCode !== 0) {
       return {

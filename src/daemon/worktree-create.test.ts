@@ -1612,6 +1612,48 @@ describe("pickIssueWorktree", () => {
   });
 });
 
+/**
+ * A request's caller can leave at any await between the engine taking the
+ * repo lock and its first write, not only while it queues for the lock.
+ * Each case aborts the request inside the lock, during the first read the
+ * engine makes there, and the engine must still make nothing.
+ */
+describe("createWorktree for a caller that leaves", () => {
+  for (const [label, request] of [
+    ["an explicit name", { name: "left", base: "main" }],
+    ["a derived name", { derivedName: "left" }],
+  ] as const) {
+    it(`makes nothing when the caller leaves inside the lock (${label})`, async () => {
+      const repo = await makeRepo();
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const held = withRepoLock(repo, () => gate);
+      const caller = new AbortController();
+      let inLock = false;
+      const pending = createWorktree(repo, request, {
+        signal: caller.signal,
+        git: (cwd, args) => {
+          // The first git call once the lock is ours: the caller leaves now.
+          if (inLock) caller.abort();
+          return runGit(cwd, args);
+        },
+      });
+      inLock = true;
+      release();
+      await held;
+      const result = await pending;
+
+      expect(result.ok).toBe(false);
+      expect(await git(repo, ["branch", "--list", "left"])).toBe("");
+      expect(existsSync(join(repo, ".claude", "worktrees", "left"))).toBe(
+        false,
+      );
+    });
+  }
+});
+
 describe("createWorktree with a branch override", () => {
   // A `--pr` spawn's directory is named after the PR while its branch has to
   // be the PR's own head ref, so `git push` works out of the box.
