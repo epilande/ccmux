@@ -537,3 +537,247 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(view.rows()).toEqual(["late", "steady"]);
   });
 });
+
+/**
+ * The invariant behind every case above, checked across interleavings
+ * rather than one reproduction at a time: a session frame is a projection of
+ * the daemon's state at the moment it is put on the wire. A frame that mixes
+ * two points in time (one pane's id with another's target), or that is
+ * older than what the daemon already knows (a branch git has since
+ * replaced), breaks it. So does a client that ends up with a different row
+ * set, or different rows, from the daemon once every git read has landed.
+ *
+ * The expected row is computed straight from the session, the pane cache and
+ * the git cache, not through the server's own projection, so the check
+ * cannot pass by comparing a function with itself.
+ */
+describe("SSE frames across random interleavings", () => {
+  type GitAnswer = {
+    branch: string | null;
+    isWorktree: boolean;
+    mainRepoRoot: string | null;
+    worktreeRoot: string | null;
+  };
+  type PropInternals = Internals & {
+    gitInfoCache: Map<string, { info: GitAnswer; expiresAt: number }>;
+    sendFrame(controller: unknown, frame: string): void;
+    initPrefetchMs: number;
+  };
+  type Row = {
+    pane: string | null;
+    target: string | null;
+    branch: string | null;
+    worktreeRoot: string | null;
+    status: string;
+  };
+
+  /** mulberry32: small, seedable, good enough to pick ops. */
+  function rng(seed: number) {
+    let a = seed >>> 0;
+    const next = () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: readonly T[]): T =>
+      items[Math.floor(next() * items.length)]!;
+    return { next, pick };
+  }
+
+  const IDS = ["r0", "r1", "r2", "r3"] as const;
+  const STATUSES = ["idle", "working", "waiting"] as const;
+  const PANES = new Map<
+    string,
+    { paneId: string; currentPath: string; target: string }
+  >([
+    ["%1", { paneId: "%1", currentPath: "/tmp/prop/a", target: "w:1.0" }],
+    ["%2", { paneId: "%2", currentPath: "/tmp/prop/a", target: "w:2.0" }],
+    ["%3", { paneId: "%3", currentPath: "/tmp/prop/b", target: "w:3.0" }],
+    ["%4", { paneId: "%4", currentPath: "/tmp/prop/c", target: "w:4.0" }],
+  ]);
+  const HOME_CWD = "/tmp/prop/home";
+
+  async function run(seed: number) {
+    const { next, pick } = rng(seed);
+    const daemon = startDaemon();
+    const internals = daemon.internals as unknown as PropInternals;
+    const manager = daemon.manager;
+    internals.getPaneCache = () => PANES;
+    internals.initPrefetchMs = 0;
+
+    // git, one deferred read per spawn, answered in whatever order the ops pick.
+    const pending: { cwd: string; resolve: (info: GitAnswer) => void }[] = [];
+    const version = new Map<string, number>();
+    internals.readGitInfo = (cwd: string) =>
+      new Promise<GitAnswer>((resolve) => pending.push({ cwd, resolve }));
+    const answer = (index: number) => {
+      const [read] = pending.splice(index, 1);
+      if (!read) return;
+      // Sometimes the same answer again, which must change nothing.
+      const n = (version.get(read.cwd) ?? 0) + (next() < 0.75 ? 1 : 0);
+      version.set(read.cwd, n);
+      read.resolve({
+        branch: `${read.cwd.split("/").pop()}#${n}`,
+        isWorktree: false,
+        mainRepoRoot: read.cwd,
+        worktreeRoot: read.cwd,
+      });
+    };
+
+    const expected = (id: string): Row | null => {
+      const session = manager.getSession(id);
+      if (!session) return null;
+      const pane = session.tmuxPane ? PANES.get(session.tmuxPane) : undefined;
+      const git = internals.gitInfoCache.get(pane?.currentPath ?? session.cwd);
+      return {
+        pane: session.tmuxPane,
+        target: pane?.target ?? null,
+        branch: git?.info.branch ?? session.gitBranch,
+        worktreeRoot: git?.info.worktreeRoot ?? null,
+        status: session.status,
+      };
+    };
+    const rowOf = (s: EnrichedSession): Row => ({
+      pane: s.tmuxPane,
+      target: s.tmuxTarget,
+      branch: s.gitBranch,
+      worktreeRoot: s.worktreeRoot,
+      status: s.status,
+    });
+
+    // Every frame, init included, checked as it goes on the wire.
+    const ops: string[] = [];
+    const violations: string[] = [];
+    const send = internals.sendFrame.bind(internals);
+    internals.sendFrame = (controller, frame) => {
+      const event = JSON.parse(frame.slice("data: ".length)) as SSEEvent;
+      const rows =
+        event.type === "init"
+          ? event.sessions
+          : event.type === "session_created" || event.type === "session_updated"
+            ? [event.session]
+            : [];
+      for (const row of rows) {
+        const want = expected(row.id);
+        const got = rowOf(row);
+        if (JSON.stringify(want) !== JSON.stringify(got)) {
+          violations.push(
+            `after op ${ops.length} (${ops.at(-1) ?? "start"}): ${event.type} ${row.id} sent ${JSON.stringify(got)}, state is ${JSON.stringify(want)}`,
+          );
+        }
+      }
+      send(controller, frame);
+    };
+
+    const clients: Awaited<ReturnType<typeof connect>>[] = [];
+    const yieldOnce = () => new Promise((r) => setTimeout(r, 0));
+
+    for (let step = 0; step < 40; step++) {
+      const id = pick(IDS);
+      const present = manager.getSession(id) !== undefined;
+      const roll = next();
+      if (roll < 0.14) {
+        if (present) {
+          ops.push(`remove ${id}`);
+          manager.removeSession(id);
+        } else {
+          ops.push(`create ${id}`);
+          manager.createSession(
+            id,
+            `/tmp/prop/logs/${id}.jsonl`,
+            "claude",
+            HOME_CWD,
+          );
+        }
+      } else if (roll < 0.3 && present) {
+        const status = pick(STATUSES);
+        ops.push(`status ${id} ${status}`);
+        manager.updateSession(id, { status });
+      } else if (roll < 0.46 && present) {
+        const pane = pick([...PANES.keys(), null]);
+        ops.push(`move ${id} ${pane}`);
+        manager.setTmuxPane(id, pane);
+      } else if (roll < 0.66 && pending.length > 0) {
+        const index = Math.floor(next() * pending.length);
+        ops.push(`git answers ${pending[index]!.cwd}`);
+        answer(index);
+      } else if (roll < 0.72 && internals.gitInfoCache.size > 0) {
+        const cwd = pick([...internals.gitInfoCache.keys()]);
+        ops.push(`git cache expires ${cwd}`);
+        internals.gitInfoCache.get(cwd)!.expiresAt = 0;
+      } else if (roll < 0.8 && present) {
+        const row = expected(id)!;
+        const session = manager.getSession(id)!;
+        const cwd = session.tmuxPane
+          ? PANES.get(session.tmuxPane)!.currentPath
+          : session.cwd;
+        ops.push(`PR refresh ${cwd} ${row.branch}`);
+        void internals.onBranchPRsChanged(cwd, row.branch ?? "");
+      } else if (roll < 0.86 && clients.length < 2) {
+        ops.push("connect");
+        const client = await connect(internals);
+        cleanups.push(client.close);
+        clients.push(client);
+      } else {
+        ops.push("yield");
+        await yieldOnce();
+      }
+    }
+
+    // Let every git read land, including the refreshes that landing triggers.
+    for (let round = 0; round < 50; round++) {
+      while (pending.length > 0) answer(0);
+      await yieldOnce();
+      if (pending.length === 0) {
+        await yieldOnce();
+        if (pending.length === 0) break;
+      }
+    }
+    await settle();
+
+    const failures = [...violations];
+    const want = Object.fromEntries(
+      manager.getSessions().map((s) => [s.id, expected(s.id)]),
+    );
+    clients.forEach((client, n) => {
+      const store = createTUIStore({ onPersistState: () => {} });
+      for (const event of client.events) {
+        dispatchSSEEvent(event, {
+          onInit: (sessions) => store.actions.setSessions(sessions),
+          onSessionCreated: (s) => store.actions.addSession(s),
+          onSessionUpdated: (s) => store.actions.updateSession(s),
+          onSessionRemoved: (rowId) => store.actions.removeSession(rowId),
+          onConnectionStateChange: () => {},
+          onError: () => {},
+        });
+      }
+      const got = Object.fromEntries(
+        store.state.sessions.map((s) => [s.id, rowOf(s)]),
+      );
+      const canonical = (rows: Record<string, unknown>) =>
+        JSON.stringify(
+          Object.entries(rows).sort(([a], [b]) => a.localeCompare(b)),
+        );
+      if (canonical(got) !== canonical(want)) {
+        failures.push(
+          `client ${n} ends with ${JSON.stringify(got)}, daemon has ${JSON.stringify(want)}`,
+        );
+      }
+    });
+    return { failures, ops };
+  }
+
+  it("never puts a mixed or older row on the wire, and every client converges", async () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const { failures, ops } = await run(seed);
+      if (failures.length > 0) {
+        throw new Error(
+          `seed ${seed} failed:\n${failures.slice(0, 5).join("\n")}\nops: ${ops.join("; ")}`,
+        );
+      }
+      while (cleanups.length) await cleanups.pop()!();
+    }
+  });
+});
