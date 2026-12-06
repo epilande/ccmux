@@ -339,23 +339,6 @@ function worktreeSessionsByRoot(
 interface SSEClient {
   id: string;
   controller: ReadableStreamDefaultController<string>;
-  /**
-   * Frames broadcast while this client's `init` is still being built, held
-   * so they reach it AFTER the snapshot they postdate. Heartbeats are never
-   * held, and past `INIT_BACKLOG_LIMIT` frames the client is ended instead.
-   * Absent once `init` is sent, and from then on frames go straight to the
-   * controller. See `handleSSE`. Only frames this client is to get at all are
-   * held (see `snapshotStamp`), so the replay is the buffer as it stands.
-   */
-  pending?: string[];
-  /**
-   * The stamp taken with this client's snapshot, for the connection's whole
-   * life. A session frame whose enrichment started before it describes the
-   * row as it was before the snapshot did, so this client never gets it,
-   * whether it arrives while `init` is pending or after. A client without
-   * one gets every frame.
-   */
-  snapshotStamp?: number;
 }
 
 /** Function to get the current pane cache from the daemon */
@@ -419,6 +402,15 @@ const UNKNOWN_GIT_INFO: GitInfo = {
   worktreeRoot: null,
 };
 
+function sameGitInfo(a: GitInfo, b: GitInfo): boolean {
+  return (
+    a.branch === b.branch &&
+    a.isWorktree === b.isWorktree &&
+    a.mainRepoRoot === b.mainRepoRoot &&
+    a.worktreeRoot === b.worktreeRoot
+  );
+}
+
 /**
  * `git rev-parse` echoes an option it doesn't understand back as a literal
  * output line AND exits 0, so an older git (or a shim that drops unknown
@@ -432,11 +424,13 @@ function isEchoedFlag(line: string): boolean {
 
 const GIT_INFO_CACHE_TTL_MS = 30_000;
 /**
- * How many state frames a client still waiting for its `init` may have held
- * before its stream is closed instead. Past this the client is better served
- * reconnecting for a fresh `init` than replaying a backlog.
+ * How long a connecting client's `init` waits for git to answer for the
+ * cwds it has never seen. Past this, `init` goes out with those rows' log
+ * facts, and each fills in when its git lands (`onGitInfoChanged`). A
+ * latency choice, not a correctness one: nothing about ordering depends on
+ * it, and a git that never answers costs a client this long, once.
  */
-const INIT_BACKLOG_LIMIT = 1_000;
+const INIT_GIT_PREFETCH_MS = 3_000;
 /** How often to sweep visible sessions' (cwd, branch) keys through the
  *  PR resolver. Sweeps are cheap (cache reads that never spawn git; only
  *  expired PR keys spawn gh), and worst-case PR staleness = resolver TTL +
@@ -672,40 +666,17 @@ export class DaemonServer {
   private getAgentByType: AgentLookup;
   private visibleSessions = new Set<string>();
   /**
-   * Orders every session frame's enrichment against the others and against
-   * each connecting client's snapshot. One counter for all rows, so a row
-   * that is removed and comes back never reuses a stamp.
-   *
-   * Two rules hang off it. A row's frame goes out only if nothing for the
-   * row began after it has started (an event, a rebroadcast) or gone out (a
-   * PR refresh) since: `rowStamps`. And a client gets a frame only if it
-   * began at or after that client's snapshot: `broadcastEvent`, before it
-   * holds or sends.
-   */
-  private frameSeq = 0;
-  /** Each visible row's newest stamp: of the event or rebroadcast that last
-   *  started for it, or the PR refresh that last went out. Only a frame
-   *  holding it may still be sent (see `rowFrame`, `onBranchPRsChanged`). */
-  private rowStamps = new Map<string, number>();
-  /** Visible rows whose `session_created` has not gone out yet. Whichever of
-   *  the row's frames is first to be sent carries it. */
-  private createOwed = new Set<string>();
-  /** The stamp a session frame's enrichment started at, keyed by the frame
-   *  so `broadcastEvent` keeps its shape. A frame not in it (a removal, any
-   *  non-session event) goes to every client. */
-  private frameStamps = new WeakMap<SSEEvent, number>();
-  /**
    * Last NORMALIZED pane-title summary broadcast for each visible session, so
    * `syncPaneSummaries` can tell a real change from the churn around it.
    * Keyed by session id, cleared wherever `visibleSessions` is.
    *
    * The one invariant: the value recorded here equals what was last put ON
    * THE WIRE for that session. Three writers keep it, each satisfying that
-   * differently. `recordBroadcast` runs before the enrich on the session-event
-   * arms and in `rebroadcastSession`, reading the same pane cache the enrich
-   * will. `onBranchPRsChanged` records after its await, straight off
-   * `enriched.summary`, because its send is conditional. `syncPaneSummaries`
-   * records the value it just compared.
+   * differently. `recordBroadcast` runs on the session-event arms and in
+   * `rebroadcastSession`, in the same tick as the projection it ships.
+   * `onBranchPRsChanged` records straight off the projected summary, because
+   * its send is conditional. `syncPaneSummaries` records the value it just
+   * compared.
    *
    * The per-client `init` snapshot is deliberately NOT recorded: it reaches
    * one new client, and recording off it would suppress the broadcast the
@@ -721,8 +692,8 @@ export class DaemonServer {
   private warnedAboutGitFlags = false;
   /** Coalesces concurrent lookups for one cwd onto a single git spawn. */
   private gitInfoInflight = new Map<string, Promise<GitInfo>>();
-  /** {@link INIT_BACKLOG_LIMIT}; an instance field so tests can shrink it. */
-  private initBacklogLimit = INIT_BACKLOG_LIMIT;
+  /** {@link INIT_GIT_PREFETCH_MS}; an instance field so tests can set it. */
+  private initPrefetchMs = INIT_GIT_PREFETCH_MS;
   /** `/repo-facts` caller directories resolved to a main checkout root. */
   private repoFactsRootCache = new Map<
     string,
@@ -906,13 +877,15 @@ export class DaemonServer {
         console.log(
           `handoff: queued handoff from ${record.fromSessionId} to ${record.toSessionId} expired undelivered`,
         );
-        void this.rebroadcastSession(record.toSessionId);
+        this.rebroadcastSession(record.toSessionId);
       },
     });
 
-    // Listen for session changes
-    this.sessionManager.on("change", async (event: SessionEvent) => {
-      const sseEvent = await this.sessionEventToSSE(event);
+    // Listen for session changes. Synchronous end to end: the frame is
+    // projected from the state this event left, in the same tick, so frames
+    // reach clients in the order the state changed (see `projectSession`).
+    this.sessionManager.on("change", (event: SessionEvent) => {
+      const sseEvent = this.sessionEventToSSE(event);
       if (sseEvent) this.broadcastEvent(sseEvent);
     });
 
@@ -939,7 +912,7 @@ export class DaemonServer {
     // without waiting for their next organic event.
     this.prResolver = new PRResolver({
       onChange: (cwd, branch) => {
-        void this.onBranchPRsChanged(cwd, branch);
+        this.onBranchPRsChanged(cwd, branch);
       },
     });
   }
@@ -1002,46 +975,26 @@ export class DaemonServer {
     return paneInfo?.currentPath ?? session.cwd;
   }
 
-  private async onBranchPRsChanged(cwd: string, branch: string) {
+  private onBranchPRsChanged(cwd: string, branch: string): void {
     const timestamp = new Date().toISOString();
     const paneCache = this.getPaneCache();
     for (const session of this.sessionManager.getSessions()) {
       if (!this.visibleSessions.has(session.id)) continue;
-      // Cheap synchronous pre-filter on cwd before paying for the enrich:
-      // on a cold cache this handler fires once per changed key, so
-      // enriching every visible session here is sessions × keys calls.
+      // Cheap pre-filter on cwd before projecting: on a cold cache this
+      // handler fires once per changed key, so projecting every visible
+      // session here is sessions × keys calls.
       if (this.effectiveCwd(session, paneCache) !== cwd) continue;
-      // A stamp of its own, but not the row's yet: this send is conditional,
-      // and taking the row's stamp now would make a pending event's frame
-      // stale even when this one then sends nothing. It becomes the row's
-      // only once the frame goes out, below.
-      const stamp = ++this.frameSeq;
-      const enriched = await this.enrichSession(session);
-      // A removal can land during that await, and it clears both sets. Re-read
-      // rather than trusting the pre-await check: otherwise the set below
-      // re-inserts a key nothing ever reaps (the sync iterates visible
-      // sessions only) and the send announces a session that is already gone.
-      if (!this.visibleSessions.has(session.id)) continue;
-      // Something newer for the row started or went out meanwhile, or its
-      // create has not gone out yet: either one carries this PR, and a lone
-      // update would be stale or ignored.
-      if ((this.rowStamps.get(session.id) ?? 0) > stamp) continue;
-      if (this.createOwed.has(session.id)) continue;
-      if (enriched.gitBranch !== branch) continue;
-      // Recorded off the enriched value rather than through
+      const projected = this.projectSession(session);
+      if (projected.gitBranch !== branch) continue;
+      // Recorded off the projected value rather than through
       // `recordBroadcast`: the send is conditional, and a session this loop
       // skips must keep whatever the last real broadcast told the clients.
-      this.lastPaneSummary.set(session.id, enriched.summary);
-      // Going out, so a result for the row that began before this one is
-      // older than what clients are about to see, and must not follow it.
-      this.rowStamps.set(session.id, stamp);
-      const frame: SSEEvent = {
+      this.lastPaneSummary.set(session.id, projected.summary);
+      this.broadcastEvent({
         type: "session_updated",
         timestamp,
-        session: enriched,
-      };
-      this.frameStamps.set(frame, stamp);
-      this.broadcastEvent(frame);
+        session: projected,
+      });
     }
   }
 
@@ -1074,12 +1027,19 @@ export class DaemonServer {
   private async resolveGitInfo(cwd: string): Promise<GitInfo> {
     try {
       const info = await this.readGitInfo(cwd);
+      const previous = this.gitInfoCache.get(cwd)?.info;
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
         info,
         expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS,
       });
+      // Rows projected before this answer (cold, or stale) carry what the
+      // cache held then. Compared, so the TTL refresh of an unchanged answer
+      // does not re-broadcast the whole cwd every 30s.
+      if (!previous || !sameGitInfo(previous, info)) {
+        this.onGitInfoChanged(cwd, previous, info);
+      }
       return info;
     } catch {
       return UNKNOWN_GIT_INFO;
@@ -1208,23 +1168,72 @@ export class DaemonServer {
     return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
   }
 
+  /**
+   * A session as its SSE frames carry it, projected from what the daemon
+   * holds right now, with no I/O and no await. Every session frame (`init`
+   * rows, `session_created`, `session_updated`) is built here in the same
+   * tick it is sent, so a frame can never mix two points in time, and frames
+   * reach clients in the order the state changed: a removal cannot be
+   * overtaken by its row's create, nor a pane move by the pane it left.
+   *
+   * Git is read from the cache, an expired entry included (a branch rarely
+   * changes inside the TTL, and stale beats waiting). A missing or expired
+   * entry starts one coalesced refresh, and the answer re-broadcasts every
+   * visible row in that cwd when it changes (`onGitInfoChanged`). Until a cwd
+   * has ever been answered, its rows carry the session's own log facts.
+   */
+  private projectSession(session: Readonly<Session>): EnrichedSession {
+    const paneInfo = this.paneOf(session);
+    const cwd = paneInfo?.currentPath ?? session.cwd;
+    const cached = this.gitInfoCache.get(cwd);
+    if (!cached || cached.expiresAt <= Date.now()) void this.getGitInfo(cwd);
+    return this.composeSession(session, paneInfo, cached?.info);
+  }
+
+  /**
+   * A session with git's answer for where it lives, for the HTTP endpoints
+   * that read worktree and repo facts off it. Waits for git as main always
+   * has, and projects against the pane read before that wait, so the answer
+   * is about the cwd it was asked for.
+   */
   private async enrichSession(
     session: Session,
     localOnly = false,
   ): Promise<EnrichedSession> {
-    const paneCache = this.getPaneCache();
-    const paneInfo = session.tmuxPane ? paneCache.get(session.tmuxPane) : null;
+    const paneInfo = this.paneOf(session);
+    const gitInfo = await this.getGitInfo(paneInfo?.currentPath ?? session.cwd);
+    return this.composeSession(session, paneInfo, gitInfo, localOnly);
+  }
+
+  private paneOf(session: Readonly<Session>): TmuxPane | null {
+    return session.tmuxPane
+      ? (this.getPaneCache().get(session.tmuxPane) ?? null)
+      : null;
+  }
+
+  /**
+   * The wire shape of a session, from its pane and git's answer for the cwd
+   * that pane is in. `gitInfo` undefined means git has never answered for
+   * that cwd: the row carries the session's own branch and project, and
+   * nothing walks the filesystem for it, since a cwd git has not answered
+   * for may sit on a mount that is not answering either.
+   */
+  private composeSession(
+    session: Readonly<Session>,
+    paneInfo: TmuxPane | null,
+    gitInfo: GitInfo | undefined,
+    localOnly = false,
+  ): EnrichedSession {
     const tmuxTarget = paneInfo?.target ?? null;
     const paneCwd = paneInfo?.currentPath ?? null;
-    const effectiveCwd = this.effectiveCwd(session, paneCache);
-    const gitInfo = await this.getGitInfo(effectiveCwd);
-    const gitBranch = gitInfo.branch ?? session.gitBranch;
+    const effectiveCwd = paneCwd ?? session.cwd;
+    const facts = this.gitFacts(session, effectiveCwd, gitInfo);
     // Synchronous cache read; the resolver refreshes in the background and
     // onBranchPRsChanged re-broadcasts when a lookup lands a new value.
     const branchPRs =
       localOnly || !this.headerPR
         ? null
-        : this.prResolver.get(effectiveCwd, gitBranch);
+        : this.prResolver.get(effectiveCwd, facts.gitBranch);
     // Derived exactly like tmuxTarget, off the same paneInfo: a Claude
     // invoke runs inside a `ccmux-invoke-<id>` detached session, so the
     // pane's sessionName carries the invocation id. No cold-cache
@@ -1246,6 +1255,43 @@ export class DaemonServer {
       paneCwd,
       paneTitle: paneInfo?.paneTitle ?? null,
       summary: paneSummaryOf(session, paneInfo),
+      ...facts,
+      branchPRs,
+      originInvocationId,
+      ...(queued
+        ? {
+            pendingHandoff: {
+              fromSessionId: queued.fromSessionId,
+              queuedAt: new Date(queued.queuedAt).toISOString(),
+            },
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * What a row shows that git decides, for the cwd it lives in. `gitInfo`
+   * undefined (git has never answered there) gives the session's own branch
+   * and project.
+   */
+  private gitFacts(
+    session: Readonly<Session>,
+    effectiveCwd: string,
+    gitInfo: GitInfo | undefined,
+  ): Pick<
+    EnrichedSession,
+    "project" | "gitBranch" | "isWorktree" | "mainRepoRoot" | "worktreeRoot"
+  > {
+    if (!gitInfo) {
+      return {
+        project: session.project,
+        gitBranch: session.gitBranch,
+        isWorktree: false,
+        mainRepoRoot: null,
+        worktreeRoot: null,
+      };
+    }
+    return {
       // One read, one answer: when git resolved this cwd, the repo name is
       // the main checkout's basename from that SAME read, so `project` and
       // the worktree facts below cannot contradict each other.
@@ -1265,20 +1311,10 @@ export class DaemonServer {
         deriveProject(effectiveCwd, session.project, {
           homeDir: this.homeDir,
         }),
-      gitBranch,
+      gitBranch: gitInfo.branch ?? session.gitBranch,
       isWorktree: gitInfo.isWorktree,
       mainRepoRoot: gitInfo.mainRepoRoot,
       worktreeRoot: gitInfo.worktreeRoot,
-      branchPRs,
-      originInvocationId,
-      ...(queued
-        ? {
-            pendingHandoff: {
-              fromSessionId: queued.fromSessionId,
-              queuedAt: new Date(queued.queuedAt).toISOString(),
-            },
-          }
-        : {}),
     };
   }
 
@@ -1288,17 +1324,47 @@ export class DaemonServer {
    * about it (a handoff queued, delivered or expired), where no
    * `SessionManager` event is coming.
    */
-  private async rebroadcastSession(sessionId: string): Promise<void> {
+  private rebroadcastSession(sessionId: string): void {
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !this.visibleSessions.has(sessionId)) return;
-    // Stamped like an event: it reads the row's current state, so anything
-    // still enriching for the row is older than what this will send.
-    const stamp = this.stampRow(sessionId);
-    const timestamp = new Date().toISOString();
     this.recordBroadcast(session);
-    const enriched = await this.enrichSession(session);
-    const frame = this.rowFrame(sessionId, stamp, timestamp, enriched);
-    if (frame) this.broadcastEvent(frame);
+    this.broadcastEvent({
+      type: "session_updated",
+      timestamp: new Date().toISOString(),
+      session: this.projectSession(session),
+    });
+  }
+
+  /**
+   * git answered something new for `cwd`: re-send every visible row there
+   * that the answer changes, so rows projected from a cold or stale cache
+   * catch up. What clients hold for such a row was projected from
+   * `previous`, so a row whose git facts come out the same either way (a
+   * "not a repository" for a row already showing its own log facts) is left
+   * alone. The git counterpart of `onBranchPRsChanged`.
+   */
+  private onGitInfoChanged(
+    cwd: string,
+    previous: GitInfo | undefined,
+    next: GitInfo,
+  ): void {
+    for (const session of this.sessionManager.getSessions()) {
+      if (!this.visibleSessions.has(session.id)) continue;
+      const paneInfo = this.paneOf(session);
+      if ((paneInfo?.currentPath ?? session.cwd) !== cwd) continue;
+      const before = this.gitFacts(session, cwd, previous);
+      const after = this.gitFacts(session, cwd, next);
+      if (
+        before.project === after.project &&
+        before.gitBranch === after.gitBranch &&
+        before.isWorktree === after.isWorktree &&
+        before.mainRepoRoot === after.mainRepoRoot &&
+        before.worktreeRoot === after.worktreeRoot
+      ) {
+        continue;
+      }
+      this.rebroadcastSession(session.id);
+    }
   }
 
   /**
@@ -1307,16 +1373,11 @@ export class DaemonServer {
    * this funnel a turn that ends by changing status and title together
    * broadcast twice, once on the event and once on the next scan.
    *
-   * Used by the sends whose enriched session is unconditional: the three
-   * session-event arms and `rebroadcastSession`. It is called BEFORE the
-   * enrich each of those awaits, which is what makes it exact rather than
-   * merely close. `enrichSession` reads git, whose cache expires in 30s, so a
-   * send can resolve a whole `git` spawn later than the `syncPaneSummaries`
-   * at the end of the very same scan, and recording after that await would
-   * record a summary read from a later tick's pane cache. Recording before it
-   * lands the value the enrich itself will ship, since both read the pane
-   * cache in this tick. See `lastPaneSummary` for the invariant and for how
-   * the other two writers meet it.
+   * Used by the sends whose projected session is unconditional: the three
+   * session-event arms and `rebroadcastSession`. Exact, because it reads the
+   * pane cache in the same tick as the projection it accompanies. See
+   * `lastPaneSummary` for the invariant and for how the other two writers
+   * meet it.
    */
   private recordBroadcast(session: Session): void {
     const paneCache = this.getPaneCache();
@@ -1372,7 +1433,7 @@ export class DaemonServer {
       const previous = this.lastPaneSummary.get(session.id) ?? null;
       this.lastPaneSummary.set(session.id, summary);
       if (had && previous !== summary) {
-        void this.rebroadcastSession(session.id);
+        this.rebroadcastSession(session.id);
       }
     }
   }
@@ -3955,7 +4016,7 @@ export class DaemonServer {
       text,
       truncated,
     });
-    void this.rebroadcastSession(target.id);
+    this.rebroadcastSession(target.id);
     // The live status, not the snapshot this handoff was resolved against:
     // the caller can reach here from the idle path too, when the target
     // turned over mid-request.
@@ -4272,7 +4333,7 @@ export class DaemonServer {
         `handoff: dropped queued handoff ${record.fromSessionId} -> ${sessionId}: ${result.error}`,
       );
     }
-    await this.rebroadcastSession(sessionId);
+    this.rebroadcastSession(sessionId);
   }
 
   /**
@@ -4382,82 +4443,55 @@ export class DaemonServer {
    * Handle SSE connection.
    *
    * The client replaces its whole list on `init`, so `init` must be the
-   * first state frame it sees (heartbeats are transport and may precede it)
-   * and every later frame must postdate its snapshot.
-   * Enriching the snapshot is async (git, PR lookups) and slowest on a
-   * just-restarted daemon, exactly when every sidebar reconnects while the
-   * first scans are still creating and removing rows. So the client is
-   * registered and the snapshot taken in the same synchronous step, with a
-   * `pending` buffer that `broadcastEvent` fills meanwhile; once the
-   * enrichment lands, `init` and then the buffer are sent with no await in
-   * between. Sending a change ahead of `init` let the older snapshot wipe a
-   * created row (which no later `session_updated` brings back, since the
-   * client ignores an unknown id) or resurrect a removed one, and
-   * registering after `init` would simply miss those changes.
+   * first state frame it sees and every later frame must postdate it.
+   * Registering the client, reading the snapshot and sending `init` are
+   * therefore one synchronous step: nothing can be broadcast between them,
+   * so a change either is in `init` or follows it. Before that step the
+   * client is not registered at all, and needs no buffer.
    *
-   * The buffer is capped at {@link INIT_BACKLOG_LIMIT} frames. A client that
-   * hits the cap, or whose enrichment fails, is dropped and its stream
-   * closed: it reconnects and gets a fresh `init` rather than a backlog.
+   * The only wait is for git, and it comes first and is bounded
+   * ({@link INIT_GIT_PREFETCH_MS}): on a just-restarted daemon every sidebar
+   * reconnects to a cold git cache at once, and rows sent before git answers
+   * carry log facts until it does. A git that never answers costs the client
+   * that bound, once.
    */
   private handleSSE(): Response {
     const clientId = crypto.randomUUID();
+    let cancelled = false;
 
     const stream = new ReadableStream<string>({
       start: async (controller) => {
-        const client: SSEClient = {
-          id: clientId,
-          controller,
-          pending: [],
-          snapshotStamp: ++this.frameSeq,
-        };
-        this.sseClients.set(clientId, client);
+        await this.prefetchGitInfo();
+        // Gone while git was answering: never registered, nothing to undo.
+        if (cancelled) return;
 
-        // Everything `init` carries is read here, in the same tick as the
-        // registration, so it is one point in time and every buffered frame
-        // is strictly newer. Pane-matched + background (paneless) sessions.
+        // From here to the send, one synchronous step.
+        this.sseClients.set(clientId, { id: clientId, controller });
+
+        // Send init event with pane-matched + background (paneless) sessions
         const matched = this.sessionManager
           .getSessions()
           .filter((s) => isVisibleSession(s));
         for (const s of matched) this.visibleSessions.add(s.id);
-        const activePaneId = this.lastActivePaneId;
-        // Snapshot of active + recently-finished invocations so a client
-        // (re)connecting after a missed `invocation_finished` can reconcile
-        // its synthetic rows and in-flight count against daemon truth.
-        const invocations = this.invocationManager
-          .listInvocations()
-          .map((r) => ({ invocationId: r.invocationId, status: r.status }));
-        // Carried on init so a client joining mid-degradation banners it
-        // immediately, without waiting for the next transition broadcast.
-        const health = this.getScanHealth();
-
-        let sessions: EnrichedSession[];
-        try {
-          sessions = await this.enrichSessions(matched);
-        } catch (error) {
-          // Without an `init` this client would buffer forever.
-          console.error("SSE init enrichment failed:", error);
-          this.endClient(client);
-          return;
-        }
-        // Gone while enriching: disconnected (`cancel` dropped it) or ended
-        // by the backlog cap.
-        if (this.sseClients.get(clientId) !== client) return;
-
-        this.sendToClient(controller, {
+        const initEvent: SSEEvent = {
           type: "init",
           timestamp: new Date().toISOString(),
-          sessions,
-          activePaneId,
-          invocations,
-          health,
-        });
-        // Already only what this client is to get: `broadcastEvent` decided
-        // that before holding it.
-        const pending = client.pending ?? [];
-        client.pending = undefined;
-        for (const frame of pending) this.sendFrame(controller, frame);
+          sessions: matched.map((s) => this.projectSession(s)),
+          activePaneId: this.lastActivePaneId,
+          // Snapshot of active + recently-finished invocations so a client
+          // (re)connecting after a missed `invocation_finished` can reconcile
+          // its synthetic rows and in-flight count against daemon truth.
+          invocations: this.invocationManager
+            .listInvocations()
+            .map((r) => ({ invocationId: r.invocationId, status: r.status })),
+          // Carried on init so a client joining mid-degradation banners it
+          // immediately, without waiting for the next transition broadcast.
+          health: this.getScanHealth(),
+        };
+        this.sendToClient(controller, initEvent);
       },
       cancel: () => {
+        cancelled = true;
         this.sseClients.delete(clientId);
       },
     });
@@ -4472,22 +4506,36 @@ export class DaemonServer {
   }
 
   /**
+   * Ask git about every cwd a visible row lives in that it has never
+   * answered for, and wait up to {@link INIT_GIT_PREFETCH_MS} for it. Giving
+   * up writes nothing: the lookups carry on, and each one that lands
+   * re-broadcasts its rows like any other (`onGitInfoChanged`).
+   */
+  private async prefetchGitInfo(): Promise<void> {
+    const paneCache = this.getPaneCache();
+    const cold = new Set<string>();
+    for (const session of this.sessionManager.getSessions()) {
+      if (!isVisibleSession(session)) continue;
+      const cwd = this.effectiveCwd(session, paneCache);
+      if (!this.gitInfoCache.has(cwd)) cold.add(cwd);
+    }
+    if (cold.size === 0) return;
+    let timer: Timer | undefined;
+    await Promise.race([
+      Promise.all([...cold].map((cwd) => this.getGitInfo(cwd))),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.initPrefetchMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  /**
    * Convert session event to SSE event, filtering paneless sessions.
    * Tracks visibility state so the TUI only sees pane-matched sessions.
-   *
-   * The arms that carry a session await its enrichment, and a removal (or a
-   * demotion) does not, so by the time an enrichment lands the row may have
-   * been removed, replaced under the same id, or moved on by a later event
-   * whose own frame already went out. Each stamps the row before the await
-   * and frames the result through {@link rowFrame}, which drops it unless it
-   * is still the row's latest. Sent anyway, a stale create brings a removed
-   * row back for good, and a stale update puts older pane and git facts over
-   * newer ones, most visibly when replayed after a connecting client's
-   * `init`.
+   * Synchronous: the frame is projected from the state the event left.
    */
-  private async sessionEventToSSE(
-    event: SessionEvent,
-  ): Promise<SSEEvent | null> {
+  private sessionEventToSSE(event: SessionEvent): SSEEvent | null {
     const timestamp = new Date().toISOString();
 
     switch (event.type) {
@@ -4499,12 +4547,13 @@ export class DaemonServer {
         // tmuxPane=null and are suppressed until a pane is assigned
         // (promoted in the "updated" branch).
         if (isVisibleSession(session)) {
-          const stamp = this.stampRow(session.id);
           this.visibleSessions.add(session.id);
-          this.createOwed.add(session.id);
           this.recordBroadcast(session);
-          const enriched = await this.backfillInvocationLink(session);
-          return this.rowFrame(session.id, stamp, timestamp, enriched);
+          return {
+            type: "session_created",
+            timestamp,
+            session: this.backfillInvocationLink(session),
+          };
         }
         return null;
       }
@@ -4514,22 +4563,28 @@ export class DaemonServer {
         const isVisibleNow = isVisibleSession(session);
         const wasVisible = this.visibleSessions.has(session.id);
 
-        if (isVisibleNow) {
-          const stamp = this.stampRow(session.id);
-          if (!wasVisible) {
-            // Pane just assigned — promote to visible as "created"
-            this.visibleSessions.add(session.id);
-            this.createOwed.add(session.id);
-          }
+        if (isVisibleNow && !wasVisible) {
+          // Pane just assigned — promote to visible as "created"
+          this.visibleSessions.add(session.id);
           this.recordBroadcast(session);
-          const enriched = await this.backfillInvocationLink(session);
-          return this.rowFrame(session.id, stamp, timestamp, enriched);
+          return {
+            type: "session_created",
+            timestamp,
+            session: this.backfillInvocationLink(session),
+          };
         }
-        if (wasVisible) {
+        if (isVisibleNow && wasVisible) {
+          this.recordBroadcast(session);
+          return {
+            type: "session_updated",
+            timestamp,
+            session: this.backfillInvocationLink(session),
+          };
+        }
+        if (!isVisibleNow && wasVisible) {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
           this.lastPaneSummary.delete(session.id);
-          this.forgetRow(session.id);
           return {
             type: "session_removed",
             timestamp,
@@ -4545,7 +4600,6 @@ export class DaemonServer {
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
           this.lastPaneSummary.delete(sessionId);
-          this.forgetRow(sessionId);
           return {
             type: "session_removed",
             timestamp,
@@ -4557,60 +4611,16 @@ export class DaemonServer {
     }
   }
 
-  /** Take a new stamp for a row: any enrichment for it still running is
-   *  now stale. */
-  private stampRow(sessionId: string): number {
-    const stamp = ++this.frameSeq;
-    this.rowStamps.set(sessionId, stamp);
-    return stamp;
-  }
-
-  /** A row stopped being visible: whatever is still enriching for it is
-   *  stale, and it is owed nothing. */
-  private forgetRow(sessionId: string): void {
-    this.rowStamps.delete(sessionId);
-    this.createOwed.delete(sessionId);
-  }
-
   /**
-   * The frame for a row's enrichment that started at `stamp`, or null when a
-   * later event or rebroadcast for the row (or its removal) has taken a newer
-   * stamp since: that one carries fresher facts, so this result is dropped
-   * rather than sent over them. A removed row loses its stamp outright, and
-   * stamps are never reused, so a stale result can never match a new
-   * incarnation of the same id.
-   *
-   * Created or updated is decided here, as the frame goes out, and not when
-   * the event came in: a row whose create was overtaken still owes one, and
-   * the frame that overtook it carries it, since the client has never seen
-   * the row and would ignore an update for it.
-   */
-  private rowFrame(
-    sessionId: string,
-    stamp: number,
-    timestamp: string,
-    enriched: EnrichedSession,
-  ): SSEEvent | null {
-    if (this.rowStamps.get(sessionId) !== stamp) return null;
-    const frame: SSEEvent = this.createOwed.delete(sessionId)
-      ? { type: "session_created", timestamp, session: enriched }
-      : { type: "session_updated", timestamp, session: enriched };
-    this.frameStamps.set(frame, stamp);
-    return frame;
-  }
-
-  /**
-   * Enrich a session and, when it belongs to a Claude invoke, back-fill the
+   * Project a session and, when it belongs to a Claude invoke, back-fill the
    * invocation record with where it landed so `ccmux invoke list` shows the
    * session/pane and the board can cancel it via POST /invoke/:id/cancel.
    * Runs on every visible create/update (idempotent field write) because a
    * native invoke session is now visible BEFORE its pane binds, so the
    * pane can arrive on any later update, not only at promotion.
    */
-  private async backfillInvocationLink(
-    session: Readonly<Session>,
-  ): Promise<EnrichedSession> {
-    const enriched = await this.enrichSession(session);
+  private backfillInvocationLink(session: Readonly<Session>): EnrichedSession {
+    const enriched = this.projectSession(session);
     if (enriched.originInvocationId) {
       this.invocationManager.linkSession(
         enriched.originInvocationId,
@@ -4619,22 +4629,6 @@ export class DaemonServer {
       );
     }
     return enriched;
-  }
-
-  /**
-   * Drop a client and close its stream, so it reconnects for a fresh `init`.
-   * A no-op past the first call: the client is only deleted if it is still
-   * the registered one, and closing an already-closed stream throws.
-   */
-  private endClient(client: SSEClient): void {
-    if (this.sseClients.get(client.id) === client) {
-      this.sseClients.delete(client.id);
-    }
-    try {
-      client.controller.close();
-    } catch {
-      // Already closed, by the client or by an earlier end.
-    }
   }
 
   private sendToClient(
@@ -6087,28 +6081,8 @@ export class DaemonServer {
     // item 3): matters most during event bursts with several attached
     // picker/sidebar clients.
     const frame = `data: ${JSON.stringify(event)}\n\n`;
-    // A heartbeat is transport, not state: it goes out even ahead of `init`,
-    // so a slow enrichment still keeps the connection inside the server's
-    // idle timeout and the client's heartbeat check.
-    const holdable = event.type !== "heartbeat";
-    const stamp = this.frameStamps.get(event) ?? Number.POSITIVE_INFINITY;
     for (const client of this.sseClients.values()) {
-      // Enriched from before this client's snapshot: its `init` has newer
-      // facts for the row, sent or still to come. Decided before holding or
-      // sending, so one rule covers both, and a frame it will never get does
-      // not count toward its backlog.
-      if (stamp < (client.snapshotStamp ?? 0)) continue;
-      if (client.pending && holdable) {
-        // Still waiting for its `init`: hold the frame until after it, unless
-        // the backlog is full, in which case a fresh `init` is cheaper.
-        if (client.pending.length >= this.initBacklogLimit) {
-          this.endClient(client);
-        } else {
-          client.pending.push(frame);
-        }
-      } else {
-        this.sendFrame(client.controller, frame);
-      }
+      this.sendFrame(client.controller, frame);
     }
   }
 

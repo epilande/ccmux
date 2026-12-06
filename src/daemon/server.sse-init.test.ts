@@ -1,15 +1,18 @@
 /**
- * The `init` handshake on `GET /events`, across a daemon restart.
+ * Session frames on `GET /events`, across a daemon restart and the git
+ * lookups behind it.
  *
- * `init` carries a snapshot that takes a while to enrich (git, PR lookups),
- * longest on a just-restarted daemon whose caches are cold, which is exactly
- * when every sidebar reconnects at once and the first scans are still
- * creating rows. A change broadcast while that enrichment runs must reach the
- * client AFTER the snapshot it postdates: the client replaces its whole list
- * on `init`, so a `session_created` delivered first is wiped by the older
- * snapshot and, because `session_updated` ignores an unknown id, never comes
- * back. A `session_removed` delivered first is undone the same way, leaving a
- * ghost row.
+ * The client replaces its whole list on `init`, so a change sent ahead of
+ * it is wiped by the older snapshot: a `session_created` never comes back,
+ * since `session_updated` ignores an unknown id, and a `session_removed` is
+ * undone, leaving a ghost row. Frames whose content was read across a git
+ * lookup reached clients in lookup-completion order, and could pair one
+ * pane's id with another pane's target and branch.
+ *
+ * Every frame is now projected from current state in the tick it is sent,
+ * and git only warms a cache whose answers re-broadcast the rows they
+ * change. These tests drive git's timing through its one seam,
+ * `readGitInfo`, and fold the real stream through the TUI's own reducer.
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { DaemonServer } from "./server";
@@ -21,26 +24,28 @@ import { stubInvoker } from "./invokers/test-helpers";
 import { BUILTIN_AGENTS } from "../lib/agents";
 import { createTUIStore } from "../tui/store";
 import { dispatchSSEEvent, type SSECallbacks } from "../tui/utils/sse";
-import { mockEnrichedSession } from "../tui/components/test-helpers";
 import type { SSEEvent } from "../types";
-import type { EnrichedSession, Session } from "../types/session";
+import type { EnrichedSession } from "../types/session";
 
 type Internals = {
   handleRequest(req: Request): Promise<Response>;
-  enrichSession(session: Readonly<Session>): Promise<EnrichedSession>;
-  enrichSessions(sessions: Session[]): Promise<EnrichedSession[]>;
   broadcastEvent(event: SSEEvent): void;
   readGitInfo(cwd: string): Promise<unknown>;
-  onBranchPRsChanged(cwd: string, branch: string): Promise<void>;
+  onBranchPRsChanged(cwd: string, branch: string): void;
   getPaneCache(): Map<string, unknown>;
-  initBacklogLimit: number;
+  initPrefetchMs: number;
   sseClients: Map<string, unknown>;
 };
 
-/** One daemon process: its own manager and server, as after a restart. The
- *  enrichment is stubbed so nothing shells out to git or tmux, unless a test
- *  asks for the real one (and stubs the git read underneath it instead). */
-function startDaemon({ realEnrich = false } = {}) {
+/** git's answer in these tests: a repo rooted at the cwd, on `branch`. */
+function gitAnswer(cwd: string, branch: string) {
+  return { branch, isWorktree: false, mainRepoRoot: cwd, worktreeRoot: cwd };
+}
+
+/** One daemon process: its own manager and server, as after a restart. git
+ *  answers at once for every cwd unless a test replaces `readGitInfo`, so
+ *  nothing shells out. */
+function startDaemon() {
   const manager = new SessionManager();
   const server = new DaemonServer(
     manager,
@@ -57,24 +62,17 @@ function startDaemon({ realEnrich = false } = {}) {
     () => null,
   );
   const internals = server as unknown as Internals;
-  if (realEnrich) return { manager, internals };
-  internals.enrichSession = async (s) =>
-    mockEnrichedSession({
-      id: s.id,
-      nativeSessionId: s.id,
-      logPath: s.logPath,
-      project: s.project,
-    });
+  internals.readGitInfo = async (cwd) => gitAnswer(cwd, "main");
   return { manager, internals };
 }
 
-/** A visible row: a native session with a transcript, no pane needed. */
-function addRow(manager: SessionManager, id: string): void {
-  manager.createSession(id, `/tmp/ccmux-sse-init/${id}.jsonl`);
+/** A visible row: a native session with a transcript, no pane needed. Its
+ *  cwd is derived from the transcript path unless one is given. */
+function addRow(manager: SessionManager, id: string, cwd?: string): void {
+  manager.createSession(id, `/tmp/ccmux-sse-init/${id}.jsonl`, "claude", cwd);
 }
 
-/** Let the session manager's async `change` fan-out finish, so a row created
- *  before a connect is broadcast before it rather than into its window. */
+/** Let pending git answers and the stream pump run. */
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
 /** Open `GET /events` and collect its `data:` frames as they arrive. */
@@ -137,20 +135,21 @@ function sidebar() {
   };
 }
 
-/** Hold `init`'s enrichment open until the returned release is called. */
-function holdInit(internals: Internals): () => void {
+/** Hold git's answer for `cwd` (for every cwd when omitted) until the
+ *  returned release is called. */
+function holdGit(internals: Internals, cwd?: string): () => void {
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
-  const enrichSessions = internals.enrichSessions.bind(internals);
-  internals.enrichSessions = async (sessions) => {
-    await gate;
-    return enrichSessions(sessions);
+  const read = internals.readGitInfo.bind(internals);
+  internals.readGitInfo = async (dir) => {
+    if (cwd === undefined || dir === cwd) await gate;
+    return read(dir);
   };
   return release;
 }
 
 /** Record every broadcast, so a test can wait until one has actually gone
- *  out (the session manager's `change` fan-out is async). */
+ *  out and see what it carried. */
 function recordBroadcasts(internals: Internals): SSEEvent[] {
   const sent: SSEEvent[] = [];
   const broadcast = internals.broadcastEvent.bind(internals);
@@ -191,17 +190,12 @@ function twoPanes(internals: Internals) {
   const gateA = new Promise<void>((r) => (releaseA = r));
   internals.readGitInfo = async (cwd) => {
     if (cwd === paneA.currentPath) await gateA;
-    return {
-      branch: cwd === paneA.currentPath ? "old" : "new",
-      isWorktree: false,
-      mainRepoRoot: cwd,
-      worktreeRoot: cwd,
-    };
+    return gitAnswer(cwd, cwd === paneA.currentPath ? "old" : "new");
   };
   return { paneA, paneB, panes, releaseA };
 }
 
-/** What a sidebar shows for one row, after `init` and everything replayed. */
+/** What a sidebar shows for one row, after `init` and everything since. */
 function shownRow(events: SSEEvent[], id: string) {
   const store = createTUIStore({ onPersistState: () => {} });
   const callbacks: SSECallbacks = {
@@ -223,13 +217,24 @@ function shownRow(events: SSEEvent[], id: string) {
   );
 }
 
+/** Every session row a stream carried, init rows included. */
+function rowsSent(events: SSEEvent[]): EnrichedSession[] {
+  return events.flatMap((e) =>
+    e.type === "init"
+      ? e.sessions
+      : e.type === "session_created" || e.type === "session_updated"
+        ? [e.session]
+        : [],
+  );
+}
+
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
 describe("GET /events init ordering across a daemon restart", () => {
-  it("delivers changes made while init is enriching after init, so no row is dropped or left behind", async () => {
+  it("folds changes made while init waits for git into init, so no row is dropped or left behind", async () => {
     const view = sidebar();
 
     // The daemon before the restart: the sidebar is connected and showing
@@ -244,140 +249,86 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(view.rows()).toEqual(["late", "steady"]);
     await first.close();
 
-    // The restarted daemon. Its boot scan has found `steady` and a row that
-    // is about to end; `late` is still undiscovered when the sidebar
-    // reconnects.
+    // The restarted daemon, its git cache cold and git slow. Its boot scan
+    // has found `steady` and a row that is about to end; `late` is still
+    // undiscovered when the sidebar reconnects.
     const after = startDaemon();
+    after.internals.initPrefetchMs = 5_000;
+    const releaseGit = holdGit(after.internals);
     addRow(after.manager, "steady");
     addRow(after.manager, "ending");
     await settle();
-
-    // Hold the init snapshot's enrichment open, the way a cold git/PR cache
-    // does, until the scan's changes have actually been broadcast.
-    let releaseInit!: () => void;
-    const initGate = new Promise<void>((r) => (releaseInit = r));
-    const enrichSessions = after.internals.enrichSessions.bind(after.internals);
-    after.internals.enrichSessions = async (sessions) => {
-      await initGate;
-      return enrichSessions(sessions);
-    };
-    const broadcast = after.internals.broadcastEvent.bind(after.internals);
-    const broadcasted: SSEEvent["type"][] = [];
-    after.internals.broadcastEvent = (event) => {
-      broadcasted.push(event.type);
-      broadcast(event);
-    };
-
+    const sent = recordBroadcasts(after.internals);
     const second = await connect(after.internals);
     cleanups.push(second.close);
 
-    // The scan, mid-init: `late` is discovered and `ending` goes away.
+    // The scan, while init waits for git: `late` is discovered and `ending`
+    // goes away. Both go out at once, to the clients already registered, and
+    // this one is not yet: nothing reaches it ahead of its init.
     addRow(after.manager, "late");
     after.manager.removeSession("ending");
-    const deadline = Date.now() + 2_000;
-    while (
-      !(
-        broadcasted.includes("session_created") &&
-        broadcasted.includes("session_removed")
-      ) &&
-      Date.now() < deadline
-    ) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    expect(broadcasted).toContain("session_created");
-    expect(broadcasted).toContain("session_removed");
+    expect(sent.map((e) => e.type)).toEqual([
+      "session_created",
+      "session_removed",
+    ]);
+    await settle();
+    expect(second.events).toEqual([]);
 
-    // A heartbeat is not held: it reaches the client while init is still
-    // enriching, so a slow enrichment cannot idle the connection out.
-    after.internals.broadcastEvent({
-      type: "heartbeat",
-      timestamp: "2024-01-15T12:00:00Z",
-    });
-    expect((await second.waitFor(1)).map((e) => e.type)).toEqual(["heartbeat"]);
-
-    releaseInit();
-    const changes = broadcasted.filter((type) => type !== "heartbeat");
-    const events = (await second.waitFor(2 + changes.length)).slice(1);
-    // `init` first, then every change the scan made, in broadcast order.
-    expect(events.map((e) => e.type)).toEqual(["init", ...changes]);
-
-    view.apply(events);
-    expect(view.rows()).toEqual(["late", "steady"]);
+    releaseGit();
+    await second.waitFor(1);
+    await settle();
+    expect(second.events.map((e) => e.type)).toEqual(["init"]);
+    const restarted = sidebar();
+    restarted.apply(second.events);
+    expect(restarted.rows()).toEqual(["late", "steady"]);
   });
-  it("drops a create whose row was removed while the create was still enriching, so init is not followed by a ghost", async () => {
+
+  // Ledger row 1: on main a create awaited git while its removal did not,
+  // so the removal went out first and the create resurrected the row.
+  it("sends a row's create and its removal in the order they happened, so no ghost is left", async () => {
     const view = sidebar();
     const daemon = startDaemon();
     addRow(daemon.manager, "steady");
     await settle();
-
-    // `flash`'s own create enrichment is held across its removal: the
-    // removal has no await, so it is broadcast first.
-    let releaseCreate!: () => void;
-    const createGate = new Promise<void>((r) => (releaseCreate = r));
-    const enrich = daemon.internals.enrichSession.bind(daemon.internals);
-    daemon.internals.enrichSession = async (s) => {
-      if (s.id === "flash") await createGate;
-      return enrich(s);
-    };
-    const releaseInit = holdInit(daemon.internals);
-    const sent = recordBroadcasts(daemon.internals);
-
     const client = await connect(daemon.internals);
     cleanups.push(client.close);
+    await client.waitFor(1);
 
-    addRow(daemon.manager, "flash");
+    // `flash` lives where git has never answered, and its git is slow.
+    const releaseFlash = holdGit(daemon.internals, "/tmp/ccmux-sse-flash");
+    addRow(daemon.manager, "flash", "/tmp/ccmux-sse-flash");
     daemon.manager.removeSession("flash");
-    await until(() => sent.some((e) => e.type === "session_removed"));
-    releaseCreate();
-    await settle();
-    releaseInit();
-    await client.waitFor(2);
+    releaseFlash();
     await settle();
 
-    // The snapshot never had `flash`; its removal is harmless after init,
-    // and its stale create must not follow it.
     expect(client.events.map((e) => e.type)).toEqual([
       "init",
+      "session_created",
       "session_removed",
     ]);
     view.apply(client.events);
     expect(view.rows()).toEqual(["steady"]);
   });
 
-  it("still delivers a row that was removed and created again while its first create was enriching", async () => {
+  it("delivers a row removed and created again under the same id while its git is slow", async () => {
     const view = sidebar();
     const daemon = startDaemon();
     addRow(daemon.manager, "steady");
     await settle();
-
-    // Only the FIRST incarnation's create enrichment is held.
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((r) => (releaseFirst = r));
-    let flashCalls = 0;
-    const enrich = daemon.internals.enrichSession.bind(daemon.internals);
-    daemon.internals.enrichSession = async (s) => {
-      if (s.id === "flash" && ++flashCalls === 1) await firstGate;
-      return enrich(s);
-    };
-    const releaseInit = holdInit(daemon.internals);
-    const sent = recordBroadcasts(daemon.internals);
-
     const client = await connect(daemon.internals);
     cleanups.push(client.close);
+    await client.waitFor(1);
 
-    addRow(daemon.manager, "flash");
+    const releaseFlash = holdGit(daemon.internals, "/tmp/ccmux-sse-flash");
+    addRow(daemon.manager, "flash", "/tmp/ccmux-sse-flash");
     daemon.manager.removeSession("flash");
-    addRow(daemon.manager, "flash");
-    await until(() => sent.some((e) => e.type === "session_created"));
-    releaseFirst();
-    await settle();
-    releaseInit();
-    await client.waitFor(3);
+    addRow(daemon.manager, "flash", "/tmp/ccmux-sse-flash");
+    releaseFlash();
     await settle();
 
-    // One create, the new incarnation's; the stale first one is dropped.
-    expect(client.events.map((e) => e.type)).toEqual([
+    expect(client.events.map((e) => e.type).slice(0, 4)).toEqual([
       "init",
+      "session_created",
       "session_removed",
       "session_created",
     ]);
@@ -385,76 +336,81 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(view.rows()).toEqual(["flash", "steady"]);
   });
 
-  it("ends the stream of a client whose init backlog overflows, so it reconnects instead of buffering without bound", async () => {
+  // Ledger row 2: main's init waited on git with no bound, and the round-one
+  // fix bounded it with a git timeout whose fallback leaked into decisions.
+  // Now only init waits, and only this long.
+  it("sends init at the prefetch bound when git does not answer, and fills the row in when it does", async () => {
     const daemon = startDaemon();
-    daemon.internals.initBacklogLimit = 3;
-    addRow(daemon.manager, "steady");
+    daemon.internals.initPrefetchMs = 30;
+    const releaseGit = holdGit(daemon.internals);
+    addRow(daemon.manager, "steady", "/tmp/ccmux-sse-slow");
     await settle();
-    const releaseInit = holdInit(daemon.internals);
-    const sent = recordBroadcasts(daemon.internals);
 
     const client = await connect(daemon.internals);
     cleanups.push(client.close);
-    expect(daemon.internals.sseClients.size).toBe(1);
+    const [init] = await client.waitFor(1);
+    expect(init?.type).toBe("init");
+    if (init?.type !== "init") return;
+    expect(init.sessions.map((s) => s.id)).toEqual(["steady"]);
+    // The session's own facts until git answers.
+    expect(init.sessions[0]?.gitBranch).toBeNull();
+    expect(init.sessions[0]?.worktreeRoot).toBeNull();
 
-    // Heartbeats are not backlog: they never count toward the limit.
-    for (let i = 0; i < 5; i++) {
-      daemon.internals.broadcastEvent({
-        type: "heartbeat",
-        timestamp: "2024-01-15T12:00:00Z",
-      });
-    }
-    for (const id of ["a", "b", "c"]) addRow(daemon.manager, id);
-    await until(
-      () => sent.filter((e) => e.type === "session_created").length === 3,
-    );
-    expect(daemon.internals.sseClients.size).toBe(1);
-
-    addRow(daemon.manager, "d");
-    await until(() => daemon.internals.sseClients.size === 0);
-    await client.ended;
-
-    // Nothing is written once init lands for a client that is gone.
-    const before = client.events.length;
-    releaseInit();
-    await settle();
-    expect(client.events.length).toBe(before);
-    expect(client.events.every((e) => e.type === "heartbeat")).toBe(true);
+    releaseGit();
+    await until(() => client.events.length >= 2);
+    const filled = client.events[1];
+    expect(filled?.type).toBe("session_updated");
+    if (filled?.type !== "session_updated") return;
+    expect(filled.session.gitBranch).toBe("main");
+    expect(filled.session.worktreeRoot).toBe("/tmp/ccmux-sse-slow");
   });
-  it("drops an update whose row moved to another pane while it was enriching", async () => {
-    const daemon = startDaemon({ realEnrich: true });
-    const { paneB, releaseA } = twoPanes(daemon.internals);
+
+  it("never registers a client that leaves while init waits for git", async () => {
+    const daemon = startDaemon();
+    daemon.internals.initPrefetchMs = 5_000;
+    const releaseGit = holdGit(daemon.internals);
+    addRow(daemon.manager, "steady", "/tmp/ccmux-sse-slow");
+    await settle();
+
+    const client = await connect(daemon.internals);
+    await settle();
+    await client.close();
+    releaseGit();
+    await settle();
+
+    expect(daemon.internals.sseClients.size).toBe(0);
+    expect(client.events).toEqual([]);
+  });
+
+  // Ledger row 3: an update for pane A, still waiting on A's git, landed
+  // after the row's move to pane B and put A's target and branch back.
+  it("sends nothing stale when a row moves on while its old cwd's git is slow", async () => {
+    const daemon = startDaemon();
+    const { releaseA } = twoPanes(daemon.internals);
     const sent = recordBroadcasts(daemon.internals);
     addRow(daemon.manager, "moving");
     await settle();
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
 
-    // Bound to A (its git read held), then to B, whose update lands first.
     daemon.manager.setTmuxPane("moving", "%1");
     daemon.manager.setTmuxPane("moving", "%2");
     await until(() =>
       sent.some(
-        (e) =>
-          e.type === "session_updated" && e.session.tmuxTarget === paneB.target,
+        (e) => e.type === "session_updated" && e.session.gitBranch === "new",
       ),
     );
-
-    const releaseInit = holdInit(daemon.internals);
-    const client = await connect(daemon.internals);
-    cleanups.push(client.close);
     releaseA();
     await settle();
-    releaseInit();
-    await client.waitFor(1);
-    await settle();
 
-    // A's late result is older than B's: it is not sent at all.
-    expect(
-      sent.some(
-        (e) =>
-          e.type === "session_updated" && e.session.tmuxTarget === "work:a.0",
-      ),
-    ).toBe(false);
-    expect(client.events.map((e) => e.type)).toEqual(["init"]);
+    // Each row sent pairs its pane with that pane's own target, and A's
+    // answer, landing after the move, sends nothing at all.
+    for (const row of rowsSent(client.events)) {
+      if (row.tmuxPane === "%1") expect(row.tmuxTarget).toBe("work:a.0");
+      if (row.tmuxPane === "%2") expect(row.tmuxTarget).toBe("work:b.0");
+      expect(row.gitBranch).not.toBe("old");
+    }
     expect(shownRow(client.events, "moving")).toEqual({
       pane: "%2",
       target: "work:b.0",
@@ -462,48 +418,10 @@ describe("GET /events init ordering across a daemon restart", () => {
     });
   });
 
-  it("does not replay a result its init snapshot already superseded", async () => {
-    const daemon = startDaemon({ realEnrich: true });
-    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
-    const sent = recordBroadcasts(daemon.internals);
-    addRow(daemon.manager, "row");
-    await settle();
-
-    // Bound to pane A, whose git read is held; then the pane itself moves
-    // to B's directory. Nothing about the SESSION changes, so no event says
-    // the held result is stale, but the snapshot taken next reads B.
-    daemon.manager.setTmuxPane("row", "%1");
-    panes.set("%1", { ...paneB, paneId: "%1" });
-
-    const releaseInit = holdInit(daemon.internals);
-    const client = await connect(daemon.internals);
-    cleanups.push(client.close);
-    releaseA();
-    await until(() =>
-      sent.some(
-        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
-      ),
-    );
-    releaseInit();
-    await client.waitFor(1);
-    await settle();
-
-    // Live clients get it (it is the row's latest event); this client's
-    // snapshot is newer, so it is not replayed after it.
-    expect(client.events.map((e) => e.type)).toEqual(["init"]);
-    expect(shownRow(client.events, "row")).toEqual({
-      pane: "%1",
-      target: "work:b.0",
-      branch: "new",
-    });
-  });
-
-  // The same held result, landing once the client is live instead of while
-  // its `init` is pending: one rule decides both, so it is not sent here
-  // either. A client whose snapshot predates the result still gets it, since
-  // it is newer than anything that client has seen.
-  it("does not send a result its snapshot superseded to a client that already has init", async () => {
-    const daemon = startDaemon({ realEnrich: true });
+  // Ledger row 6: a result enriched before a client's snapshot overwrote it
+  // once the client was live.
+  it("never sends a row's old directory's answer after its pane has moved, to a new client or an old one", async () => {
+    const daemon = startDaemon();
     const { paneB, panes, releaseA } = twoPanes(daemon.internals);
     const sent = recordBroadcasts(daemon.internals);
     addRow(daemon.manager, "row");
@@ -512,97 +430,15 @@ describe("GET /events init ordering across a daemon restart", () => {
     cleanups.push(older.close);
     await older.waitFor(1);
 
+    // Bound to pane A, whose git is held; then the pane itself moves to B's
+    // directory. Nothing about the SESSION changes.
     daemon.manager.setTmuxPane("row", "%1");
     panes.set("%1", { ...paneB, paneId: "%1" });
 
     const client = await connect(daemon.internals);
     cleanups.push(client.close);
     await client.waitFor(1);
-    expect(shownRow(client.events, "row")?.branch).toBe("new");
     releaseA();
-    await until(() =>
-      sent.some(
-        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
-      ),
-    );
-    await settle();
-
-    expect(client.events.map((e) => e.type)).toEqual(["init"]);
-    expect(shownRow(client.events, "row")).toEqual({
-      pane: "%1",
-      target: "work:b.0",
-      branch: "new",
-    });
-    expect(shownRow(older.events, "row")).toEqual({
-      pane: "%1",
-      target: "work:a.0",
-      branch: "old",
-    });
-  });
-
-  it("does not count a frame it will never replay toward a waiting client's backlog", async () => {
-    const daemon = startDaemon({ realEnrich: true });
-    daemon.internals.initBacklogLimit = 1;
-    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
-    const sent = recordBroadcasts(daemon.internals);
-    addRow(daemon.manager, "row");
-    addRow(daemon.manager, "other");
-    await settle();
-
-    daemon.manager.setTmuxPane("row", "%1");
-    panes.set("%1", { ...paneB, paneId: "%1" });
-    const releaseInit = holdInit(daemon.internals);
-    const client = await connect(daemon.internals);
-    cleanups.push(client.close);
-    releaseA();
-    await until(() =>
-      sent.some(
-        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
-      ),
-    );
-    // The one change this client will replay fills its backlog exactly.
-    daemon.manager.updateSession("other", { status: "working" });
-    await until(() =>
-      sent.some(
-        (e) => e.type === "session_updated" && e.session.id === "other",
-      ),
-    );
-    expect(daemon.internals.sseClients.size).toBe(1);
-
-    releaseInit();
-    await client.waitFor(2);
-    await settle();
-    expect(
-      client.events.map((e) => ("session" in e ? e.session.id : e.type)),
-    ).toEqual(["init", "other"]);
-  });
-
-  // A PR refresh is the one frame that does not take its row's stamp when
-  // its enrichment starts (it may end up sending nothing). Once it goes out,
-  // though, an older result for the row must not follow it to live clients.
-  it("drops a result older than a PR refresh that already went out for its row", async () => {
-    const daemon = startDaemon({ realEnrich: true });
-    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
-    const sent = recordBroadcasts(daemon.internals);
-    addRow(daemon.manager, "row");
-    await settle();
-    const client = await connect(daemon.internals);
-    cleanups.push(client.close);
-    await client.waitFor(1);
-
-    // An update enriching against pane A (its git read held); the pane then
-    // moves to B's directory with no session event, and a PR change for B
-    // refreshes the row before A's read returns.
-    daemon.manager.setTmuxPane("row", "%1");
-    panes.set("%1", { ...paneB, paneId: "%1" });
-    await daemon.internals.onBranchPRsChanged(paneB.currentPath, "new");
-    expect(
-      sent.some(
-        (e) => e.type === "session_updated" && e.session.gitBranch === "new",
-      ),
-    ).toBe(true);
-    releaseA();
-    await settle();
     await settle();
 
     expect(
@@ -610,6 +446,35 @@ describe("GET /events init ordering across a daemon restart", () => {
         (e) => e.type === "session_updated" && e.session.gitBranch === "old",
       ),
     ).toBe(false);
+    const there = { pane: "%1", target: "work:b.0", branch: "new" };
+    expect(shownRow(client.events, "row")).toEqual(there);
+    // B's answer re-sent the row, so the older client caught up as well.
+    expect(shownRow(older.events, "row")).toEqual(there);
+  });
+
+  // Ledger row 9: a frame built before a PR refresh was published after it.
+  it("keeps a PR refresh from being followed by an older frame for its row", async () => {
+    const daemon = startDaemon();
+    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
+    addRow(daemon.manager, "row");
+    await settle();
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+
+    daemon.manager.setTmuxPane("row", "%1");
+    panes.set("%1", { ...paneB, paneId: "%1" });
+    daemon.manager.updateSession("row", { status: "working" });
+    await settle();
+    daemon.internals.onBranchPRsChanged(paneB.currentPath, "new");
+    releaseA();
+    await settle();
+
+    const branches = rowsSent(client.events)
+      .filter((row) => row.id === "row")
+      .map((row) => row.gitBranch);
+    expect(branches).not.toContain("old");
+    expect(branches.at(-1)).toBe("new");
     expect(shownRow(client.events, "row")).toEqual({
       pane: "%1",
       target: "work:b.0",
@@ -617,7 +482,36 @@ describe("GET /events init ordering across a daemon restart", () => {
     });
   });
 
-  it("introduces a row with its update when that update overtakes the row's create", async () => {
+  // Ledger row 10: init carried pane B's id with pane A's target and branch.
+  it("sends init with one coherent pane identity when the pane moves while init waits for git", async () => {
+    const daemon = startDaemon();
+    daemon.internals.initPrefetchMs = 5_000;
+    const { releaseA } = twoPanes(daemon.internals);
+    addRow(daemon.manager, "moving");
+    daemon.manager.setTmuxPane("moving", "%1");
+    await settle();
+
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await settle();
+    expect(client.events).toEqual([]);
+    daemon.manager.setTmuxPane("moving", "%2");
+    releaseA();
+    await client.waitFor(1);
+    await settle();
+
+    const init = shownRow(client.events.slice(0, 1), "moving");
+    expect(init?.pane).toBe("%2");
+    expect(init?.target).toBe("work:b.0");
+    expect(init?.branch).not.toBe("old");
+    expect(shownRow(client.events, "moving")).toEqual({
+      pane: "%2",
+      target: "work:b.0",
+      branch: "new",
+    });
+  });
+
+  it("sends a new row's create before any update to it", async () => {
     const view = sidebar();
     const daemon = startDaemon();
     addRow(daemon.manager, "steady");
@@ -626,30 +520,19 @@ describe("GET /events init ordering across a daemon restart", () => {
     cleanups.push(client.close);
     await client.waitFor(1);
 
-    // The create's enrichment is held; the update that follows is not.
-    let releaseCreate!: () => void;
-    const createGate = new Promise<void>((r) => (releaseCreate = r));
-    let lateCalls = 0;
-    const enrich = daemon.internals.enrichSession.bind(daemon.internals);
-    daemon.internals.enrichSession = async (s) => {
-      if (s.id === "late" && ++lateCalls === 1) await createGate;
-      return enrich(s);
-    };
-    const sent = recordBroadcasts(daemon.internals);
-    addRow(daemon.manager, "late");
+    const releaseLate = holdGit(daemon.internals, "/tmp/ccmux-sse-late");
+    addRow(daemon.manager, "late", "/tmp/ccmux-sse-late");
     daemon.manager.updateSession("late", { status: "working" });
-    await until(() =>
-      sent.some((e) => "session" in e && e.session.id === "late"),
-    );
-    releaseCreate();
+    releaseLate();
     await settle();
 
     const forLate = client.events
       .slice(1)
       .filter((e) => "session" in e && e.session.id === "late");
-    // One frame, and a create: the client has never seen this row, so an
-    // update for it would be ignored, and the held create is now stale.
-    expect(forLate.map((e) => e.type)).toEqual(["session_created"]);
+    expect(forLate[0]?.type).toBe("session_created");
+    expect(forLate.slice(1).every((e) => e.type === "session_updated")).toBe(
+      true,
+    );
     view.apply(client.events);
     expect(view.rows()).toEqual(["late", "steady"]);
   });
