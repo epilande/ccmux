@@ -194,10 +194,19 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(broadcasted).toContain("session_created");
     expect(broadcasted).toContain("session_removed");
 
+    // A heartbeat is not held: it reaches the client while init is still
+    // enriching, so a slow enrichment cannot idle the connection out.
+    after.internals.broadcastEvent({
+      type: "heartbeat",
+      timestamp: "2024-01-15T12:00:00Z",
+    });
+    expect((await second.waitFor(1)).map((e) => e.type)).toEqual(["heartbeat"]);
+
     releaseInit();
-    const events = await second.waitFor(3);
+    const changes = broadcasted.filter((type) => type !== "heartbeat");
+    const events = (await second.waitFor(2 + changes.length)).slice(1);
     // `init` first, then every change the scan made, in broadcast order.
-    expect(events.map((e) => e.type)).toEqual(["init", ...broadcasted]);
+    expect(events.map((e) => e.type)).toEqual(["init", ...changes]);
 
     view.apply(events);
     expect(view.rows()).toEqual(["late", "steady"]);

@@ -341,7 +341,8 @@ interface SSEClient {
   controller: ReadableStreamDefaultController<string>;
   /**
    * Frames broadcast while this client's `init` is still being built, held
-   * so they reach it AFTER the snapshot they postdate. Absent once `init` is
+   * so they reach it AFTER the snapshot they postdate. Heartbeats are never
+   * held. Absent once `init` is
    * sent, and from then on frames go straight to the controller. See
    * `handleSSE`.
    */
@@ -4324,7 +4325,8 @@ export class DaemonServer {
    * Handle SSE connection.
    *
    * The client replaces its whole list on `init`, so `init` must be the
-   * first frame it sees and every later frame must postdate its snapshot.
+   * first state frame it sees (heartbeats are transport and may precede it)
+   * and every later frame must postdate its snapshot.
    * Enriching the snapshot is async (git, PR lookups) and slowest on a
    * just-restarted daemon, exactly when every sidebar reconnects while the
    * first scans are still creating and removing rows. So the client is
@@ -5960,9 +5962,13 @@ export class DaemonServer {
     // item 3): matters most during event bursts with several attached
     // picker/sidebar clients.
     const frame = `data: ${JSON.stringify(event)}\n\n`;
+    // A heartbeat is transport, not state: it goes out even ahead of `init`,
+    // so a slow enrichment still keeps the connection inside the server's
+    // idle timeout and the client's heartbeat check.
+    const holdable = event.type !== "heartbeat";
     for (const client of this.sseClients.values()) {
       // Still waiting for its `init`: hold the frame until after it.
-      if (client.pending) client.pending.push(frame);
+      if (client.pending && holdable) client.pending.push(frame);
       else this.sendFrame(client.controller, frame);
     }
   }
