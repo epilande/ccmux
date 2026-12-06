@@ -172,8 +172,16 @@ async function until(check: () => boolean): Promise<void> {
 /** Two panes in two directories whose git answers differ, with the git read
  *  for pane A's directory held until released. */
 function twoPanes(internals: Internals) {
-  const paneA = { paneId: "%1", currentPath: "/tmp/ccmux-sse-a", target: "work:a.0" };
-  const paneB = { paneId: "%2", currentPath: "/tmp/ccmux-sse-b", target: "work:b.0" };
+  const paneA = {
+    paneId: "%1",
+    currentPath: "/tmp/ccmux-sse-a",
+    target: "work:a.0",
+  };
+  const paneB = {
+    paneId: "%2",
+    currentPath: "/tmp/ccmux-sse-b",
+    target: "work:b.0",
+  };
   const panes = new Map<string, unknown>([
     ["%1", paneA],
     ["%2", paneB],
@@ -206,11 +214,13 @@ function shownRow(events: SSEEvent[], id: string) {
   };
   for (const event of events) dispatchSSEEvent(event, callbacks);
   const row = store.state.sessions.find((s) => s.id === id);
-  return row && {
-    pane: row.tmuxPane,
-    target: row.tmuxTarget,
-    branch: row.gitBranch,
-  };
+  return (
+    row && {
+      pane: row.tmuxPane,
+      target: row.tmuxTarget,
+      branch: row.gitBranch,
+    }
+  );
 }
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -541,7 +551,9 @@ describe("GET /events init ordering across a daemon restart", () => {
     const sent = recordBroadcasts(daemon.internals);
     addRow(daemon.manager, "late");
     daemon.manager.updateSession("late", { status: "working" });
-    await until(() => sent.some((e) => "session" in e && e.session.id === "late"));
+    await until(() =>
+      sent.some((e) => "session" in e && e.session.id === "late"),
+    );
     releaseCreate();
     await settle();
 
