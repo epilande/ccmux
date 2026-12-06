@@ -161,6 +161,7 @@ import {
   runGit,
   runMetadataGit,
   type GitRun,
+  type RepoPlacement,
 } from "./worktree-git";
 import { readWorktreeDetail } from "./worktree-detail";
 import {
@@ -369,6 +370,11 @@ function subagentWorktreeSessions(
     });
   }
   return entries;
+}
+
+/** The answer to a request whose caller has hung up: nobody reads it. */
+function callerGone(headers: Record<string, string>): Response {
+  return new Response(null, { status: 499, headers });
 }
 
 /** `promise`'s value, or null if it has not settled within `ms`. */
@@ -875,6 +881,12 @@ export class DaemonServer {
   /** Every git read the prune scan makes, each bounded. */
   private readonly pruneGit: GitRun = (cwd, args) =>
     runGit(cwd, args, this.pruneDeadlines.git);
+  /**
+   * One budget for every git read a fork makes of its source checkout. The
+   * picker waits 15s for a fork, so this leaves it time to receive the
+   * refusal and the creation that follows. A field so tests can shorten it.
+   */
+  private forkSourceBudgetMs = 8_000;
   /** Share overlapping header reads; completed counts are not cached. */
   private worktreeCountsInflight = new Map<
     string,
@@ -2359,15 +2371,11 @@ export class DaemonServer {
    * source outside it, and a refusal when it cannot tell, or when the source
    * is in this repository but its HEAD could not be read.
    */
-  private async forkBase(
+  private forkBase(
     sourceCwd: string,
-    mainRepoRoot: string,
+    [source, destination]: [RepoPlacement, RepoPlacement],
     head: { ref: string } | null,
-  ): Promise<{ ok: true; ref?: string } | { ok: false; error: string }> {
-    const [source, destination] = await Promise.all([
-      readRepoPlacement(sourceCwd, runMetadataGit),
-      readRepoPlacement(mainRepoRoot, runMetadataGit),
-    ]);
+  ): { ok: true; ref?: string } | { ok: false; error: string } {
     const advice =
       `Pass '--base <ref>' to choose the start point yourself, or fork again ` +
       `once the source checkout can be read.`;
@@ -2404,6 +2412,31 @@ export class DaemonServer {
       };
     }
     return { ok: true, ref: head.ref };
+  }
+
+  /**
+   * A git runner for every read a fork makes of its source checkout, all
+   * under one deadline that starts now, and whether any of them timed out.
+   */
+  private forkSourceReads(): { git: GitRun; timedOut: () => boolean } {
+    const deadline = Date.now() + this.forkSourceBudgetMs;
+    let timedOut = false;
+    const git: GitRun = async (cwd, args) => {
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        timedOut = true;
+        return {
+          exitCode: 124,
+          stdout: "",
+          stderr: "the fork's source budget ran out",
+          timedOut: true,
+        };
+      }
+      const res = await runGit(cwd, args, left);
+      if (res.timedOut) timedOut = true;
+      return res;
+    };
+    return { git, timedOut: () => timedOut };
   }
 
   /**
@@ -5774,20 +5807,55 @@ export class DaemonServer {
       // fork whose source could not be read would otherwise pass for one
       // from another repository and quietly start from the destination's
       // default branch, without every commit it was written against.
+      //
+      // Nothing is read from the source that the request already supplies:
+      // with a name and a base both given, the source's git is never asked,
+      // so one that hangs costs the fork nothing. What IS read shares one
+      // budget (`forkSourceBudgetMs`), sized to leave time to answer inside
+      // the picker's 15s, so a source whose git hangs gets its refusal to
+      // the caller rather than a dropped connection.
       let derivedName: string | undefined;
       if (forkSource) {
         const sourceCwd = forkSource.session.cwd;
-        const head = await readCheckoutHead(sourceCwd, runMetadataGit);
-        if (head) derivedName = slugForFork(head.label) || undefined;
-        if (creation.base === undefined) {
-          const base = await this.forkBase(sourceCwd, mainRepoRoot, head);
-          if (!base.ok) {
+        const needsName =
+          creation.name === undefined || creation.name.trim() === "";
+        const needsBase = creation.base === undefined;
+        if (needsName || needsBase) {
+          const reads = this.forkSourceReads();
+          const [head, placements] = await Promise.all([
+            readCheckoutHead(sourceCwd, reads.git),
+            needsBase
+              ? Promise.all([
+                  readRepoPlacement(sourceCwd, reads.git),
+                  readRepoPlacement(mainRepoRoot, reads.git),
+                ])
+              : null,
+          ]);
+          // Before anything reads a null HEAD as "no commits yet": a source
+          // that did not answer is a different refusal, with its own cure.
+          if (reads.timedOut()) {
             return Response.json(
-              { error: base.error },
+              {
+                error:
+                  `git did not answer for the fork's source checkout (${sourceCwd}) ` +
+                  `within ${this.forkSourceBudgetMs}ms. Pass a name ('--worktree <name>') ` +
+                  `and '--base <ref>' to fork without reading it, or try again once ` +
+                  `the source checkout answers.`,
+              },
               { status: 400, headers },
             );
           }
-          if (base.ref !== undefined) creation.base = base.ref;
+          if (head) derivedName = slugForFork(head.label) || undefined;
+          if (placements) {
+            const base = this.forkBase(sourceCwd, placements, head);
+            if (!base.ok) {
+              return Response.json(
+                { error: base.error },
+                { status: 400, headers },
+              );
+            }
+            if (base.ref !== undefined) creation.base = base.ref;
+          }
         }
         // Refused here rather than left to `resolveWorktreeName`, whose
         // generic answer offers a name "or a prompt to derive it from" and
@@ -5965,6 +6033,11 @@ export class DaemonServer {
           branch: created.result.branch,
         };
       };
+
+      // The first side effect is next. A caller that hung up while the
+      // source was being read (or anything above was waiting) gets nothing
+      // made on its behalf.
+      if (req.signal.aborted) return callerGone(headers);
 
       if (withChanges) {
         // The preflight above refuses known occupied names before setup. The
@@ -6152,6 +6225,10 @@ export class DaemonServer {
         headers,
       });
     }
+
+    // Without a worktree, the pane is the first side effect; with one, the
+    // checkout exists by now and the agent it was made for still starts.
+    if (!worktreeInfo && req.signal.aborted) return callerGone(headers);
 
     // Create tmux pane
     // A new window is named after the worktree when the spawn has one (the

@@ -722,6 +722,129 @@ describe("fork base: a source that cannot be read", () => {
     }
   });
 
+  /** Every git call the daemon makes in `dir` runs `bash -c <script>`
+   *  instead: a hang (`exec sleep 20`) or a delay before the real git. */
+  function gitIn(dir: string, script: string): () => void {
+    const original = Bun.spawn;
+    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+      const [bin, flag, cwd] = spawned;
+      const hit = bin === "git" && flag === "-C" && cwd === dir;
+      return (original as (a: string[], b?: unknown) => unknown)(
+        hit ? ["bash", "-c", script, "git", ...spawned.slice(1)] : spawned,
+        opts,
+      );
+    }) as unknown as typeof Bun.spawn;
+    return () => {
+      Bun.spawn = original;
+    };
+  }
+
+  /** The daemon's request handler behind a real listener, so a timeout or
+   *  a client hanging up happens on a real socket. */
+  function listen(internals: Internals) {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => internals.handleRequest(req),
+    });
+    return {
+      url: `http://127.0.0.1:${server.port}/spawn`,
+      stop: () => server.stop(true),
+    };
+  }
+
+  // Name and base are both given, so nothing needs reading from the source,
+  // and a source whose git hangs must cost the fork nothing.
+  it("does not read the source when the fork names both the worktree and the base", async () => {
+    const { repo, linked, internals, source } = forkSource();
+    const unhang = gitIn(linked, "exec sleep 20");
+    const { restore } = withTmuxOnly();
+    try {
+      const res = await within(
+        internals.handleRequest(namedFork(source.id, repo, "main")),
+        4_000,
+      );
+
+      expect(res).not.toBe(PENDING);
+      expect((res as Response).status).toBe(200);
+    } finally {
+      restore();
+      unhang();
+    }
+  });
+
+  // The refusal is only useful if it reaches the caller: the source reads
+  // share one budget that leaves time to answer inside the picker's 15s.
+  it("answers a hung source with the refusal over a real socket, in time", async () => {
+    const { repo, linked, internals, source } = forkSource();
+    (internals as unknown as { forkSourceBudgetMs: number }).forkSourceBudgetMs =
+      600;
+    const unhang = gitIn(linked, "exec sleep 20");
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const started = Date.now();
+      const res = await fetch(daemon.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fork: source.id,
+          cwd: repo,
+          worktree: { name: "named-fork" },
+          detach: true,
+        }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      const body = (await res.json()) as { error?: string };
+
+      expect(Date.now() - started).toBeLessThan(3_000);
+      expect(res.status).toBe(400);
+      expect(body.error).toContain(linked);
+      expect(body.error).toContain("--base");
+      expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+      expect(argv).toHaveLength(0);
+    } finally {
+      daemon.stop();
+      restore();
+      unhang();
+    }
+  });
+
+  // A caller that gave up while the source was being read gets nothing
+  // created on its behalf after it left.
+  it("creates nothing once the caller has hung up", async () => {
+    const { repo, linked, internals, source } = forkSource();
+    const slow = gitIn(linked, 'sleep 0.5; exec git "$@"');
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const caller = new AbortController();
+      setTimeout(() => caller.abort(), 150);
+      await fetch(daemon.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fork: source.id,
+          cwd: repo,
+          worktree: { name: "named-fork" },
+          detach: true,
+        }),
+        signal: caller.signal,
+      }).catch(() => null);
+      await Bun.sleep(2_000);
+
+      expect(existsSync(join(repo, ".claude", "worktrees", "named-fork"))).toBe(
+        false,
+      );
+      expect(gitOut(repo, ["branch", "--list", "named-fork"])).toBe("");
+      expect(argv).toHaveLength(0);
+    } finally {
+      daemon.stop();
+      restore();
+      slow();
+    }
+  });
+
   it("cuts a named fork from the source's HEAD when it can be read", async () => {
     const { repo, linked, internals, source } = forkSource();
     const expected = gitOut(linked, ["rev-parse", "HEAD"]);
