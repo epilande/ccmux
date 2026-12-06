@@ -153,6 +153,7 @@ import {
   fetchPrune,
   listWorktrees,
   normalizePath,
+  readPipe,
   runMetadataGit,
   type GitRun,
 } from "./worktree-git";
@@ -404,18 +405,19 @@ interface GitInfo {
   worktreeRoot: string | null;
 }
 
-interface GitInfoCacheEntry {
-  info: GitInfo;
-  expiresAt: number;
-  /** The entry is a timeout's fallback, not git's answer: fine to show, no
-   *  basis for a decision (see `requireGitInfo`). */
-  timedOut?: boolean;
-}
-
-/** One git lookup's outcome, timeout kept apart from "not a repository". */
+/** One git lookup's outcome, "no answer" kept apart from "not a repository". */
 interface GitLookup {
   info: GitInfo;
-  timedOut: boolean;
+  /**
+   * Why git gave no answer, when it gave none: it ran past its deadline, or
+   * could not be started at all. `info` is then {@link UNKNOWN_GIT_INFO}, fine
+   * to show and no basis for a decision (see `requireGitInfo`).
+   */
+  unanswered: "timeout" | "failed" | null;
+}
+
+interface GitInfoCacheEntry extends GitLookup {
+  expiresAt: number;
 }
 
 /** A cwd git can't answer for: not a repo, unborn HEAD, deleted dir. */
@@ -1066,38 +1068,41 @@ export class DaemonServer {
   /**
    * Git facts a DECISION rests on (where a worktree goes, which ref a fork
    * is cut from, whether two checkouts share a repository), or the reason
-   * there are none. Unlike {@link getGitInfo} it never takes a cached
-   * timeout for an answer: it asks git again, under the same deadline, and a
-   * second timeout is reported as one rather than read as "not a repository",
-   * which would fork from the main checkout's branch or refuse a directory
-   * that is a repo.
+   * there are none. Unlike {@link getGitInfo} it never takes "no answer" for
+   * one: it skips a cached timeout and asks git again, under the same
+   * deadline, and a git that still does not answer, or cannot be run, is
+   * reported as such rather than read as "not a repository", which would
+   * fork from the main checkout's branch or refuse a directory that is a
+   * repo.
    */
   private async requireGitInfo(
     cwd: string,
   ): Promise<{ ok: true; info: GitInfo } | { ok: false; error: string }> {
-    const { info, timedOut } = await this.lookupGitInfo(cwd, true);
-    if (!timedOut) return { ok: true, info };
+    const { info, unanswered } = await this.lookupGitInfo(cwd, true);
+    if (!unanswered) return { ok: true, info };
+    const what =
+      unanswered === "timeout"
+        ? `git did not answer for ${cwd} within ${this.gitInfoTimeoutMs / 1000}s`
+        : `git could not be run for ${cwd}`;
     return {
       ok: false,
-      error:
-        `git did not answer for ${cwd} within ${this.gitInfoTimeoutMs / 1000}s, ` +
-        `so nothing was created. Try again once git responds there.`,
+      error: `${what}, so nothing was created. Try again once git responds there.`,
     };
   }
 
   /** The cache, then any lookup already running, then a new one. A
    *  `verified` caller skips a cached timeout; joining a running lookup is
-   *  fine either way, since its outcome says whether it timed out. */
+   *  fine either way, since its outcome says whether git answered. */
   private lookupGitInfo(cwd: string, verified: boolean): Promise<GitLookup> {
     const cached = this.gitInfoCache.get(cwd);
     if (
       cached &&
       cached.expiresAt > Date.now() &&
-      !(verified && cached.timedOut)
+      !(verified && cached.unanswered)
     ) {
       return Promise.resolve({
         info: cached.info,
-        timedOut: cached.timedOut === true,
+        unanswered: cached.unanswered,
       });
     }
 
@@ -1116,35 +1121,37 @@ export class DaemonServer {
    * A thrown spawn (git missing, fork failure) is deliberately not cached: it
    * says nothing about this cwd, so the next call retries. A non-zero exit
    * (not a repo, deleted dir, unborn HEAD) is a real answer and is cached.
+   * Neither a thrown spawn nor a timeout is an answer at all, and the lookup
+   * says so (`unanswered`) rather than handing back a "not a repository".
    *
-   * A git still running after {@link GIT_INFO_TIMEOUT_MS} is abandoned, and
-   * the read told to kill it: the caller gets {@link UNKNOWN_GIT_INFO}. The
-   * race is decided here rather than inside the read because a killed git can
-   * leave its stdout held open by a child it started, and the read waits on
-   * that pipe. The fallback IS cached: unlike a failed spawn, a hang is likely
-   * to repeat for this cwd, and every later event for the row would otherwise
-   * wait out the timeout again. The row shows no branch until the entry
-   * expires and git is asked again. It is cached AS a timeout, though, which
-   * `requireGitInfo` will not take for an answer.
+   * A git still running after {@link GIT_INFO_TIMEOUT_MS} is abandoned: the
+   * deadline aborts the read, which kills git and lets go of its stdout, and
+   * the caller gets {@link UNKNOWN_GIT_INFO}. This waits for the read to let
+   * go before returning, as `runGit` does with its pipes, so a caller that
+   * asks git again after a timeout never stacks a second reader on a pipe
+   * the first one still holds. The fallback IS cached: unlike a failed spawn,
+   * a hang is likely to repeat for this cwd, and every later event for the
+   * row would otherwise wait out the timeout again. The row shows no branch
+   * until the entry expires and git is asked again. It is cached AS a
+   * timeout, though, which `requireGitInfo` will not take for an answer.
    */
   private async resolveGitInfo(cwd: string): Promise<GitLookup> {
-    const abort = new AbortController();
-    let timer: Timer | undefined;
-    const timedOut = new Promise<null>((resolve) => {
-      timer = setTimeout(() => {
-        abort.abort();
-        resolve(null);
-      }, this.gitInfoTimeoutMs);
-    });
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), this.gitInfoTimeoutMs);
     try {
-      const answer = await Promise.race([
-        this.readGitInfo(cwd, abort.signal),
-        timedOut,
-      ]);
-      const lookup: GitLookup = {
-        info: answer ?? UNKNOWN_GIT_INFO,
-        timedOut: answer === null,
-      };
+      let info = UNKNOWN_GIT_INFO;
+      try {
+        info = await this.readGitInfo(cwd, deadline.signal);
+      } catch {
+        // A read the deadline aborted may reject as it lets go: that is the
+        // timeout below, not a failed spawn.
+        if (!deadline.signal.aborted) {
+          return { info: UNKNOWN_GIT_INFO, unanswered: "failed" };
+        }
+      }
+      const lookup: GitLookup = deadline.signal.aborted
+        ? { info: UNKNOWN_GIT_INFO, unanswered: "timeout" }
+        : { info, unanswered: null };
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
@@ -1152,8 +1159,6 @@ export class DaemonServer {
         expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS,
       });
       return lookup;
-    } catch {
-      return { info: UNKNOWN_GIT_INFO, timedOut: false };
     } finally {
       clearTimeout(timer);
       this.gitInfoInflight.delete(cwd);
@@ -1204,25 +1209,33 @@ export class DaemonServer {
         "--git-dir",
         "--git-common-dir",
       ],
-      // stderr is never read, so don't pay for a pipe on this path.
-      { stdout: "pipe", stderr: "ignore" },
+      // stderr is never read, so don't pay for a pipe on this path. The env
+      // is passed so `git` resolves through the CURRENT PATH (Bun otherwise
+      // uses the one it started with), which is how a test stands a stub in.
+      { stdout: "pipe", stderr: "ignore", env: process.env },
     );
-    // Timed out (see `resolveGitInfo`): don't leave the git running.
-    signal.addEventListener(
-      "abort",
-      () => {
-        try {
-          proc.kill();
-        } catch {
-          // Already exited.
-        }
-      },
-      { once: true },
-    );
-    const [stdout, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      proc.exited,
-    ]);
+    // Past the deadline (see `resolveGitInfo`): kill git and stop waiting on
+    // it. The lookup waits for this read to settle, so nothing below may wait
+    // on git once aborted: `readPipe` cancels its reader (a child git started
+    // can hold stdout open after git dies), and the exit is raced against the
+    // abort (a git stuck in uninterruptible IO outlives even SIGKILL).
+    const abandoned = new Promise<null>((resolve) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // Already exited.
+          }
+          resolve(null);
+        },
+        { once: true },
+      );
+    });
+    const stdout = await readPipe(proc.stdout, signal);
+    const exitCode = await Promise.race([proc.exited, abandoned]);
+    if (exitCode === null) return UNKNOWN_GIT_INFO;
     const lines = stdout
       .trim()
       .split("\n")

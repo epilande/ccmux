@@ -42,17 +42,11 @@ export interface GitResult {
 /** Runs `git -C <cwd> <args...>`. Never throws; a failed spawn is exit 127. */
 export type GitRun = (cwd: string, args: string[]) => Promise<GitResult>;
 
-/**
- * Default runner. A spawn failure (git missing, cwd deleted between listing
- * and running) is reported as a non-zero exit rather than a throw, so one
- * unreachable repo can't abort a scan over every other repo. Read-only callers
- * can bound both output reads and process exit. Mutation callers leave the
- * deadline unset: killing git does not stop a hook that is still mutating.
- * Timeout results discard partial data.
- */
 /** Read a pipe to the end. Abort cancels the reader so a hung pipe cannot
- *  outlive the deadline that killed git. */
-async function readPipe(
+ *  outlive the deadline that killed git: a git that started a child (an
+ *  fsmonitor, a credential helper) leaves its stdout open after it dies.
+ *  Settles promptly once aborted, with "". */
+export async function readPipe(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal,
 ): Promise<string> {
@@ -80,6 +74,14 @@ async function readPipe(
   return signal.aborted ? "" : text;
 }
 
+/**
+ * Default runner. A spawn failure (git missing, cwd deleted between listing
+ * and running) is reported as a non-zero exit rather than a throw, so one
+ * unreachable repo can't abort a scan over every other repo. Read-only callers
+ * can bound both output reads and process exit. Mutation callers leave the
+ * deadline unset: killing git does not stop a hook that is still mutating.
+ * Timeout results discard partial data.
+ */
 export async function runGit(
   cwd: string,
   args: string[],

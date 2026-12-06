@@ -282,6 +282,20 @@ function runFixtureGit(cwd: string, ...args: string[]): void {
   }
 }
 
+/**
+ * A git read that never answers. Like the real one, it lets go once the
+ * lookup's deadline aborts it, a moment after rather than in the same tick.
+ */
+function unansweredRead(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    signal.addEventListener(
+      "abort",
+      () => setTimeout(() => reject(new Error("git read aborted")), 0),
+      { once: true },
+    );
+  });
+}
+
 function fakePane(overrides: Partial<TmuxPane> = {}): TmuxPane {
   return {
     paneId: "%1",
@@ -5855,7 +5869,7 @@ describe("POST /spawn", () => {
           const timeout = internals.gitInfoTimeoutMs;
           internals.gitInfoTimeoutMs = 25;
           internals.readGitInfo = (cwd, signal) =>
-            cwd === linked ? new Promise(() => {}) : realRead(cwd, signal);
+            cwd === linked ? unansweredRead(signal) : realRead(cwd, signal);
           expect((await internals.getGitInfo(linked)).mainRepoRoot).toBeNull();
           internals.gitInfoTimeoutMs = timeout;
           internals.readGitInfo = realRead;
@@ -5950,7 +5964,7 @@ describe("POST /spawn", () => {
           await timeOutOnce(internals, linked, realRead);
           internals.gitInfoTimeoutMs = 25;
           internals.readGitInfo = (cwd, signal) =>
-            cwd === linked ? new Promise(() => {}) : realRead(cwd, signal);
+            cwd === linked ? unansweredRead(signal) : realRead(cwd, signal);
           const { argv, restore } = withTmuxOnly();
           try {
             const res = await internals.handleRequest(
@@ -5970,6 +5984,53 @@ describe("POST /spawn", () => {
             expect(argv).toHaveLength(0);
           } finally {
             restore();
+            rmSync(repo, { recursive: true, force: true });
+          }
+        });
+
+        // Not a timeout: git could not be started at all (out of processes,
+        // a vanished binary). That is no answer either, and read as "not a
+        // repository" it cut a `{path}` fork from the main checkout.
+        it("refuses a {path} fork when git cannot be run for the source, creating nothing", async () => {
+          const repo = fixtureRepo();
+          const linked = join(repo, "trees", "feature");
+          fixtureGit(repo, "worktree", "add", "-q", "-b", "feature", linked);
+          const { manager, internals } = serverForAgents([pathForkAgent]);
+          const source = manager.createPaneTrackedSession({
+            agentType: "pathy",
+            paneId: "%3",
+            cwd: linked,
+            pid: 4242,
+            nativeSessionId: "src-sid",
+          });
+          const { cleanup } = transcriptFor(manager, source.id);
+          await internals.getGitInfo(linked);
+          internals.gitInfoCache.delete(linked);
+          const realRead = internals.readGitInfo.bind(internals);
+          internals.readGitInfo = (cwd, signal) =>
+            cwd === linked
+              ? Promise.reject(new Error("spawn failed"))
+              : realRead(cwd, signal);
+          const { argv, restore } = withTmuxOnly();
+          try {
+            const res = await internals.handleRequest(
+              spawnRequest({
+                fork: source.id,
+                cwd: repo,
+                worktree: {},
+                detach: true,
+              }),
+            );
+
+            expect(res.status).toBe(400);
+            const { error } = (await res.json()) as { error: string };
+            expect(error).toContain("git could not be run");
+            expect(error).toContain(linked);
+            expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+            expect(argv).toHaveLength(0);
+          } finally {
+            restore();
+            cleanup();
             rmSync(repo, { recursive: true, force: true });
           }
         });
