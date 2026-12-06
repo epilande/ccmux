@@ -1,0 +1,571 @@
+/**
+ * Where a session IS, for the two decisions that act on it: which worktrees
+ * prune may offer, and which commit a fork into a new worktree starts from.
+ *
+ * A file of its own because every case here drives REAL git against fixture
+ * repos (some through a `git` on PATH that hangs on purpose), and
+ * `server.test.ts` is already contended.
+ *
+ * The invariants under test:
+ *
+ * - Prune offers a worktree only when there is physical path evidence that no
+ *   live session is inside it. git's answer for a session's cwd is not that
+ *   evidence: it is null for a deleted directory, and missing for a git that
+ *   never answers.
+ * - A session whose location cannot be established holds every worktree, in
+ *   every repo, an explicitly scoped one included.
+ * - A git that does not answer fails closed for the repo it hangs in, and
+ *   never stalls the scan of any other.
+ * - A fork with no explicit base starts from the source's own HEAD, or is
+ *   refused. It never quietly starts from the destination's default branch
+ *   because the source could not be read.
+ */
+
+import { describe, it, expect, mock, afterEach, beforeEach } from "bun:test";
+import { join as joinPath } from "path";
+import { tmpdir as osTmpdir } from "os";
+
+// Same redirect as server.test.ts: nothing here should reach the developer's
+// real ~/.config/ccmux.
+const placementTestHome = joinPath(
+  osTmpdir(),
+  `ccmux-placement-test-${process.pid}-${Date.now()}`,
+);
+process.env.CCMUX_HOME = placementTestHome;
+const actualCcmuxConfig = await import("../lib/config");
+mock.module("../lib/config", () => ({
+  ...actualCcmuxConfig,
+  STATE_FILE: joinPath(placementTestHome, "state.json"),
+}));
+
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
+import { DaemonServer } from "./server";
+import { SessionManager } from "./sessions";
+import { AttentionTracker } from "./attention-tracker";
+import { InvocationManager } from "./invocation-manager";
+import { InvocationRegistry } from "./invokers/registry";
+import { stubInvoker } from "./invokers/test-helpers";
+import { BUILTIN_AGENTS, type AgentDef } from "../lib/agents";
+import type { TmuxPane } from "../types/session";
+
+type Internals = {
+  handleRequest(req: Request): Promise<Response>;
+  getGitInfo(cwd: string): Promise<{ mainRepoRoot: string | null }>;
+  /** Shortened here so a hang is observed in milliseconds, not seconds. */
+  pruneDeadlines: {
+    locate: number;
+    repoLookup: number;
+    git: number;
+    fetch: number;
+    repo: number;
+  };
+};
+
+const pathForkAgent: AgentDef = {
+  ...BUILTIN_AGENTS.find((a) => a.name === "claude")!,
+  name: "pathy",
+  executable: "pathy",
+  promptCommand: "{bin} '{prompt}'",
+  forkCommand: "{bin} --resume '{path}' --fork-session",
+};
+
+function createServer() {
+  const manager = new SessionManager();
+  const paneCache = new Map<string, TmuxPane>();
+  const server = new DaemonServer(
+    manager,
+    () => paneCache,
+    (name: string) =>
+      name === pathForkAgent.name
+        ? pathForkAgent
+        : BUILTIN_AGENTS.find((a) => a.name === name),
+    new AttentionTracker(5_000),
+    new InvocationManager(
+      manager,
+      new InvocationRegistry(
+        stubInvoker("claude-interactive"),
+        stubInvoker("subprocess"),
+      ),
+    ),
+    () => null,
+    {
+      sendLiteralToPane: mock(async () => true),
+      sendPromptToPane: mock(async () => true),
+    },
+    null,
+    null,
+  );
+  return { manager, internals: server as unknown as Internals };
+}
+
+/** Hermetic in both directions; see the same constant in server.test.ts. */
+const GIT_FIXTURE_ENV: Record<string, string> = {
+  ...(process.env as Record<string, string>),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "ccmux test",
+  GIT_AUTHOR_EMAIL: "test@ccmux.invalid",
+  GIT_COMMITTER_NAME: "ccmux test",
+  GIT_COMMITTER_EMAIL: "test@ccmux.invalid",
+};
+
+function fixtureGit(cwd: string, ...args: string[]): void {
+  const proc = Bun.spawnSync(["git", "-C", cwd, ...args], {
+    env: GIT_FIXTURE_ENV,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(
+      `fixture setup failed: git ${args.join(" ")}: ${proc.stderr.toString().trim()}`,
+    );
+  }
+}
+
+function gitOut(cwd: string, args: string[]): string {
+  return Bun.spawnSync(["git", "-C", cwd, ...args], {
+    env: GIT_FIXTURE_ENV,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+    .stdout.toString()
+    .trim();
+}
+
+let root: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(realpathSync(tmpdir()), "ccmux-placement-"));
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+/**
+ * A repo under `root/<name>` with one linked worktree whose branch is merged
+ * into main: removable on local evidence alone, so the only thing that can
+ * keep it off the candidate list is a session holding it.
+ */
+function prunableRepo(name: string): { repo: string; worktree: string } {
+  const repo = join(root, name);
+  mkdirSync(repo, { recursive: true });
+  fixtureGit(root, "init", "-q", "--initial-branch=main", repo);
+  writeFileSync(join(repo, "README.md"), "hi\n");
+  fixtureGit(repo, "add", "README.md");
+  fixtureGit(repo, "commit", "-q", "-m", "init");
+  const worktree = join(root, `${name}-wt`);
+  fixtureGit(repo, "worktree", "add", "-q", "-b", "feat/done", worktree);
+  writeFileSync(join(worktree, "a.txt"), "a\n");
+  fixtureGit(worktree, "add", "-A");
+  fixtureGit(worktree, "commit", "-q", "-m", "work");
+  fixtureGit(repo, "merge", "-q", "--no-ff", "-m", "merge", "feat/done");
+  return { repo, worktree };
+}
+
+/** A paneless agent working in `cwd`: nothing but the scan can hold for it,
+ *  since the run's last-moment pane check has no pane to look at. */
+function workingBackgroundAgent(
+  manager: SessionManager,
+  cwd: string,
+  daemonShort = "held",
+): void {
+  manager.createBackgroundSession({
+    daemonShort,
+    pid: null,
+    cwd,
+    logPath: null,
+    version: null,
+    status: "working",
+    attentionType: null,
+    pendingTool: null,
+    lastPrompt: null,
+    lastActivityAt: null,
+  });
+}
+
+interface Scan {
+  candidates: Array<{ path: string }>;
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+async function scan(internals: Internals, query = ""): Promise<Scan> {
+  const res = await internals.handleRequest(
+    new Request(`http://127.0.0.1:2269/worktrees/prune-candidates${query}`),
+  );
+  expect(res.status).toBe(200);
+  return (await res.json()) as Scan;
+}
+
+function scoped(repo: string): string {
+  return `?repo=${encodeURIComponent(repo)}`;
+}
+
+async function dryRun(
+  internals: Internals,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  return internals.handleRequest(
+    new Request("http://127.0.0.1:2269/worktrees/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, dryRun: true }),
+    }),
+  );
+}
+
+const PENDING = Symbol("pending");
+
+/** `promise`, or PENDING if it has not settled within `ms`. */
+async function within<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<T | typeof PENDING> {
+  return Promise.race([
+    promise,
+    Bun.sleep(ms).then((): typeof PENDING => PENDING),
+  ]);
+}
+
+function candidatePaths(result: Scan): string[] {
+  return result.candidates.map((c) => c.path);
+}
+
+describe("prune occupancy: where an agent is", () => {
+  it("holds a worktree whose agent's directory was deleted under a symlink to it", async () => {
+    const { repo, worktree } = prunableRepo("repo");
+    const alias = join(root, "alias");
+    symlinkSync(worktree, alias);
+    const { manager, internals } = createServer();
+    // `build` never existed: git exits nonzero for this cwd, and the alias
+    // spelling never string-matches the canonical worktree path.
+    workingBackgroundAgent(manager, join(alias, "build"));
+
+    const result = await scan(internals, scoped(repo));
+
+    expect(candidatePaths(result)).not.toContain(realpathSync(worktree));
+    expect(result.skipped).toContainEqual(
+      expect.objectContaining({
+        path: realpathSync(worktree),
+        reason: "an agent is working here",
+      }),
+    );
+    const res = await dryRun(internals, { paths: [worktree], repo });
+    expect(res.status).toBe(409);
+    expect(existsSync(worktree)).toBe(true);
+  });
+
+  it("holds a worktree whose agent's own directory inside it was deleted", async () => {
+    const { repo, worktree } = prunableRepo("repo");
+    const { manager, internals } = createServer();
+    workingBackgroundAgent(manager, join(worktree, "gone", "deeper"));
+
+    const result = await scan(internals, scoped(repo));
+
+    expect(candidatePaths(result)).not.toContain(realpathSync(worktree));
+    expect(result.skipped).toContainEqual(
+      expect.objectContaining({
+        path: realpathSync(worktree),
+        reason: "an agent is working here",
+      }),
+    );
+  });
+
+  // The other side of the same rule: a deleted directory whose surviving
+  // ancestor is outside every worktree places the agent there, and holds
+  // nothing.
+  it("still offers a worktree when the agent's deleted directory was elsewhere", async () => {
+    const { repo, worktree } = prunableRepo("repo");
+    const { manager, internals } = createServer();
+    workingBackgroundAgent(manager, join(root, "scratch", "gone"));
+
+    const result = await scan(internals, scoped(repo));
+
+    expect(candidatePaths(result)).toContain(realpathSync(worktree));
+  });
+
+  // A symlink loop cannot be resolved at all, so no path says where the
+  // agent is. Nothing anywhere can be proved free of it, so nothing is
+  // offered, not even in a repo the request explicitly scoped to.
+  it("holds every worktree, an explicitly scoped repo's too, while an agent cannot be located", async () => {
+    const { repo, worktree } = prunableRepo("repo");
+    const loop = join(root, "loop");
+    symlinkSync(loop, loop);
+    const { manager, internals } = createServer();
+    workingBackgroundAgent(manager, join(loop, "inside"));
+
+    const result = await scan(internals, scoped(repo));
+
+    expect(result.candidates).toHaveLength(0);
+    expect(result.skipped).toContainEqual(
+      expect.objectContaining({
+        path: realpathSync(worktree),
+        reason: expect.stringContaining("cannot tell where"),
+      }),
+    );
+    const res = await dryRun(internals, { paths: [worktree], repo });
+    expect(res.status).toBe(409);
+    expect(existsSync(worktree)).toBe(true);
+  });
+});
+
+/**
+ * Make every `git -C <dir under dir> ...` the daemon spawns hang, or only the
+ * listed subcommands there, by spawning a real `sleep` in its place: a real
+ * process, so the pipes stay open and a kill is a real kill, exactly as with
+ * a git stuck on a dead mount. Intercepted at `Bun.spawn` because that is the
+ * one place every git call passes through: a `git` put first on PATH does not
+ * reach a spawn without an explicit `env`, which resolves against the PATH
+ * the process started with.
+ */
+function hangGitUnder(dir: string, subcommands: string[] = []): () => void {
+  const original = Bun.spawn;
+  Bun.spawn = ((spawned: string[], opts?: unknown) => {
+    const [bin, flag, cwd, subcommand] = spawned;
+    const hangs =
+      bin === "git" &&
+      flag === "-C" &&
+      typeof cwd === "string" &&
+      (cwd === dir || cwd.startsWith(`${dir}/`)) &&
+      (subcommands.length === 0 || subcommands.includes(subcommand ?? ""));
+    return (original as (a: string[], b?: unknown) => unknown)(
+      hangs ? ["sleep", "20"] : spawned,
+      opts,
+    );
+  }) as unknown as typeof Bun.spawn;
+  return () => {
+    Bun.spawn = original;
+  };
+}
+
+/** Shorten only the deadline a test exercises: the rest keep their real
+ *  values, so a slow machine cannot drop a healthy repo's answer. */
+function shortDeadline(
+  internals: Internals,
+  deadline: Partial<Internals["pruneDeadlines"]>,
+): void {
+  internals.pruneDeadlines = { ...internals.pruneDeadlines, ...deadline };
+}
+
+describe("prune: a git that does not answer", () => {
+  it("does not stall a scoped scan of another repo while an agent's repo hangs", async () => {
+    const hung = prunableRepo("hung");
+    const healthy = prunableRepo("healthy");
+    const { manager, internals } = createServer();
+    shortDeadline(internals, { repoLookup: 300 });
+    // Hung before the agent arrives: creating it starts the git lookup a
+    // scan would otherwise find already answered in the cache.
+    const restore = hangGitUnder(hung.repo);
+    workingBackgroundAgent(manager, hung.repo);
+    try {
+      const result = await within(scan(internals, scoped(healthy.repo)), 4_000);
+
+      expect(result).not.toBe(PENDING);
+      expect(candidatePaths(result as Scan)).toContain(
+        realpathSync(healthy.worktree),
+      );
+      const res = await within(
+        dryRun(internals, {
+          paths: [healthy.worktree],
+          repo: healthy.repo,
+        }),
+        4_000,
+      );
+      expect(res).not.toBe(PENDING);
+      expect((res as Response).status).toBe(200);
+    } finally {
+      restore();
+    }
+  });
+
+  // Both repos are in scope (an agent sits in each main checkout), and git
+  // hangs only on the hung repo's dirty check, deep in classification. That
+  // repo answers nothing, and the other answers as if it were alone.
+  it("drops a repo whose classification hangs without holding up another", async () => {
+    const hung = prunableRepo("hung");
+    const healthy = prunableRepo("healthy");
+    const { manager, internals } = createServer();
+    shortDeadline(internals, { git: 1_500 });
+    workingBackgroundAgent(manager, hung.repo, "in-hung");
+    workingBackgroundAgent(manager, healthy.repo, "in-healthy");
+    const baseline = await scan(internals);
+    expect(candidatePaths(baseline)).toEqual(
+      expect.arrayContaining([
+        realpathSync(hung.worktree),
+        realpathSync(healthy.worktree),
+      ]),
+    );
+
+    const restore = hangGitUnder(hung.worktree, ["status"]);
+    try {
+      const result = await within(scan(internals), 8_000);
+
+      expect(result).not.toBe(PENDING);
+      const paths = candidatePaths(result as Scan);
+      expect(paths).toContain(realpathSync(healthy.worktree));
+      expect(paths).not.toContain(realpathSync(hung.worktree));
+    } finally {
+      restore();
+    }
+  });
+
+  // The fetch writes refs, so it is waited on for a while and never killed.
+  // Past the wait, the scan goes ahead on the refs it already has.
+  it("does not wait out a hung fetch", async () => {
+    const { repo, worktree } = prunableRepo("repo");
+    const { manager, internals } = createServer();
+    shortDeadline(internals, { fetch: 300 });
+    workingBackgroundAgent(manager, repo);
+    const restore = hangGitUnder(repo, ["fetch"]);
+    try {
+      const result = await within(scan(internals), 4_000);
+
+      expect(result).not.toBe(PENDING);
+      expect(candidatePaths(result as Scan)).toContain(realpathSync(worktree));
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("fork base: a source that cannot be read", () => {
+  /** A linked worktree with a commit main does not have, and a `{path}`-form
+   *  fork source sitting in it. */
+  function forkSource() {
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    fixtureGit(root, "init", "-q", "--initial-branch=main", repo);
+    fixtureGit(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    const linked = join(repo, "trees", "feature");
+    fixtureGit(repo, "worktree", "add", "-q", "-b", "feature", linked);
+    fixtureGit(linked, "commit", "-q", "--allow-empty", "-m", "source only");
+    const { manager, internals } = createServer();
+    const source = manager.createPaneTrackedSession({
+      agentType: "pathy",
+      paneId: "%3",
+      cwd: linked,
+      pid: 4242,
+      nativeSessionId: "src-sid",
+    });
+    const transcript = join(root, "src-sid.jsonl");
+    writeFileSync(transcript, "{}\n");
+    manager.setLogPath(source.id, transcript);
+    return { repo, linked, internals, source };
+  }
+
+  /** tmux stubbed, real git left alone; `argv` records every tmux call. */
+  function withTmuxOnly() {
+    const original = Bun.spawn;
+    const argv: string[][] = [];
+    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+      if (spawned[0] !== "tmux") {
+        return (original as (a: string[], b?: unknown) => unknown)(
+          spawned,
+          opts,
+        );
+      }
+      argv.push(spawned);
+      const out = spawned[1] === "display-message" ? "@9 $3\n" : "%99\n";
+      return {
+        exited: Promise.resolve(0),
+        stdout: new Blob([out]).stream(),
+        stderr: new Blob([""]).stream(),
+      };
+    }) as unknown as typeof Bun.spawn;
+    return { argv, restore: () => (Bun.spawn = original) };
+  }
+
+  function namedFork(sourceId: string, repo: string, base?: string) {
+    return new Request("http://localhost/spawn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fork: sourceId,
+        cwd: repo,
+        worktree: { name: "named-fork", ...(base ? { base } : {}) },
+        detach: true,
+      }),
+    });
+  }
+
+  // `chmod 000` keeps nobody out but root, so as root these prove nothing.
+  const asRoot = process.getuid?.() === 0;
+
+  for (const cache of ["cold", "warm"] as const) {
+    it.skipIf(asRoot)(
+      `refuses a named fork rather than cutting it from main (${cache} git cache)`,
+      async () => {
+        const { repo, linked, internals, source } = forkSource();
+        if (cache === "warm") {
+          expect((await internals.getGitInfo(linked)).mainRepoRoot).toBe(repo);
+        }
+        chmodSync(linked, 0o000);
+        const { argv, restore } = withTmuxOnly();
+        try {
+          const res = await internals.handleRequest(namedFork(source.id, repo));
+          const body = (await res.json()) as { error?: string };
+
+          expect(res.status).toBe(400);
+          expect(body.error).toContain(linked);
+          expect(body.error).toContain("--base");
+          expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+          expect(gitOut(repo, ["branch", "--list", "named-fork"])).toBe("");
+          expect(argv).toHaveLength(0);
+        } finally {
+          restore();
+          chmodSync(linked, 0o755);
+        }
+      },
+    );
+  }
+
+  // The refusal is about the IMPLICIT base only: one the caller names needs
+  // nothing read from the source.
+  it.skipIf(asRoot)(
+    "still forks from an unreadable source when the base is explicit",
+    async () => {
+      const { repo, linked, internals, source } = forkSource();
+      chmodSync(linked, 0o000);
+      const { restore } = withTmuxOnly();
+      try {
+        const res = await internals.handleRequest(
+          namedFork(source.id, repo, "main"),
+        );
+
+        expect(res.status).toBe(200);
+      } finally {
+        restore();
+        chmodSync(linked, 0o755);
+      }
+    },
+  );
+
+  it("cuts a named fork from the source's HEAD when it can be read", async () => {
+    const { repo, linked, internals, source } = forkSource();
+    const expected = gitOut(linked, ["rev-parse", "HEAD"]);
+    const { restore } = withTmuxOnly();
+    try {
+      const res = await internals.handleRequest(namedFork(source.id, repo));
+      const body = (await res.json()) as {
+        worktree: { path: string; base?: string };
+      };
+
+      expect(res.status).toBe(200);
+      expect(body.worktree.base).toBe("feature");
+      expect(gitOut(body.worktree.path, ["rev-parse", "HEAD"])).toBe(expected);
+    } finally {
+      restore();
+    }
+  });
+});

@@ -7,13 +7,23 @@ import {
   mock,
   spyOn,
 } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  isMergedInto,
   parseUpstreamTrack,
+  readRepoPlacement,
   readUpstreamStates,
+  resolvePhysicalPath,
   runGit,
   type GitResult,
   type GitRun,
@@ -85,6 +95,7 @@ describe("runGit deadlines", () => {
           exitCode: 124,
           stdout: "",
           stderr: "git timed out after 10ms",
+          timedOut: true,
         });
         expect(kill).toHaveBeenCalledWith("SIGKILL");
       } finally {
@@ -229,5 +240,117 @@ describe("readUpstreamStates", () => {
       ahead: 1,
       behind: 2,
     });
+  });
+});
+
+/**
+ * Where a directory physically is, which is what the prune gate places a
+ * session by. These run against the real filesystem, since the cases are
+ * about what `realpath` can and cannot see.
+ */
+describe("resolvePhysicalPath", () => {
+  it("resolves an existing path through its symlinks", async () => {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "alias"));
+
+    expect(await resolvePhysicalPath(join(root, "alias"), 1_000)).toEqual({
+      known: true,
+      path: realpathSync(real),
+    });
+  });
+
+  it("places a deleted directory by the part of it that still exists", async () => {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "alias"));
+
+    expect(
+      await resolvePhysicalPath(join(root, "alias", "build", "out"), 1_000),
+    ).toEqual({
+      known: true,
+      path: join(realpathSync(real), "build", "out"),
+    });
+  });
+
+  it("follows a dangling link to where its target was", async () => {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(join(real, "gone"), join(root, "dangling"));
+
+    expect(
+      await resolvePhysicalPath(join(root, "dangling", "deeper"), 1_000),
+    ).toEqual({
+      known: true,
+      path: join(realpathSync(real), "gone", "deeper"),
+    });
+  });
+
+  it("cannot place a path through a symlink loop", async () => {
+    const loop = join(root, "loop");
+    symlinkSync(loop, loop);
+
+    const at = await resolvePhysicalPath(join(loop, "inside"), 1_000);
+
+    expect(at.known).toBe(false);
+  });
+
+  it("cannot place a relative path", async () => {
+    expect((await resolvePhysicalPath("some/dir", 1_000)).known).toBe(false);
+  });
+});
+
+/** Which repository a directory is in, as git says it, never guessed. */
+describe("readRepoPlacement", () => {
+  it("names the repository's common git dir", async () => {
+    const repo = join(root, "repo");
+    await git(root, ["init", "-q", repo]);
+
+    expect(await readRepoPlacement(repo, runGit)).toEqual({
+      kind: "repo",
+      commonDir: join(realpathSync(repo), ".git"),
+    });
+  });
+
+  it("is outside only on git's own word", async () => {
+    // Under the OS temp dir, which is in no repository.
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+
+    expect(await readRepoPlacement(plain, runGit)).toEqual({ kind: "outside" });
+  });
+
+  it("is unknown for a directory git cannot enter", async () => {
+    const placement = await readRepoPlacement(join(root, "missing"), runGit);
+
+    expect(placement.kind).toBe("unknown");
+  });
+
+  it("is unknown when git timed out, whatever it exited with", async () => {
+    const placement = await readRepoPlacement(root, async () => ({
+      exitCode: 124,
+      stdout: "",
+      stderr: "git timed out after 10ms",
+      timedOut: true,
+    }));
+
+    expect(placement).toEqual({
+      kind: "unknown",
+      reason: "git timed out after 10ms",
+    });
+  });
+});
+
+describe("isMergedInto", () => {
+  // The tips are what tell a brand-new worktree (its branch sitting on the
+  // base tip) from a merged one. Without them, ancestry alone says "merged"
+  // for both, so a failed read must not fall through to it.
+  it("says not merged when the branch tips cannot be read", async () => {
+    const git: GitRun = async (_cwd, args) =>
+      args[0] === "rev-parse"
+        ? { exitCode: 124, stdout: "", stderr: "timed out", timedOut: true }
+        : { exitCode: 0, stdout: "", stderr: "" };
+
+    expect(await isMergedInto(root, "feat", ["main"], git)).toBe(false);
   });
 });

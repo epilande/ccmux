@@ -31,6 +31,7 @@ import {
   paneOccupants,
   runPrune,
   scanRepo,
+  scanRepos,
   selectPRForBranch,
   trashPathFor,
   type GhPRRow,
@@ -687,6 +688,27 @@ describe("session gate", () => {
     expect(scan.skipped[0].reason).toBe("an agent is working here");
   });
 
+  // A session nobody could place could be in any worktree, so it holds them
+  // all, including ones its own (unknown) directory has nothing to do with.
+  it("holds every worktree while some session cannot be located", async () => {
+    const { repo, wt } = await mergedWorktree("gate-unlocated");
+
+    const scan = await scanRepo(repo, {
+      skipFetch: true,
+      lookupPR: noPR,
+      sessionsFor: () => [],
+      unlocated: "cannot tell where claude s9 is (ELOOP)",
+    });
+
+    expect(scan.candidates).toEqual([]);
+    expect(scan.skipped).toEqual([
+      expect.objectContaining({
+        path: normalizePath(wt),
+        reason: "cannot tell where claude s9 is (ELOOP)",
+      }),
+    ]);
+  });
+
   it("still classifies a worktree with no session at all", async () => {
     const { repo } = await mergedWorktree("gate-none");
 
@@ -1208,6 +1230,66 @@ describe("end-idle gate", () => {
       // Nothing holds the directory any more, so the removal still proceeds.
       expect(result.outcomes[0].removed).toBe(true);
       expect(existsSync(wt)).toBe(false);
+    });
+
+    // Placed by where the live cwd physically is, as the scan placed it. Its
+    // `build/` is gone and it is spelled through a symlink to the worktree,
+    // so the string is inside nothing; read that way it "moved", the busy
+    // check never saw it, and the directory went while it worked.
+    it("refuses when a working agent's deleted cwd is inside the worktree through a symlink", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-alias");
+      const kill = killSpy();
+      const alias = join(root, "alias-to-wt");
+      symlinkSync(candidate.path, alias);
+
+      const result = await runPrune([candidate], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: () => ({
+          status: "working",
+          pid: 4242,
+          tmuxPane: "%9",
+          cwd: join(alias, "build"),
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+      });
+
+      expect(result.outcomes[0].error).toBe(
+        "its agent is working now, not idle; nothing was deleted",
+      );
+      expect(kill.signals).toEqual([]);
+      expect(existsSync(wt)).toBe(true);
+    });
+
+    // Nowhere it can be placed is not "somewhere else": it could be here.
+    it("refuses when an agent's live cwd cannot be placed at all", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-unplaced");
+      const kill = killSpy();
+      const loop = join(root, "loop");
+      symlinkSync(loop, loop);
+
+      const result = await runPrune([candidate], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: () => ({
+          status: "idle",
+          pid: 4242,
+          tmuxPane: "%9",
+          cwd: join(loop, "inside"),
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+      });
+
+      expect(result.outcomes[0].error).toContain("cannot tell where");
+      expect(result.outcomes[0].removed).toBe(false);
+      expect(kill.signals).toEqual([]);
+      expect(existsSync(wt)).toBe(true);
     });
 
     // Containment, not equality. An agent that cd'd within its own worktree
@@ -3828,5 +3910,78 @@ describe("describeHttpFailure", () => {
 
   it("leaves other statuses as the status", () => {
     expect(describeHttpFailure(500)).toBe("HTTP 500");
+  });
+});
+
+/**
+ * A git that stops answering fails closed for its own repo, and only its own:
+ * the repos are scanned side by side, so the others answer as if it were not
+ * there.
+ */
+describe("scanRepos with a git that does not answer", () => {
+  async function mergedRepo(
+    name: string,
+  ): Promise<{ repo: string; wt: string }> {
+    const { repo } = await makeRepo(name);
+    const wt = join(root, "wt", name);
+    await git(repo, ["worktree", "add", "-b", `feat/${name}`, wt, "main"]);
+    writeFileSync(join(wt, "work.txt"), "work\n");
+    await git(wt, ["add", "-A"]);
+    await git(wt, ["commit", "-m", "work"]);
+    await git(repo, ["merge", "--no-ff", "-m", "merge", `feat/${name}`]);
+    return { repo, wt };
+  }
+
+  /** Real git, except that calls under `dir` never settle (or, with
+   *  `timedOut`, come back as a call killed at its deadline). */
+  function hangingUnder(dir: string, how: "hang" | "timedOut"): GitRun {
+    return (cwd, args) => {
+      if (!cwd.startsWith(dir) || args[0] !== "status") {
+        return runGit(cwd, args);
+      }
+      if (how === "hang") return new Promise(() => {});
+      return Promise.resolve({
+        exitCode: 124,
+        stdout: "",
+        stderr: "git timed out after 10ms",
+        timedOut: true,
+      });
+    };
+  }
+
+  it("abandons a repo past its deadline without holding up another", async () => {
+    const hung = await mergedRepo("hung");
+    const healthy = await mergedRepo("healthy");
+
+    const started = Date.now();
+    const scan = await scanRepos([hung.repo, healthy.repo], {
+      skipFetch: true,
+      lookupPR: noPR,
+      git: hangingUnder(normalizePath(hung.wt), "hang"),
+      repoDeadlineMs: 500,
+    });
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(scan.candidates.map((c) => c.path)).toEqual([
+      normalizePath(healthy.wt),
+    ]);
+  });
+
+  // A timed-out dirty check on its own would read as "dirty", which is still
+  // a candidate (removable with consent). A repo whose git is timing out
+  // offers nothing at all instead.
+  it("offers nothing from a repo where any git call timed out", async () => {
+    const hung = await mergedRepo("hung");
+    const healthy = await mergedRepo("healthy");
+
+    const scan = await scanRepos([hung.repo, healthy.repo], {
+      skipFetch: true,
+      lookupPR: noPR,
+      git: hangingUnder(normalizePath(hung.wt), "timedOut"),
+    });
+
+    expect(scan.candidates.map((c) => c.path)).toEqual([
+      normalizePath(healthy.wt),
+    ]);
   });
 });

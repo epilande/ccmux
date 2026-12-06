@@ -16,8 +16,9 @@
  */
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstat, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 /**
  * Resolve a path through symlinks so git's recorded worktree path and a
@@ -33,10 +34,111 @@ export function normalizePath(path: string): string {
   }
 }
 
+/**
+ * Where a directory physically is, or why that cannot be said.
+ *
+ * {@link resolvePhysicalPath}'s answer. `unknown` is never "nowhere": a caller
+ * deciding what is safe to delete has to treat it as "could be anywhere".
+ */
+export type PhysicalPath =
+  | { known: true; path: string }
+  | { known: false; reason: string };
+
+/** Symlink hops plus missing components a resolution may walk. */
+const MAX_RESOLVE_STEPS = 64;
+
+/**
+ * The physical location of `path`, for deciding what it is inside of.
+ *
+ * `realpath` when the path exists. When it does not (an agent's directory was
+ * deleted under it), the deepest part that still exists is resolved and the
+ * missing components are put back on: `alias/build` with `alias` a symlink to
+ * a worktree and `build` gone is placed in that worktree, which the string
+ * `alias/build` never is. A dangling symlink on the way is followed to where
+ * it pointed, so a link whose target was deleted places by its target too.
+ * What this cannot see is a deleted SYMLINK: a missing component is taken as
+ * a plain directory, since nothing is left to say otherwise.
+ *
+ * Asynchronous and bounded, unlike {@link normalizePath}: this runs over the
+ * cwds of live sessions, and a cwd on a mount that has stopped answering must
+ * not freeze the daemon. A timeout, a relative path, and any failure other
+ * than a missing component (a loop, a permission error) answer `unknown`.
+ */
+export async function resolvePhysicalPath(
+  path: string,
+  timeoutMs: number,
+): Promise<PhysicalPath> {
+  if (!isAbsolute(path)) {
+    return { known: false, reason: `'${path}' is not an absolute path` };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<PhysicalPath>((resolveDeadline) => {
+    timer = setTimeout(
+      () =>
+        resolveDeadline({
+          known: false,
+          reason: `resolving ${path} took longer than ${timeoutMs}ms`,
+        }),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([walkToPhysical(path), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function walkToPhysical(path: string): Promise<PhysicalPath> {
+  let current = resolve(path);
+  /** Missing components below `current`, innermost first. */
+  const missing: string[] = [];
+  for (let step = 0; step < MAX_RESOLVE_STEPS; step++) {
+    try {
+      const real = await realpath(current);
+      return { known: true, path: join(real, ...[...missing].reverse()) };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return { known: false, reason: `${current}: ${code ?? String(err)}` };
+      }
+    }
+    // `current` or something above it is missing. A dangling link here is
+    // followed to its target, since that is where this path really led.
+    let link: string | null = null;
+    try {
+      if ((await lstat(current)).isSymbolicLink()) {
+        link = await readlink(current);
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return { known: false, reason: `${current}: ${code ?? String(err)}` };
+      }
+    }
+    if (link !== null) {
+      current = resolve(dirname(current), link);
+      continue;
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return { known: false, reason: `nothing of ${path} exists` };
+    }
+    missing.push(basename(current));
+    current = parent;
+  }
+  return {
+    known: false,
+    reason: `${path}: more than ${MAX_RESOLVE_STEPS} links or missing components`,
+  };
+}
+
 export interface GitResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  /** Killed at its deadline: not an answer, whatever the exit code says. */
+  timedOut?: true;
 }
 
 /** Runs `git -C <cwd> <args...>`. Never throws; a failed spawn is exit 127. */
@@ -94,7 +196,11 @@ export async function runGit(
     const stdout = readPipe(proc.stdout, controller.signal);
     const stderr = readPipe(proc.stderr, controller.signal);
     const result = Promise.all([stdout, stderr, proc.exited]).then(
-      ([out, err, exitCode]) => ({ exitCode, stdout: out, stderr: err }),
+      ([out, err, exitCode]): GitResult => ({
+        exitCode,
+        stdout: out,
+        stderr: err,
+      }),
     );
     if (timeoutMs === undefined) return await result;
 
@@ -111,12 +217,13 @@ export async function runGit(
           exitCode: 124,
           stdout: "",
           stderr: `git timed out after ${timeoutMs}ms`,
+          timedOut: true,
         });
       }, timeoutMs);
     });
     try {
       const raced = await Promise.race([result, timeout]);
-      if (raced.exitCode === 124) {
+      if (raced.timedOut) {
         await Promise.allSettled([stdout, stderr]);
       }
       return raced;
@@ -130,6 +237,43 @@ export async function runGit(
       stderr: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+/**
+ * Which repository a directory belongs to, as git itself says it, or why git
+ * could not say.
+ *
+ * `outside` is only ever git's own positive answer ("not a git repository"),
+ * never an inference from silence: a directory that cannot be entered, has
+ * been deleted, or whose git did not answer in time is `unknown`, and a
+ * caller choosing what to build on has to refuse rather than guess.
+ */
+export type RepoPlacement =
+  | { kind: "repo"; commonDir: string }
+  | { kind: "outside" }
+  | { kind: "unknown"; reason: string };
+
+/** A fresh, bounded read of {@link RepoPlacement}. Never a cached answer. */
+export async function readRepoPlacement(
+  dir: string,
+  git: GitRun,
+): Promise<RepoPlacement> {
+  const res = await git(dir, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ]);
+  const commonDir = res.stdout.trim();
+  if (res.exitCode === 0 && isAbsolute(commonDir)) {
+    return { kind: "repo", commonDir: normalizePath(commonDir) };
+  }
+  if (res.exitCode !== 0 && /not a git repository/i.test(res.stderr)) {
+    return { kind: "outside" };
+  }
+  const why =
+    res.stderr.trim().split("\n")[0] ||
+    `git exited ${res.exitCode} without saying why`;
+  return { kind: "unknown", reason: why.replace(/^fatal: /, "") };
 }
 
 /** Bound coalesced metadata reads without timing out git mutations. */
@@ -553,6 +697,11 @@ export async function isMergedInto(
 ): Promise<boolean> {
   const branchRef = `refs/heads/${branch}`;
   const tips = await readTips(repoRoot, [branchRef, ...baseRefs], git);
+  // Without the tips, the brand-new-worktree check below cannot run, and the
+  // ancestry loop alone would call a branch sitting on a base tip merged. A
+  // git that failed or timed out must not be what makes a worktree look
+  // finished, so no tips means no merge.
+  if (!tips) return false;
   const branchTip = tips.get(branchRef);
   // Never call a branch "merged into itself": the default branch's own
   // worktree would otherwise classify as removable. Applied once, so the
@@ -587,24 +736,23 @@ export async function isMergedInto(
  *
  * All or nothing: git interleaves its "unknown revision" complaint with the
  * SHAs it did resolve, so a short reply cannot be mapped back to the refs that
- * produced it. An empty map means "no equality knowledge", which leaves
- * {@link isMergedInto} on the ancestry answer alone.
+ * produced it. Null means git gave no usable answer.
  */
 async function readTips(
   repoRoot: string,
   refs: string[],
   git: GitRun,
-): Promise<Map<string, string>> {
+): Promise<Map<string, string> | null> {
   const res = await git(
     repoRoot,
     ["rev-parse"].concat(refs.map((ref) => `${ref}^{commit}`)),
   );
-  if (res.exitCode !== 0) return new Map();
+  if (res.exitCode !== 0) return null;
   const lines = res.stdout
     .trim()
     .split("\n")
     .map((line) => line.trim());
-  if (lines.length !== refs.length) return new Map();
+  if (lines.length !== refs.length) return null;
   return new Map(refs.map((ref, i) => [ref, lines[i]]));
 }
 
