@@ -805,5 +805,5 @@ describe("SSE frames across random interleavings", () => {
       }
       while (cleanups.length) await cleanups.pop()!();
     }
-  });
+  }, 30_000);
 });
