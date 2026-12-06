@@ -803,7 +803,7 @@ describe("DaemonServer", () => {
   });
 
   describe("onBranchPRsChanged", () => {
-    it("skips sessions whose cwd cannot match before enriching", async () => {
+    it("skips sessions whose cwd cannot match before projecting", async () => {
       const { manager, internals } = createServer();
       manager.createSession(
         "match",
@@ -818,54 +818,38 @@ describe("DaemonServer", () => {
 
       const seen: string[] = [];
       const spy = spyOn(
-        internals as unknown as { enrichSession: (s: Session) => unknown },
-        "enrichSession",
+        internals as unknown as { projectSession: (s: Session) => unknown },
+        "projectSession",
       ).mockImplementation((s: Session) => {
         seen.push(s.id);
-        return Promise.resolve({} as EnrichedSession);
+        return {} as EnrichedSession;
       });
 
       await internals.onBranchPRsChanged("/Users/test/proj", "feat/x");
 
-      // Only the cwd-matching session pays for an enrich; the changed-key
-      // handler fires once per key, so this filter is what keeps a cold
-      // cache from going sessions × keys.
+      // Only the cwd-matching session is projected; the changed-key handler
+      // fires once per key, so this filter is what keeps a cold cache from
+      // going sessions × keys.
       expect(seen).toEqual(["match"]);
       spy.mockRestore();
     });
 
-    it("drops a session removed during the enrich await", async () => {
+    it("announces nothing for a session that is no longer visible", async () => {
       const { manager, internals } = createServer();
       manager.createSession(
         "match",
         "/Users/test/.claude/projects/-Users-test-proj/match.jsonl",
       );
+      manager.updateSession("match", { gitBranch: "feat/x" });
       internals.visibleSessions.add("match");
 
       const events: SSEEvent[] = [];
       internals.broadcastEvent = (event: SSEEvent) => {
         events.push(event);
       };
-      // The manager's own created-event fan-out is async and already runs this
-      // session through `recordBroadcast`. Drain it, then clear both, so what
-      // the assertions see is about this handler alone.
-      await Bun.sleep(50);
-      events.length = 0;
+      // Demoted before the PR lookup lands, the way a removal leaves it.
+      internals.visibleSessions.delete("match");
       internals.lastPaneSummary.delete("match");
-
-      // The removal lands inside the await, exactly where the pre-await
-      // visibility check cannot see it.
-      const spy = spyOn(
-        internals as unknown as { enrichSession: (s: Session) => unknown },
-        "enrichSession",
-      ).mockImplementation((s: Session) => {
-        internals.visibleSessions.delete(s.id);
-        return Promise.resolve({
-          id: s.id,
-          gitBranch: "feat/x",
-          summary: "Wire up the summary column",
-        } as unknown as EnrichedSession);
-      });
 
       await internals.onBranchPRsChanged("/Users/test/proj", "feat/x");
 
@@ -874,7 +858,6 @@ describe("DaemonServer", () => {
       // would ever reap it.
       expect(events).toEqual([]);
       expect(internals.lastPaneSummary.has("match")).toBe(false);
-      spy.mockRestore();
     });
   });
 

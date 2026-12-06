@@ -240,6 +240,18 @@ export class PRResolver {
     return entry?.prs ?? null;
   }
 
+  /**
+   * The cached value alone, starting nothing: for a caller that must not
+   * spawn `gh`, such as an SSE projection whose branch git has not confirmed
+   * yet. A stale value is still returned.
+   */
+  peek(cwd: string | null, branch: string | null): BranchPR[] | null {
+    if (this.disabled || !cwd || !branch || SKIP_BRANCHES.has(branch)) {
+      return null;
+    }
+    return this.cache.get(`${cwd}\0${branch}`)?.prs ?? null;
+  }
+
   private refresh(key: string, cwd: string, branch: string): void {
     if (this.inflight.has(key)) return;
     if (this.inflight.size >= MAX_CONCURRENT_REFRESHES) return;

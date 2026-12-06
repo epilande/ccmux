@@ -133,6 +133,7 @@ import { PRResolver } from "./pr-resolver";
 import {
   deriveProject,
   deriveProjectInfo,
+  projectCache,
   worktreeFacts,
 } from "./project-derivation";
 import {
@@ -402,6 +403,22 @@ const UNKNOWN_GIT_INFO: GitInfo = {
   worktreeRoot: null,
 };
 
+/** What a row shows that git decides (see `DaemonServer.gitFacts`). */
+type GitFacts = Pick<
+  EnrichedSession,
+  "project" | "gitBranch" | "isWorktree" | "mainRepoRoot" | "worktreeRoot"
+>;
+
+function sameGitFacts(a: GitFacts, b: GitFacts): boolean {
+  return (
+    a.project === b.project &&
+    a.gitBranch === b.gitBranch &&
+    a.isWorktree === b.isWorktree &&
+    a.mainRepoRoot === b.mainRepoRoot &&
+    a.worktreeRoot === b.worktreeRoot
+  );
+}
+
 /**
  * `git rev-parse` echoes an option it doesn't understand back as a literal
  * output line AND exits 0, so an older git (or a shim that drops unknown
@@ -414,6 +431,15 @@ function isEchoedFlag(line: string): boolean {
 }
 
 const GIT_INFO_CACHE_TTL_MS = 30_000;
+/**
+ * How long a connecting client's `init` waits for git to answer for the
+ * cwds it has never seen. Past this, `init` goes out with those rows' log
+ * facts, and each fills in when its git lands (`onGitAnswered`). A
+ * latency choice, not a correctness one: nothing about ordering depends on
+ * it. While git does not answer for a cwd, every client that connects waits
+ * this long.
+ */
+const INIT_GIT_PREFETCH_MS = 3_000;
 /** How often to sweep visible sessions' (cwd, branch) keys through the
  *  PR resolver. Sweeps are cheap (cache reads that never spawn git; only
  *  expired PR keys spawn gh), and worst-case PR staleness = resolver TTL +
@@ -654,18 +680,34 @@ export class DaemonServer {
    * Keyed by session id, cleared wherever `visibleSessions` is.
    *
    * The one invariant: the value recorded here equals what was last put ON
-   * THE WIRE for that session. Three writers keep it, each satisfying that
-   * differently. `recordBroadcast` runs before the enrich on the session-event
-   * arms and in `rebroadcastSession`, reading the same pane cache the enrich
-   * will. `onBranchPRsChanged` records after its await, straight off
-   * `enriched.summary`, because its send is conditional. `syncPaneSummaries`
-   * records the value it just compared.
+   * THE WIRE for that session. Two writers keep it. `recordBroadcast` takes
+   * it from the projection every send ships (the session-event arms,
+   * `rebroadcastSession`, and `onBranchPRsChanged` when it sends), and
+   * `syncPaneSummaries` records the value it just compared.
    *
    * The per-client `init` snapshot is deliberately NOT recorded: it reaches
    * one new client, and recording off it would suppress the broadcast the
    * other clients still need.
    */
   private lastPaneSummary = new Map<string, string | null>();
+  /**
+   * The project last put on the wire for each visible session, recorded by
+   * `recordBroadcast` beside `lastPaneSummary` and cleared with it, and by
+   * `init` for a row nothing has been broadcast for yet. A row's
+   * project can change with no event and no new git answer, when the walk
+   * or another session's creation fills the shared project cache, so the
+   * git and walk refreshes compare a row against this rather than against
+   * what the cache held before (`projectRenamed`).
+   */
+  private lastProject = new Map<string, string>();
+  /**
+   * Visible sessions whose clients may not agree on the project: an `init`
+   * carried one other than `lastProject`, so the record no longer speaks for
+   * every client. `projectRenamed` treats such a row as renamed whatever the
+   * record says, and the next broadcast of the row, which every client gets,
+   * settles it (`recordBroadcast`).
+   */
+  private projectUnsettled = new Set<string>();
   /** Rotating start index for `sweepBranchPRs`, see its docstring. */
   private sweepOffset = 0;
   private gitInfoCache = new Map<string, GitInfoCacheEntry>();
@@ -675,6 +717,11 @@ export class DaemonServer {
   private warnedAboutGitFlags = false;
   /** Coalesces concurrent lookups for one cwd onto a single git spawn. */
   private gitInfoInflight = new Map<string, Promise<GitInfo>>();
+  /** {@link INIT_GIT_PREFETCH_MS}; an instance field so tests can set it. */
+  private initPrefetchMs = INIT_GIT_PREFETCH_MS;
+  /** Cache refreshes already scheduled to run after the current stack (see
+   *  `scheduleRefresh`), so a burst of frames for one cwd starts one. */
+  private queuedRefreshes = new Set<string>();
   /** `/repo-facts` caller directories resolved to a main checkout root. */
   private repoFactsRootCache = new Map<
     string,
@@ -858,13 +905,15 @@ export class DaemonServer {
         console.log(
           `handoff: queued handoff from ${record.fromSessionId} to ${record.toSessionId} expired undelivered`,
         );
-        void this.rebroadcastSession(record.toSessionId);
+        this.rebroadcastSession(record.toSessionId);
       },
     });
 
-    // Listen for session changes
-    this.sessionManager.on("change", async (event: SessionEvent) => {
-      const sseEvent = await this.sessionEventToSSE(event);
+    // Listen for session changes. Synchronous end to end: the frame is
+    // projected from the state this event left, in the same tick, so frames
+    // reach clients in the order the state changed (see `projectSession`).
+    this.sessionManager.on("change", (event: SessionEvent) => {
+      const sseEvent = this.sessionEventToSSE(event);
       if (sseEvent) this.broadcastEvent(sseEvent);
     });
 
@@ -891,7 +940,7 @@ export class DaemonServer {
     // without waiting for their next organic event.
     this.prResolver = new PRResolver({
       onChange: (cwd, branch) => {
-        void this.onBranchPRsChanged(cwd, branch);
+        this.onBranchPRsChanged(cwd, branch);
       },
     });
   }
@@ -954,30 +1003,24 @@ export class DaemonServer {
     return paneInfo?.currentPath ?? session.cwd;
   }
 
-  private async onBranchPRsChanged(cwd: string, branch: string) {
+  private onBranchPRsChanged(cwd: string, branch: string): void {
     const timestamp = new Date().toISOString();
     const paneCache = this.getPaneCache();
     for (const session of this.sessionManager.getSessions()) {
       if (!this.visibleSessions.has(session.id)) continue;
-      // Cheap synchronous pre-filter on cwd before paying for the enrich:
-      // on a cold cache this handler fires once per changed key, so
-      // enriching every visible session here is sessions × keys calls.
+      // Cheap pre-filter on cwd before projecting: on a cold cache this
+      // handler fires once per changed key, so projecting every visible
+      // session here is sessions × keys calls.
       if (this.effectiveCwd(session, paneCache) !== cwd) continue;
-      const enriched = await this.enrichSession(session);
-      // A removal can land during that await, and it clears both sets. Re-read
-      // rather than trusting the pre-await check: otherwise the set below
-      // re-inserts a key nothing ever reaps (the sync iterates visible
-      // sessions only) and the send announces a session that is already gone.
-      if (!this.visibleSessions.has(session.id)) continue;
-      if (enriched.gitBranch !== branch) continue;
-      // Recorded off the enriched value rather than through
-      // `recordBroadcast`: the send is conditional, and a session this loop
-      // skips must keep whatever the last real broadcast told the clients.
-      this.lastPaneSummary.set(session.id, enriched.summary);
+      const projected = this.projectSession(session);
+      if (projected.gitBranch !== branch) continue;
+      // Recorded only here, as it is sent: a session this loop skips must
+      // keep whatever the last real broadcast told the clients.
+      this.recordBroadcast(projected);
       this.broadcastEvent({
         type: "session_updated",
         timestamp,
-        session: enriched,
+        session: projected,
       });
     }
   }
@@ -1009,20 +1052,34 @@ export class DaemonServer {
    * (not a repo, deleted dir, unborn HEAD) is a real answer and is cached.
    */
   private async resolveGitInfo(cwd: string): Promise<GitInfo> {
+    let info: GitInfo;
+    let previous: GitInfo | undefined;
     try {
-      const info = await this.readGitInfo(cwd);
+      info = await this.readGitInfo(cwd);
+      previous = this.gitInfoCache.get(cwd)?.info;
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
         info,
         expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS,
       });
-      return info;
     } catch {
       return UNKNOWN_GIT_INFO;
     } finally {
       this.gitInfoInflight.delete(cwd);
     }
+    // Outside the try above: the prune scan and the fork base wait on this
+    // lookup, and a broadcast that throws must not turn git's answer into
+    // "not a repository" for them.
+    try {
+      this.onGitAnswered(cwd, previous, info);
+    } catch (err) {
+      console.error(
+        `ccmux: re-broadcast after git answered for ${cwd} failed:`,
+        err,
+      );
+    }
+    return info;
   }
 
   /**
@@ -1145,23 +1202,132 @@ export class DaemonServer {
     return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
   }
 
+  /**
+   * A session as its SSE frames carry it, projected from what the daemon
+   * holds right now, with no I/O and no await. Every session frame (`init`
+   * rows, `session_created`, `session_updated`) is built here in the same
+   * tick it is sent, so a frame can never mix two points in time, and frames
+   * reach clients in the order the state changed: a removal cannot be
+   * overtaken by its row's create, nor a pane move by the pane it left.
+   *
+   * Git is read from the cache, an expired entry included (a branch rarely
+   * changes inside the TTL, and stale beats waiting), the project from the
+   * project cache, and PRs from the PR cache. A missing or expired git entry
+   * starts one coalesced lookup, as main's enrichment always has, and is not
+   * waited on. Nothing else here does I/O: the filesystem walk that names a
+   * non-repo directory and the `gh` lookup are refreshes, scheduled to run
+   * once the frame has gone (`scheduleRefresh`), and only once git has
+   * answered. With a fresh entry it has; with a cold or stale one, the PR
+   * lookup waits for the answer to this projection's own git lookup, and the
+   * walk for `onGitAnswered`. The lookup takes the branch git names, or the
+   * session's own when git names none, as main's does. Until a cwd has ever
+   * been answered, its rows carry the session's own log facts.
+   */
+  private projectSession(
+    session: Readonly<Session>,
+    asksForPRs = true,
+  ): EnrichedSession {
+    const paneInfo = this.paneOf(session);
+    const cwd = paneInfo?.currentPath ?? session.cwd;
+    const cached = this.gitInfoCache.get(cwd);
+    const projected = this.composeSession(session, paneInfo, cached?.info);
+    if (!cached || cached.expiresAt <= Date.now()) {
+      // Chained here rather than run for every git answer: a lookup a
+      // local-only caller starts (`GET /worktrees`) must not start PR ones.
+      void this.getGitInfo(cwd).then((info) => {
+        if (asksForPRs) this.refreshPRs(cwd, info.branch ?? session.gitBranch);
+      });
+    } else {
+      if (asksForPRs) this.refreshPRs(cwd, projected.gitBranch);
+      this.nameUnplacedDir(cwd, cached.info, session.project);
+    }
+    return projected;
+  }
+
+  /**
+   * Run a cache refresh after the stack that sent the frame is done: a
+   * `gh` spawn or a filesystem walk does not belong on it, and a walk on a
+   * stalled mount would hold every client. Deduped per key until it runs.
+   */
+  private scheduleRefresh(key: string, run: () => void): void {
+    if (this.queuedRefreshes.has(key)) return;
+    this.queuedRefreshes.add(key);
+    queueMicrotask(() => {
+      this.queuedRefreshes.delete(key);
+      try {
+        run();
+      } catch (err) {
+        console.error("ccmux: cache refresh failed:", err);
+      }
+    });
+  }
+
+  /** Refresh the PRs for the branch a git answer gives `cwd` (or, when it
+   *  names none, the session's own), for a row the daemon sends. */
+  private refreshPRs(cwd: string, branch: string | null): void {
+    if (!this.headerPR || !branch) return;
+    this.scheduleRefresh(
+      `pr\0${cwd}\0${branch}`,
+      () => void this.prResolver.get(cwd, branch),
+    );
+  }
+
+  /**
+   * A session with git's answer for where it lives, for the HTTP endpoints
+   * that read worktree and repo facts off it. Waits for git as main always
+   * has, and projects against the pane read before that wait, so the answer
+   * is about the cwd it was asked for.
+   */
   private async enrichSession(
     session: Session,
     localOnly = false,
   ): Promise<EnrichedSession> {
-    const paneCache = this.getPaneCache();
-    const paneInfo = session.tmuxPane ? paneCache.get(session.tmuxPane) : null;
+    const paneInfo = this.paneOf(session);
+    const cwd = paneInfo?.currentPath ?? session.cwd;
+    const gitInfo = await this.getGitInfo(cwd);
+    // git has answered, so this does what main always did after the same
+    // wait: walk a directory it places in no repository for its project,
+    // and look up PRs for the branch it names (the session's own when it
+    // names none).
+    if (this.gitProjectName(gitInfo.mainRepoRoot, cwd) === null) {
+      deriveProject(cwd, session.project, { homeDir: this.homeDir });
+    }
+    if (!localOnly && this.headerPR) {
+      this.prResolver.get(cwd, gitInfo.branch ?? session.gitBranch);
+    }
+    return this.composeSession(session, paneInfo, gitInfo, localOnly);
+  }
+
+  private paneOf(session: Readonly<Session>): TmuxPane | null {
+    return session.tmuxPane
+      ? (this.getPaneCache().get(session.tmuxPane) ?? null)
+      : null;
+  }
+
+  /**
+   * The wire shape of a session, from its pane and git's answer for the cwd
+   * that pane is in. `gitInfo` undefined means git has never answered for
+   * that cwd: the row carries the session's own branch and project, and
+   * nothing walks the filesystem for it, since a cwd git has not answered
+   * for may sit on a mount that is not answering either.
+   */
+  private composeSession(
+    session: Readonly<Session>,
+    paneInfo: TmuxPane | null,
+    gitInfo: GitInfo | undefined,
+    localOnly = false,
+  ): EnrichedSession {
     const tmuxTarget = paneInfo?.target ?? null;
     const paneCwd = paneInfo?.currentPath ?? null;
-    const effectiveCwd = this.effectiveCwd(session, paneCache);
-    const gitInfo = await this.getGitInfo(effectiveCwd);
-    const gitBranch = gitInfo.branch ?? session.gitBranch;
-    // Synchronous cache read; the resolver refreshes in the background and
-    // onBranchPRsChanged re-broadcasts when a lookup lands a new value.
+    const effectiveCwd = paneCwd ?? session.cwd;
+    const facts = this.gitFacts(session, effectiveCwd, gitInfo);
+    // The cached value only. Refreshes start elsewhere, once git has
+    // answered, and onBranchPRsChanged re-broadcasts when one lands a new
+    // value.
     const branchPRs =
       localOnly || !this.headerPR
         ? null
-        : this.prResolver.get(effectiveCwd, gitBranch);
+        : this.prResolver.peek(effectiveCwd, facts.gitBranch);
     // Derived exactly like tmuxTarget, off the same paneInfo: a Claude
     // invoke runs inside a `ccmux-invoke-<id>` detached session, so the
     // pane's sessionName carries the invocation id. No cold-cache
@@ -1183,29 +1349,7 @@ export class DaemonServer {
       paneCwd,
       paneTitle: paneInfo?.paneTitle ?? null,
       summary: paneSummaryOf(session, paneInfo),
-      // One read, one answer: when git resolved this cwd, the repo name is
-      // the main checkout's basename from that SAME read, so `project` and
-      // the worktree facts below cannot contradict each other.
-      //
-      // Deriving them separately did contradict, and permanently: git info
-      // expires after 30s while `deriveProject`'s cache never evicts, so a
-      // cwd that becomes a worktree after its first enrich (git allows
-      // `worktree add` into an existing empty directory) kept grouping under
-      // the stale name for the daemon's whole life while its label named the
-      // new repo. `deriveProject` remains the fallback for the cwds git
-      // can't answer for (not a repo, bare repo, deleted directory) AND for
-      // the cwds `gitProjectName` refuses to bless (a literal `~/.git`
-      // repo, S4); its walk may be cold here, since the daemon only ever
-      // primed it with `session.cwd` and this is the pane-preferred cwd.
-      project:
-        this.gitProjectName(gitInfo.mainRepoRoot, effectiveCwd) ??
-        deriveProject(effectiveCwd, session.project, {
-          homeDir: this.homeDir,
-        }),
-      gitBranch,
-      isWorktree: gitInfo.isWorktree,
-      mainRepoRoot: gitInfo.mainRepoRoot,
-      worktreeRoot: gitInfo.worktreeRoot,
+      ...facts,
       branchPRs,
       originInvocationId,
       ...(queued
@@ -1220,20 +1364,162 @@ export class DaemonServer {
   }
 
   /**
+   * What a row shows that git decides, for the cwd it lives in, from memory
+   * alone. `gitInfo` undefined (git has never answered there) gives the
+   * session's own branch and project.
+   */
+  private gitFacts(
+    session: Readonly<Session>,
+    effectiveCwd: string,
+    gitInfo: GitInfo | undefined,
+  ): GitFacts {
+    if (!gitInfo) {
+      return {
+        project: session.project,
+        gitBranch: session.gitBranch,
+        isWorktree: false,
+        mainRepoRoot: null,
+        worktreeRoot: null,
+      };
+    }
+    return {
+      // One read, one answer: when git resolved this cwd, the repo name is
+      // the main checkout's basename from that SAME read, so `project` and
+      // the worktree facts below cannot contradict each other.
+      //
+      // Deriving them separately did contradict, and permanently: git info
+      // expires after 30s while `deriveProject`'s cache never evicts, so a
+      // cwd that becomes a worktree after its first enrich (git allows
+      // `worktree add` into an existing empty directory) kept grouping under
+      // the stale name for the daemon's whole life while its label named the
+      // new repo. `deriveProject`'s walk remains the name for the cwds git
+      // can't answer for (not a repo, bare repo, deleted directory) AND for
+      // the cwds `gitProjectName` refuses to bless (a literal `~/.git`
+      // repo, S4), read here from its cache only: the walk runs once git
+      // has said so, never on a projection (`enrichSession`,
+      // `walkProject`), and the session's own project stands in until then.
+      project:
+        this.gitProjectName(gitInfo.mainRepoRoot, effectiveCwd) ??
+        projectCache.get(effectiveCwd)?.project ??
+        session.project,
+      gitBranch: gitInfo.branch ?? session.gitBranch,
+      isWorktree: gitInfo.isWorktree,
+      mainRepoRoot: gitInfo.mainRepoRoot,
+      worktreeRoot: gitInfo.worktreeRoot,
+    };
+  }
+
+  /**
    * Push one session's current enrichment to every SSE client. Used when
    * something OUTSIDE the session's own state changed what clients should see
-   * about it (a handoff queued, delivered or expired), where no
-   * `SessionManager` event is coming.
+   * about it (a handoff queued, delivered or expired, a git answer or walk
+   * that renamed it), where no `SessionManager` event is coming.
+   *
+   * `asksForPRs` false for a re-send a cache refresh caused (a git answer,
+   * the walk): whoever started that refresh may show no PRs at all, and the
+   * row's own demand has asked already.
    */
-  private async rebroadcastSession(sessionId: string): Promise<void> {
+  private rebroadcastSession(sessionId: string, asksForPRs = true): void {
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !this.visibleSessions.has(sessionId)) return;
-    this.recordBroadcast(session);
+    const projected = this.projectSession(session, asksForPRs);
+    this.recordBroadcast(projected);
     this.broadcastEvent({
       type: "session_updated",
       timestamp: new Date().toISOString(),
-      session: await this.enrichSession(session),
+      session: projected,
     });
+  }
+
+  /**
+   * git answered for `cwd`. Every visible row there was projected from
+   * `previous` (cold, stale, or the same), so a row whose git facts come out
+   * different is re-sent, and so is one whose project differs from the one
+   * last sent for it, since another session may have named the directory in
+   * the meantime. A row with neither (a "not a repository" for a row already
+   * showing its own log facts, or the TTL refresh of an unchanged answer) is
+   * left alone. The comparison reads memory only, as a projection does. The
+   * git counterpart of `onBranchPRsChanged`.
+   *
+   * For a directory git places in no repository, this is also where the
+   * filesystem walk that names its project is scheduled (`walkProject`). PR
+   * lookups are not started here, not even by the re-sends: whoever asked
+   * git may show no PRs at all (a local-only `GET /worktrees`).
+   */
+  private onGitAnswered(
+    cwd: string,
+    previous: GitInfo | undefined,
+    next: GitInfo,
+  ): void {
+    const rows = this.visibleRowsIn(cwd);
+    for (const session of rows) {
+      const after = this.gitFacts(session, cwd, next);
+      if (
+        !sameGitFacts(this.gitFacts(session, cwd, previous), after) ||
+        this.projectRenamed(session, after.project)
+      ) {
+        this.rebroadcastSession(session.id, false);
+      }
+    }
+    const first = rows[0];
+    if (first) this.nameUnplacedDir(cwd, next, first.project);
+  }
+
+  /**
+   * For a directory git has answered is in no repository, schedule the walk
+   * that names it (`walkProject`), unless its name is cached already. Called
+   * with an answer git has given, fresh: an expired one is no confirmation.
+   */
+  private nameUnplacedDir(cwd: string, info: GitInfo, fallback: string): void {
+    if (this.gitProjectName(info.mainRepoRoot, cwd) !== null) return;
+    if (projectCache.has(cwd)) return;
+    this.scheduleRefresh(`project\0${cwd}`, () =>
+      this.walkProject(cwd, fallback),
+    );
+  }
+
+  /**
+   * Name a directory git places in no repository by `deriveProject`'s
+   * filesystem walk, as main names it after its own git wait, and re-send
+   * the rows sent under another project. The walk is skipped when something
+   * else (another session's creation, an HTTP read) filled the cache since
+   * this was scheduled; the rows sent before that still get the name. Runs
+   * as a scheduled refresh, never on a projection.
+   */
+  private walkProject(cwd: string, fallback: string): void {
+    const info = this.gitInfoCache.get(cwd)?.info;
+    if (!info) return;
+    if (!projectCache.has(cwd)) {
+      deriveProject(cwd, fallback, { homeDir: this.homeDir });
+    }
+    for (const session of this.visibleRowsIn(cwd)) {
+      if (
+        this.projectRenamed(session, this.gitFacts(session, cwd, info).project)
+      ) {
+        this.rebroadcastSession(session.id, false);
+      }
+    }
+  }
+
+  /** Whether `project` differs from the one last sent for a row, or its
+   *  clients may disagree about it (`projectUnsettled`). A row nothing has
+   *  been sent for has nothing to correct. */
+  private projectRenamed(session: Readonly<Session>, project: string): boolean {
+    if (this.projectUnsettled.has(session.id)) return true;
+    const sent = this.lastProject.get(session.id);
+    return sent !== undefined && sent !== project;
+  }
+
+  /** Visible rows whose effective cwd is `cwd`. */
+  private visibleRowsIn(cwd: string): Readonly<Session>[] {
+    const paneCache = this.getPaneCache();
+    return this.sessionManager
+      .getSessions()
+      .filter(
+        (s) =>
+          this.visibleSessions.has(s.id) &&
+          this.effectiveCwd(s, paneCache) === cwd,
+      );
   }
 
   /**
@@ -1242,26 +1528,16 @@ export class DaemonServer {
    * this funnel a turn that ends by changing status and title together
    * broadcast twice, once on the event and once on the next scan.
    *
-   * Used by the sends whose enriched session is unconditional: the three
-   * session-event arms and `rebroadcastSession`. It is called BEFORE the
-   * enrich each of those awaits, which is what makes it exact rather than
-   * merely close. `enrichSession` reads git, whose cache expires in 30s, so a
-   * send can resolve a whole `git` spawn later than the `syncPaneSummaries`
-   * at the end of the very same scan, and recording after that await would
-   * record a summary read from a later tick's pane cache. Recording before it
-   * lands the value the enrich itself will ship, since both read the pane
-   * cache in this tick. See `lastPaneSummary` for the invariant and for how
-   * the other two writers meet it.
+   * Called with the projection every send ships: the three session-event
+   * arms, `rebroadcastSession`, and `onBranchPRsChanged` when it sends.
+   * Exact, because it records the very values on the wire. It records the
+   * project too (`lastProject`). See `lastPaneSummary` for the invariant
+   * and for the other writer.
    */
-  private recordBroadcast(session: Session): void {
-    const paneCache = this.getPaneCache();
-    this.lastPaneSummary.set(
-      session.id,
-      paneSummaryOf(
-        session,
-        session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
-      ),
-    );
+  private recordBroadcast(projected: EnrichedSession): void {
+    this.lastPaneSummary.set(projected.id, projected.summary);
+    this.lastProject.set(projected.id, projected.project);
+    this.projectUnsettled.delete(projected.id);
   }
 
   /**
@@ -1307,7 +1583,7 @@ export class DaemonServer {
       const previous = this.lastPaneSummary.get(session.id) ?? null;
       this.lastPaneSummary.set(session.id, summary);
       if (had && previous !== summary) {
-        void this.rebroadcastSession(session.id);
+        this.rebroadcastSession(session.id);
       }
     }
   }
@@ -3890,7 +4166,7 @@ export class DaemonServer {
       text,
       truncated,
     });
-    void this.rebroadcastSession(target.id);
+    this.rebroadcastSession(target.id);
     // The live status, not the snapshot this handoff was resolved against:
     // the caller can reach here from the idle path too, when the target
     // turned over mid-request.
@@ -4207,7 +4483,7 @@ export class DaemonServer {
         `handoff: dropped queued handoff ${record.fromSessionId} -> ${sessionId}: ${result.error}`,
       );
     }
-    await this.rebroadcastSession(sessionId);
+    this.rebroadcastSession(sessionId);
   }
 
   /**
@@ -4314,14 +4590,32 @@ export class DaemonServer {
   }
 
   /**
-   * Handle SSE connection
+   * Handle SSE connection.
+   *
+   * The client replaces its whole list on `init`, so `init` must be the
+   * first state frame it sees and every later frame must postdate it.
+   * Registering the client, reading the snapshot and sending `init` are
+   * therefore one synchronous step: nothing can be broadcast between them,
+   * so a change either is in `init` or follows it. Before that step the
+   * client is not registered at all, and needs no buffer.
+   *
+   * The only wait is for git, and it comes first and is bounded
+   * ({@link INIT_GIT_PREFETCH_MS}): on a just-restarted daemon every sidebar
+   * reconnects to a cold git cache at once, and rows sent before git answers
+   * carry log facts until it does. While git does not answer for a cwd, each
+   * client that connects waits out that bound.
    */
   private handleSSE(): Response {
     const clientId = crypto.randomUUID();
+    let cancelled = false;
 
     const stream = new ReadableStream<string>({
       start: async (controller) => {
-        // Store the client
+        await this.prefetchGitInfo();
+        // Gone while git was answering: never registered, nothing to undo.
+        if (cancelled) return;
+
+        // From here to the send, one synchronous step.
         this.sseClients.set(clientId, { id: clientId, controller });
 
         // Send init event with pane-matched + background (paneless) sessions
@@ -4329,10 +4623,21 @@ export class DaemonServer {
           .getSessions()
           .filter((s) => isVisibleSession(s));
         for (const s of matched) this.visibleSessions.add(s.id);
+        const sessions = matched.map((s) => this.projectSession(s));
+        // A row nothing has been broadcast for is known to clients through
+        // `init` alone, so a later rename is measured against what this one
+        // carried. A row with a record keeps it, since clients that saw its
+        // last broadcast never get this `init`; if this `init` carried
+        // something else, the clients now disagree until the next broadcast.
+        for (const row of sessions) {
+          const sent = this.lastProject.get(row.id);
+          if (sent === undefined) this.lastProject.set(row.id, row.project);
+          else if (sent !== row.project) this.projectUnsettled.add(row.id);
+        }
         const initEvent: SSEEvent = {
           type: "init",
           timestamp: new Date().toISOString(),
-          sessions: await this.enrichSessions(matched),
+          sessions,
           activePaneId: this.lastActivePaneId,
           // Snapshot of active + recently-finished invocations so a client
           // (re)connecting after a missed `invocation_finished` can reconcile
@@ -4347,6 +4652,7 @@ export class DaemonServer {
         this.sendToClient(controller, initEvent);
       },
       cancel: () => {
+        cancelled = true;
         this.sseClients.delete(clientId);
       },
     });
@@ -4361,12 +4667,36 @@ export class DaemonServer {
   }
 
   /**
+   * Ask git about every cwd a visible row lives in that it has never
+   * answered for, and wait up to {@link INIT_GIT_PREFETCH_MS} for it. Giving
+   * up writes nothing: the lookups carry on, and each one that lands
+   * re-broadcasts its rows like any other (`onGitAnswered`).
+   */
+  private async prefetchGitInfo(): Promise<void> {
+    const paneCache = this.getPaneCache();
+    const cold = new Set<string>();
+    for (const session of this.sessionManager.getSessions()) {
+      if (!isVisibleSession(session)) continue;
+      const cwd = this.effectiveCwd(session, paneCache);
+      if (!this.gitInfoCache.has(cwd)) cold.add(cwd);
+    }
+    if (cold.size === 0) return;
+    let timer: Timer | undefined;
+    await Promise.race([
+      Promise.all([...cold].map((cwd) => this.getGitInfo(cwd))),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.initPrefetchMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  /**
    * Convert session event to SSE event, filtering paneless sessions.
    * Tracks visibility state so the TUI only sees pane-matched sessions.
+   * Synchronous: the frame is projected from the state the event left.
    */
-  private async sessionEventToSSE(
-    event: SessionEvent,
-  ): Promise<SSEEvent | null> {
+  private sessionEventToSSE(event: SessionEvent): SSEEvent | null {
     const timestamp = new Date().toISOString();
 
     switch (event.type) {
@@ -4379,12 +4709,9 @@ export class DaemonServer {
         // (promoted in the "updated" branch).
         if (isVisibleSession(session)) {
           this.visibleSessions.add(session.id);
-          this.recordBroadcast(session);
-          return {
-            type: "session_created",
-            timestamp,
-            session: await this.backfillInvocationLink(session),
-          };
+          const projected = this.backfillInvocationLink(session);
+          this.recordBroadcast(projected);
+          return { type: "session_created", timestamp, session: projected };
         }
         return null;
       }
@@ -4397,25 +4724,21 @@ export class DaemonServer {
         if (isVisibleNow && !wasVisible) {
           // Pane just assigned — promote to visible as "created"
           this.visibleSessions.add(session.id);
-          this.recordBroadcast(session);
-          return {
-            type: "session_created",
-            timestamp,
-            session: await this.backfillInvocationLink(session),
-          };
+          const projected = this.backfillInvocationLink(session);
+          this.recordBroadcast(projected);
+          return { type: "session_created", timestamp, session: projected };
         }
         if (isVisibleNow && wasVisible) {
-          this.recordBroadcast(session);
-          return {
-            type: "session_updated",
-            timestamp,
-            session: await this.backfillInvocationLink(session),
-          };
+          const projected = this.backfillInvocationLink(session);
+          this.recordBroadcast(projected);
+          return { type: "session_updated", timestamp, session: projected };
         }
         if (!isVisibleNow && wasVisible) {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
           this.lastPaneSummary.delete(session.id);
+          this.lastProject.delete(session.id);
+          this.projectUnsettled.delete(session.id);
           return {
             type: "session_removed",
             timestamp,
@@ -4431,6 +4754,8 @@ export class DaemonServer {
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
           this.lastPaneSummary.delete(sessionId);
+          this.lastProject.delete(sessionId);
+          this.projectUnsettled.delete(sessionId);
           return {
             type: "session_removed",
             timestamp,
@@ -4443,17 +4768,15 @@ export class DaemonServer {
   }
 
   /**
-   * Enrich a session and, when it belongs to a Claude invoke, back-fill the
+   * Project a session and, when it belongs to a Claude invoke, back-fill the
    * invocation record with where it landed so `ccmux invoke list` shows the
    * session/pane and the board can cancel it via POST /invoke/:id/cancel.
    * Runs on every visible create/update (idempotent field write) because a
    * native invoke session is now visible BEFORE its pane binds, so the
    * pane can arrive on any later update, not only at promotion.
    */
-  private async backfillInvocationLink(
-    session: Readonly<Session>,
-  ): Promise<EnrichedSession> {
-    const enriched = await this.enrichSession(session);
+  private backfillInvocationLink(session: Readonly<Session>): EnrichedSession {
+    const enriched = this.projectSession(session);
     if (enriched.originInvocationId) {
       this.invocationManager.linkSession(
         enriched.originInvocationId,
