@@ -235,6 +235,22 @@ function shownRow(events: SSEEvent[], id: string) {
   );
 }
 
+/** The project a sidebar shows for one row, after everything since `init`. */
+function shownProject(events: SSEEvent[], id: string) {
+  const store = createTUIStore({ onPersistState: () => {} });
+  for (const event of events) {
+    dispatchSSEEvent(event, {
+      onInit: (sessions) => store.actions.setSessions(sessions),
+      onSessionCreated: (s) => store.actions.addSession(s),
+      onSessionUpdated: (s) => store.actions.updateSession(s),
+      onSessionRemoved: (rowId) => store.actions.removeSession(rowId),
+      onConnectionStateChange: () => {},
+      onError: () => {},
+    });
+  }
+  return store.state.sessions.find((s) => s.id === id)?.project;
+}
+
 /** Every session row a stream carried, init rows included. */
 function rowsSent(events: SSEEvent[]): EnrichedSession[] {
   return events.flatMap((e) =>
@@ -677,6 +693,66 @@ describe("GET /events init ordering across a daemon restart", () => {
 
     await settle();
     expect(shown()).toBe("scratch");
+  });
+
+  // S3. Every session shares one project cache, and a session's creation
+  // fills it for its own directory. When that lands in the same turn as a
+  // row that was sent with its fallback project, the walk scheduled for the
+  // row finds the cache already filled, and the row must still be re-sent.
+  it("names both rows when a second session fills the project cache in the same turn", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const paneCwd = "/tmp/ccmux-sse-race/pane-cwd";
+    internals.getPaneCache = () =>
+      new Map([
+        ["%9", { paneId: "%9", currentPath: paneCwd, target: "work:9.0" }],
+      ]);
+    internals.readGitInfo = async () => NOT_A_REPO;
+    await internals.getGitInfo(paneCwd);
+    projectCache.delete(paneCwd);
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+
+    addRow(daemon.manager, "first", "/tmp/ccmux-sse-race/log-cwd");
+    daemon.manager.setTmuxPane("first", "%9");
+    addRow(daemon.manager, "second", paneCwd);
+    await settle();
+
+    expect(shownProject(client.events, "first")).toBe("pane-cwd");
+    expect(shownProject(client.events, "second")).toBe("pane-cwd");
+  });
+
+  // The same race with git's answer expired: no walk is scheduled for a
+  // stale answer, and the refresh comes back with the same "not a
+  // repository". Comparing that answer with the one before it says nothing
+  // changed; the row was sent with its fallback project all the same.
+  it("re-sends a row whose project was named while its git refresh was out", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const paneCwd = "/tmp/ccmux-sse-race-stale/pane-cwd";
+    internals.getPaneCache = () =>
+      new Map([
+        ["%9", { paneId: "%9", currentPath: paneCwd, target: "work:9.0" }],
+      ]);
+    internals.readGitInfo = async () => NOT_A_REPO;
+    await internals.getGitInfo(paneCwd);
+    projectCache.delete(paneCwd);
+    internals.gitInfoCache.get(paneCwd)!.expiresAt = 0;
+    const answers = new Map<string, (info: unknown) => void>();
+    internals.readGitInfo = (cwd) =>
+      new Promise((resolve) => answers.set(cwd, resolve));
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+
+    addRow(daemon.manager, "first", "/tmp/ccmux-sse-race-stale/log-cwd");
+    daemon.manager.setTmuxPane("first", "%9");
+    addRow(daemon.manager, "second", paneCwd);
+    answers.get(paneCwd)!(NOT_A_REPO);
+    await settle();
+
+    expect(shownProject(client.events, "first")).toBe("pane-cwd");
   });
 
   // `GET /worktrees` reads git for every session but shows no PRs, so the

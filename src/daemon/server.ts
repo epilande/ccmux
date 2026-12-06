@@ -680,18 +680,25 @@ export class DaemonServer {
    * Keyed by session id, cleared wherever `visibleSessions` is.
    *
    * The one invariant: the value recorded here equals what was last put ON
-   * THE WIRE for that session. Three writers keep it, each satisfying that
-   * differently. `recordBroadcast` runs on the session-event arms and in
-   * `rebroadcastSession`, in the same tick as the projection it ships.
-   * `onBranchPRsChanged` records straight off the projected summary, because
-   * its send is conditional. `syncPaneSummaries` records the value it just
-   * compared.
+   * THE WIRE for that session. Two writers keep it. `recordBroadcast` takes
+   * it from the projection every send ships (the session-event arms,
+   * `rebroadcastSession`, and `onBranchPRsChanged` when it sends), and
+   * `syncPaneSummaries` records the value it just compared.
    *
    * The per-client `init` snapshot is deliberately NOT recorded: it reaches
    * one new client, and recording off it would suppress the broadcast the
    * other clients still need.
    */
   private lastPaneSummary = new Map<string, string | null>();
+  /**
+   * The project last put on the wire for each visible session, recorded by
+   * `recordBroadcast` beside `lastPaneSummary` and cleared with it. A row's
+   * project can change with no event and no new git answer, when the walk
+   * or another session's creation fills the shared project cache, so the
+   * git and walk refreshes compare a row against this rather than against
+   * what the cache held before (`projectRenamed`).
+   */
+  private lastProject = new Map<string, string>();
   /** Rotating start index for `sweepBranchPRs`, see its docstring. */
   private sweepOffset = 0;
   private gitInfoCache = new Map<string, GitInfoCacheEntry>();
@@ -998,10 +1005,9 @@ export class DaemonServer {
       if (this.effectiveCwd(session, paneCache) !== cwd) continue;
       const projected = this.projectSession(session);
       if (projected.gitBranch !== branch) continue;
-      // Recorded off the projected value rather than through
-      // `recordBroadcast`: the send is conditional, and a session this loop
-      // skips must keep whatever the last real broadcast told the clients.
-      this.lastPaneSummary.set(session.id, projected.summary);
+      // Recorded only here, as it is sent: a session this loop skips must
+      // keep whatever the last real broadcast told the clients.
+      this.recordBroadcast(projected);
       this.broadcastEvent({
         type: "session_updated",
         timestamp,
@@ -1246,7 +1252,6 @@ export class DaemonServer {
 
   /** Refresh the PRs for the branch a git answer gives `cwd` (or, when it
    *  names none, the session's own), for a row the daemon sends. */
-
   private refreshPRs(cwd: string, branch: string | null): void {
     if (!this.headerPR || !branch) return;
     this.scheduleRefresh(
@@ -1400,22 +1405,24 @@ export class DaemonServer {
   private rebroadcastSession(sessionId: string): void {
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !this.visibleSessions.has(sessionId)) return;
-    this.recordBroadcast(session);
+    const projected = this.projectSession(session);
+    this.recordBroadcast(projected);
     this.broadcastEvent({
       type: "session_updated",
       timestamp: new Date().toISOString(),
-      session: this.projectSession(session),
+      session: projected,
     });
   }
 
   /**
    * git answered for `cwd`. Every visible row there was projected from
    * `previous` (cold, stale, or the same), so a row whose git facts come out
-   * different is re-sent, and one whose facts are the same (a "not a
-   * repository" for a row already showing its own log facts, or the TTL
-   * refresh of an unchanged answer) is left alone. The comparison reads
-   * memory only, as a projection does. The git counterpart of
-   * `onBranchPRsChanged`.
+   * different is re-sent, and so is one whose project differs from the one
+   * last sent for it, since another session may have named the directory in
+   * the meantime. A row with neither (a "not a repository" for a row already
+   * showing its own log facts, or the TTL refresh of an unchanged answer) is
+   * left alone. The comparison reads memory only, as a projection does. The
+   * git counterpart of `onBranchPRsChanged`.
    *
    * For a directory git places in no repository, this is also where the
    * filesystem walk that names its project is scheduled (`walkProject`). PR
@@ -1429,7 +1436,10 @@ export class DaemonServer {
     const rows = this.visibleRowsIn(cwd);
     for (const session of rows) {
       const after = this.gitFacts(session, cwd, next);
-      if (!sameGitFacts(this.gitFacts(session, cwd, previous), after)) {
+      if (
+        !sameGitFacts(this.gitFacts(session, cwd, previous), after) ||
+        this.projectRenamed(session, after.project)
+      ) {
         this.rebroadcastSession(session.id);
       }
     }
@@ -1453,20 +1463,31 @@ export class DaemonServer {
   /**
    * Name a directory git places in no repository by `deriveProject`'s
    * filesystem walk, as main names it after its own git wait, and re-send
-   * the rows whose project that changes. Runs as a scheduled refresh, never
-   * on a projection.
+   * the rows sent under another project. The walk is skipped when something
+   * else (another session's creation, an HTTP read) filled the cache since
+   * this was scheduled; the rows sent before that still get the name. Runs
+   * as a scheduled refresh, never on a projection.
    */
   private walkProject(cwd: string, fallback: string): void {
     const info = this.gitInfoCache.get(cwd)?.info;
-    if (!info || projectCache.has(cwd)) return;
-    const rows = this.visibleRowsIn(cwd);
-    const before = rows.map((s) => this.gitFacts(s, cwd, info).project);
-    deriveProject(cwd, fallback, { homeDir: this.homeDir });
-    rows.forEach((session, i) => {
-      if (this.gitFacts(session, cwd, info).project !== before[i]) {
+    if (!info) return;
+    if (!projectCache.has(cwd)) {
+      deriveProject(cwd, fallback, { homeDir: this.homeDir });
+    }
+    for (const session of this.visibleRowsIn(cwd)) {
+      if (
+        this.projectRenamed(session, this.gitFacts(session, cwd, info).project)
+      ) {
         this.rebroadcastSession(session.id);
       }
-    });
+    }
+  }
+
+  /** Whether `project` differs from the one last sent for a row. A row
+   *  nothing has been sent for has nothing to correct. */
+  private projectRenamed(session: Readonly<Session>, project: string): boolean {
+    const sent = this.lastProject.get(session.id);
+    return sent !== undefined && sent !== project;
   }
 
   /** Visible rows whose effective cwd is `cwd`. */
@@ -1487,21 +1508,15 @@ export class DaemonServer {
    * this funnel a turn that ends by changing status and title together
    * broadcast twice, once on the event and once on the next scan.
    *
-   * Used by the sends whose projected session is unconditional: the three
-   * session-event arms and `rebroadcastSession`. Exact, because it reads the
-   * pane cache in the same tick as the projection it accompanies. See
-   * `lastPaneSummary` for the invariant and for how the other two writers
-   * meet it.
+   * Called with the projection every send ships: the three session-event
+   * arms, `rebroadcastSession`, and `onBranchPRsChanged` when it sends.
+   * Exact, because it records the very values on the wire. It records the
+   * project too (`lastProject`). See `lastPaneSummary` for the invariant
+   * and for the other writer.
    */
-  private recordBroadcast(session: Session): void {
-    const paneCache = this.getPaneCache();
-    this.lastPaneSummary.set(
-      session.id,
-      paneSummaryOf(
-        session,
-        session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
-      ),
-    );
+  private recordBroadcast(projected: EnrichedSession): void {
+    this.lastPaneSummary.set(projected.id, projected.summary);
+    this.lastProject.set(projected.id, projected.project);
   }
 
   /**
@@ -4662,12 +4677,9 @@ export class DaemonServer {
         // (promoted in the "updated" branch).
         if (isVisibleSession(session)) {
           this.visibleSessions.add(session.id);
-          this.recordBroadcast(session);
-          return {
-            type: "session_created",
-            timestamp,
-            session: this.backfillInvocationLink(session),
-          };
+          const projected = this.backfillInvocationLink(session);
+          this.recordBroadcast(projected);
+          return { type: "session_created", timestamp, session: projected };
         }
         return null;
       }
@@ -4680,25 +4692,20 @@ export class DaemonServer {
         if (isVisibleNow && !wasVisible) {
           // Pane just assigned — promote to visible as "created"
           this.visibleSessions.add(session.id);
-          this.recordBroadcast(session);
-          return {
-            type: "session_created",
-            timestamp,
-            session: this.backfillInvocationLink(session),
-          };
+          const projected = this.backfillInvocationLink(session);
+          this.recordBroadcast(projected);
+          return { type: "session_created", timestamp, session: projected };
         }
         if (isVisibleNow && wasVisible) {
-          this.recordBroadcast(session);
-          return {
-            type: "session_updated",
-            timestamp,
-            session: this.backfillInvocationLink(session),
-          };
+          const projected = this.backfillInvocationLink(session);
+          this.recordBroadcast(projected);
+          return { type: "session_updated", timestamp, session: projected };
         }
         if (!isVisibleNow && wasVisible) {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
           this.lastPaneSummary.delete(session.id);
+          this.lastProject.delete(session.id);
           return {
             type: "session_removed",
             timestamp,
@@ -4714,6 +4721,7 @@ export class DaemonServer {
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
           this.lastPaneSummary.delete(sessionId);
+          this.lastProject.delete(sessionId);
           return {
             type: "session_removed",
             timestamp,
