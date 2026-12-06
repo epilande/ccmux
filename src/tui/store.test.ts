@@ -1708,7 +1708,7 @@ describe("store", () => {
   });
 
   describe("preview focus on session removal", () => {
-    it("removeSession should exit preview focus when focused session is removed", () => {
+    it("removeSession pauses preview focus when the focused session is removed", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
         createMockSession({ id: "a", lastUserInputAt: "2024-01-01T13:00:00Z" }),
@@ -1721,9 +1721,10 @@ describe("store", () => {
       expect(store.state.previewFocused).toBe(true);
       expect(store.selectedSession()?.id).toBe("b");
 
-      // Remove the focused session
+      // Remove the focused session: focus stays, paused, until Tab/Esc.
       store.actions.removeSession("b");
-      expect(store.state.previewFocused).toBe(false);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(true);
       expect(store.selectedSession()?.id).toBe("a");
     });
 
@@ -1744,7 +1745,7 @@ describe("store", () => {
       expect(store.selectedSession()?.id).toBe("a");
     });
 
-    it("setSessions should exit preview focus when focused session is dropped", () => {
+    it("setSessions pauses preview focus when the focused session is dropped", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
         createMockSession({ id: "a" }),
@@ -1756,9 +1757,10 @@ describe("store", () => {
       store.actions.enterPreviewFocus();
       expect(store.state.previewFocused).toBe(true);
 
-      // Replace sessions without "b"
+      // Replace sessions without "b": focus stays, paused, until Tab/Esc.
       store.actions.setSessions([createMockSession({ id: "a" })]);
-      expect(store.state.previewFocused).toBe(false);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(true);
       expect(store.state.selectedSessionId).toBeNull();
     });
 
@@ -6925,7 +6927,9 @@ describe("group rename and merge (#42)", () => {
       expect(store.state.selectedSessionId).toBeNull();
       expect(store.selectedSession()).toBeNull();
       expect(store.selectedHeaderKey()).toBeNull();
-      expect(store.state.previewFocused).toBe(false);
+      // Focus stays on, paused, so typed keys reach neither pane nor list.
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusPaused()).toBe(true);
     }
 
     it("clears it when another instance renames the alias away", () => {

@@ -1863,10 +1863,12 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
    * session update can hide the focused row (hide-idle drops a finished turn
    * for an instant before it comes back unread) so the cursor falls back to
    * another, or bring back a stored selection the filters were hiding and
-   * put the cursor on it. Focus is paused rather than ended: it keeps taking
-   * the keys, so they reach neither the wrong pane nor the list's own
-   * commands (`x` `y` would kill the row the cursor fell to), and it resumes
-   * by itself when the bound row is back under the cursor.
+   * put the cursor on it, and the bound session can be removed outright or
+   * left out of a reconnect. Focus is paused rather than ended, whatever the
+   * cause: it keeps taking the keys, so they reach neither the wrong pane
+   * nor the list's own commands (`x` `y` would kill the row the cursor fell
+   * to), and it resumes by itself when the bound row is back under the
+   * cursor. Only the user ends it (Tab/Esc) or moves it (Ctrl+N/P).
    */
   const previewFocusPaused = createMemo(() => {
     if (!state.previewFocused) return false;
@@ -2049,14 +2051,15 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const key = session && sessionGroupKey(session);
     const drawn = !!key && headers.some((h) => h.groupKey === key);
     // A row the names just hid stops being the action target whether or not
-    // anything takes its place: the preview, a search Enter and preview focus
-    // would otherwise keep acting on a session nobody can see. One that was
-    // never drawn is left alone: the sidebar selects its pane's session by
-    // id before the session itself has arrived.
+    // anything takes its place: the preview and a search Enter would
+    // otherwise keep acting on a session nobody can see. A focused preview
+    // stays focused and pauses (`previewFocusPaused`) rather than letting the
+    // keys still being typed reach the list. One that was never drawn is left
+    // alone: the sidebar selects its pane's session by id before the session
+    // itself has arrived.
     if (!drawn && !rowDrawn) return;
     batch(() => {
       setState("selectedSessionId", null);
-      setState("previewFocused", false);
       setSelectedHeaderKey(drawn ? key : null);
     });
   }
@@ -2120,9 +2123,17 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     );
     if (!selected || selected.status === "waiting") return;
     if (!filteredSessions().some((fs) => fs.session.id === selected.id)) {
+      // A focused preview bound to this row keeps the id, so the cursor and
+      // the keys come back to it when it is drawn again (a finished turn is
+      // idle before it is unread). It is not the action target meanwhile:
+      // `selectedSession` only returns a drawn row, and focus is paused.
+      if (
+        state.previewFocused &&
+        previewFocusTarget()?.sessionId === selected.id
+      )
+        return;
       setState("selectedSessionId", null);
       setSelectedHeaderKey(null);
-      setState("previewFocused", false);
       return;
     }
     if (!attentionBand) return;
@@ -2251,8 +2262,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     setState("sessions", (s) =>
       s.filter((session) => session.id !== invocationId),
     );
+    // A focused preview stays focused and pauses: see `previewFocusPaused`.
     if (state.selectedSessionId === invocationId) {
-      if (state.previewFocused) setState("previewFocused", false);
       setState("selectedSessionId", null);
     }
   }
@@ -2390,13 +2401,12 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         for (const id of state.markedSessions) {
           if (!survivingIds.has(id)) forgetSessionMark(id);
         }
+        // A focused preview stays focused and pauses: see
+        // `previewFocusPaused`.
         if (
           state.selectedSessionId &&
           !merged.some((s) => s.id === state.selectedSessionId)
         ) {
-          if (state.previewFocused) {
-            setState("previewFocused", false);
-          }
           setState("selectedSessionId", null);
         }
         reconcileWaitingSelection(wasWaiting);
@@ -2466,9 +2476,9 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           s.filter((session) => session.id !== sessionId),
         );
         if (!wasSelected) return;
-        if (state.previewFocused) {
-          setState("previewFocused", false);
-        }
+        // A focused preview stays focused and pauses (see
+        // `previewFocusPaused`): ending it would hand the keys still being
+        // typed to the list, where `x` kills the row the cursor lands on.
         // Drop the dead id first. selectedIndex() falls back to 0 when the
         // id is missing, which is the jump-to-top this exists to stop.
         setState("selectedSessionId", null);

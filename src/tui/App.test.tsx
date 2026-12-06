@@ -924,6 +924,96 @@ describe("App", () => {
       }
     });
 
+    // Every passive loss of the focused row keeps the keys captured: x y d
+    // are list shortcuts (kill, confirm, review), so a release would act on
+    // whatever row the cursor fell back to.
+    describe("a passive loss of the focused row", () => {
+      async function focusThenLose(
+        initial: ReturnType<typeof row>[],
+        lose: () => void,
+      ) {
+        const calls: string[] = [];
+        const original = globalThis.fetch;
+        globalThis.fetch = (async (url: string | URL) => {
+          calls.push(String(url));
+          return { ok: true, json: async () => ({}) } as Response;
+        }) as unknown as typeof fetch;
+        try {
+          await renderApp(120, 20, {
+            groupBy: "none",
+            hideIdle: true,
+            initialPreview: true,
+          });
+          sseCallbacks!.onInit(initial, "%10");
+          await setup.renderOnce();
+          setup.mockInput.pressTab();
+          await setup.renderOnce();
+          expect(setup.captureCharFrame()).toContain("keys sent to pane");
+
+          lose();
+          await setup.renderOnce();
+          expect(setup.captureCharFrame()).toContain("keys paused");
+          sendKeysSpy.mockClear();
+          runHunkReviewSpy.mockClear();
+          for (const key of ["x", "y", "d"]) {
+            setup.mockInput.pressKey(key);
+            await setup.renderOnce();
+          }
+          await new Promise((done) => setTimeout(done, 0));
+          const frame = setup.captureCharFrame();
+          expect(sentTo()).toEqual([]);
+          expect(frame).not.toContain("Kill Session");
+          expect(frame).toContain("keys paused");
+          expect(calls.filter((url) => url.endsWith("/kill"))).toEqual([]);
+          expect(runHunkReviewSpy).not.toHaveBeenCalled();
+        } finally {
+          globalThis.fetch = original;
+        }
+      }
+
+      it("when a waiting row goes idle and hide-idle drops it", async () => {
+        const waiting = {
+          ...row("s1", "web", "%10", "working"),
+          status: "waiting" as const,
+          attentionType: "permission" as const,
+        };
+        await focusThenLose([waiting, row("s2", "api", "%20", "working")], () =>
+          sseCallbacks!.onSessionUpdated(row("s1", "web", "%10", "idle")),
+        );
+        // Unread brings it back under the cursor, and the keys follow.
+        sseCallbacks!.onSessionUpdated({
+          ...row("s1", "web", "%10", "idle"),
+          attentionState: "unread",
+        });
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("keys sent to pane");
+        setup.mockInput.pressKey("i");
+        await setup.renderOnce();
+        expect(sentTo()).toEqual(["%10"]);
+      });
+
+      it("when the focused session is removed", async () => {
+        await focusThenLose(
+          [
+            row("s1", "web", "%10", "working"),
+            row("s2", "api", "%20", "working"),
+          ],
+          () => sseCallbacks!.onSessionRemoved("s1"),
+        );
+      });
+
+      it("when a reconnect leaves the focused session out", async () => {
+        await focusThenLose(
+          [
+            row("s1", "web", "%10", "working"),
+            row("s2", "api", "%20", "working"),
+          ],
+          () =>
+            sseCallbacks!.onInit([row("s2", "api", "%20", "working")], "%10"),
+        );
+      });
+    });
+
     it("leaves a paused focus on Esc", async () => {
       await renderApp(120, 20, {
         groupBy: "none",
