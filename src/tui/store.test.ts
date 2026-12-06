@@ -1813,6 +1813,56 @@ describe("store", () => {
       expect(other.previewFocusPaused()).toBe(true);
     });
 
+    it("brings a focused waiting row back out of its collapsed group", () => {
+      const store = createTUIStore({ groupBy: "project", hideIdle: true });
+      store.actions.setSessions([
+        createMockSession({
+          id: "w",
+          project: "alpha",
+          status: "waiting",
+          tmuxPane: "%0",
+        }),
+        createMockSession({
+          id: "a2",
+          project: "alpha",
+          status: "working",
+          tmuxPane: "%2",
+        }),
+        createMockSession({
+          id: "b",
+          project: "beta",
+          status: "working",
+          tmuxPane: "%1",
+        }),
+      ]);
+      store.actions.toggleGroupCollapse("alpha");
+      store.actions.setSelectedSessionId("w");
+      expect(store.selectedSession()?.id).toBe("w");
+      store.actions.enterPreviewFocus();
+
+      // A finished turn: idle (hidden) first, then unread.
+      store.actions.updateSession(
+        createMockSession({
+          id: "w",
+          project: "alpha",
+          status: "idle",
+          tmuxPane: "%0",
+        }),
+      );
+      expect(store.previewFocusPaused()).toBe(true);
+      store.actions.updateSession(
+        createMockSession({
+          id: "w",
+          project: "alpha",
+          status: "idle",
+          attentionState: "unread",
+          tmuxPane: "%0",
+        }),
+      );
+      expect(store.selectedSession()?.id).toBe("w");
+      expect(store.previewFocusPaused()).toBe(false);
+    });
+
     it("leaves a panel preview's focus alone", () => {
       const store = createTUIStore({ groupBy: "none", hideIdle: true });
       store.actions.setSessions([

@@ -2166,17 +2166,28 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       // the keys come back to it when it is drawn again (a finished turn is
       // idle before it is unread). It is not the action target meanwhile:
       // `selectedSession` only returns a drawn row, and focus is paused.
+      // Its group opens now, as it would for a row still drawn: by the
+      // unread update the row is no longer waiting, so nothing would open
+      // it then and it would come back inside a collapsed group.
       if (
         state.previewFocused &&
         previewFocusTarget()?.sessionId === selected.id
-      )
+      ) {
+        expandLeavingBand(selected);
         return;
+      }
       setState("selectedSessionId", null);
       setSelectedHeaderKey(null);
       return;
     }
+    expandLeavingBand(selected);
+  }
+
+  /** Open the group a row leaving the attention band returns to. With the
+   *  band off it never left, so a collapsed group stays collapsed. */
+  function expandLeavingBand(session: EnrichedSession) {
     if (!attentionBand) return;
-    const key = sessionGroupKey(selected);
+    const key = sessionGroupKey(session);
     if (state.groupBy === "none" || !collapsedGroups().has(key)) return;
     const expanded = new Set(collapsedGroups());
     expanded.delete(key);
