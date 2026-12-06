@@ -590,7 +590,7 @@ describe("prune: a fetch that does not finish", () => {
 describe("fork base: a source that cannot be read", () => {
   /** A linked worktree with a commit main does not have, and a `{path}`-form
    *  fork source sitting in it. */
-  function forkSource() {
+  function forkSource(sourceCwd?: string) {
     const repo = join(root, "repo");
     mkdirSync(repo);
     fixtureGit(root, "init", "-q", "--initial-branch=main", repo);
@@ -602,7 +602,7 @@ describe("fork base: a source that cannot be read", () => {
     const source = manager.createPaneTrackedSession({
       agentType: "pathy",
       paneId: "%3",
-      cwd: linked,
+      cwd: sourceCwd ?? linked,
       pid: 4242,
       nativeSessionId: "src-sid",
     });
@@ -698,6 +698,29 @@ describe("fork base: a source that cannot be read", () => {
       }
     },
   );
+
+  // The source's directory is gone, and its path happens to contain the
+  // phrase git uses for "outside any repository". That is git failing to
+  // enter it, not git placing it outside, so the fork must not quietly
+  // start from the destination's default branch.
+  it("refuses a named fork whose deleted source path contains git's outside-repo phrase", async () => {
+    const { repo, internals, source } = forkSource(
+      join(root, "not a git repository", "gone"),
+    );
+    mkdirSync(join(root, "not a git repository"));
+    const { argv, restore } = withTmuxOnly();
+    try {
+      const res = await internals.handleRequest(namedFork(source.id, repo));
+      const body = (await res.json()) as { error?: string };
+
+      expect(res.status).toBe(400);
+      expect(body.error).toContain("--base");
+      expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+      expect(argv).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
 
   it("cuts a named fork from the source's HEAD when it can be read", async () => {
     const { repo, linked, internals, source } = forkSource();

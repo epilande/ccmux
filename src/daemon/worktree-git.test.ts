@@ -420,6 +420,18 @@ describe("readRepoPlacement", () => {
     expect(placement.kind).toBe("unknown");
   });
 
+  // git says "cannot change to '<path>'" for a directory it cannot enter,
+  // and the path is the caller's: one that happens to contain the phrase
+  // git uses for "outside any repository" must not read as that answer.
+  it("is unknown for a deleted directory whose path contains git's outside-repo phrase", async () => {
+    const parent = join(root, "not a git repository");
+    mkdirSync(parent);
+
+    const placement = await readRepoPlacement(join(parent, "gone"), runGit);
+
+    expect(placement.kind).toBe("unknown");
+  });
+
   it("is unknown when git timed out, whatever it exited with", async () => {
     const placement = await readRepoPlacement(root, async () => ({
       exitCode: 124,

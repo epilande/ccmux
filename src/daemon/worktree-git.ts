@@ -263,7 +263,15 @@ export async function runGit(
       // (a fetch, a mutation) is never killed, and keeps git's defaults.
       ...(timeoutMs === undefined
         ? {}
-        : { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }),
+        : {
+            env: {
+              ...process.env,
+              GIT_OPTIONAL_LOCKS: "0",
+              // English, whatever the user's locale: callers match git's
+              // own messages (`readRepoPlacement`).
+              LC_ALL: "C",
+            },
+          }),
     });
     const controller = new AbortController();
     const stdout = readPipe(proc.stdout, controller.signal);
@@ -338,14 +346,22 @@ export async function readRepoPlacement(
   ]);
   const commonDir = res.stdout.trim();
   if (res.exitCode === 0 && isAbsolute(commonDir)) {
-    return { kind: "repo", commonDir: normalizePath(commonDir) };
+    return { kind: "repo", commonDir: await normalizePathAsync(commonDir) };
   }
-  if (res.exitCode !== 0 && /not a git repository/i.test(res.stderr)) {
+  // git's own discovery verdict, and only that: exit 128 with the message
+  // LEADING its first line, in the C locale the bounded runner pins. A path
+  // can contain any words, and git quotes the path in its other messages
+  // ("cannot change to '<path>'"), so a match anywhere in stderr would read
+  // a directory git could not even enter as one it placed outside.
+  const first = res.stderr.trim().split("\n")[0] ?? "";
+  if (
+    res.exitCode === 128 &&
+    !res.timedOut &&
+    /^fatal: not a git repository\b/.test(first)
+  ) {
     return { kind: "outside" };
   }
-  const why =
-    res.stderr.trim().split("\n")[0] ||
-    `git exited ${res.exitCode} without saying why`;
+  const why = first || `git exited ${res.exitCode} without saying why`;
   return { kind: "unknown", reason: why.replace(/^fatal: /, "") };
 }
 
