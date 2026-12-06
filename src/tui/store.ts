@@ -2,6 +2,7 @@ import { createStore, reconcile } from "solid-js/store";
 import {
   batch,
   createContext,
+  createComputed,
   createMemo,
   createSignal,
   createEffect,
@@ -1846,6 +1847,36 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     return item?.type === "session" ? item.filteredSession.session : null;
   });
 
+  /**
+   * The session and pane a focused Sessions preview types into, fixed when
+   * the user focuses it (Tab) or retargets it (Ctrl+N/P). Null while
+   * unfocused, mid-retarget, and for the Worktrees and Start previews, which
+   * have nothing to type into.
+   */
+  const [previewFocusTarget, setPreviewFocusTarget] = createSignal<{
+    sessionId: string | null;
+    pane: string | null;
+  } | null>(null);
+
+  // A passive change must never move where typed keys land: a session update
+  // can hide the focused row (hide-idle, a search) so the cursor falls back
+  // to another, or bring back a stored selection the filters were hiding and
+  // put the cursor on it. Either way the preview's target is no longer the
+  // pane the user focused, so focus ends rather than follow. Synchronous, so
+  // no key can arrive in between.
+  createComputed(() => {
+    if (!state.previewFocused) return;
+    const target = previewFocusTarget();
+    if (!target) return;
+    const session = selectedSession();
+    if (
+      (session?.id ?? null) !== target.sessionId ||
+      (session?.tmuxPane ?? null) !== target.pane
+    ) {
+      setState("previewFocused", false);
+    }
+  });
+
   const selectedGroupHeader = createMemo(
     (): Extract<FlatItem, { type: "header" }> | null => {
       const item = selectedFlatItem();
@@ -3183,12 +3214,59 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       persistUIState({ groupBy: next, collapsedGroups: [], pinnedGroups: [] });
     },
 
+    /**
+     * Focus the Sessions preview on the row under the cursor. The row becomes
+     * the stored selection too, so a fallback cursor (no explicit selection,
+     * or one the filters hide) is not taken over by a row that sorts or
+     * reappears above it.
+     */
     enterPreviewFocus() {
-      setState("previewFocused", true);
+      const session = selectedSession();
+      batch(() => {
+        if (session && state.selectedSessionId !== session.id) {
+          setState("selectedSessionId", session.id);
+          setSelectedHeaderKey(null);
+        }
+        setPreviewFocusTarget({
+          sessionId: session?.id ?? null,
+          pane: session?.tmuxPane ?? null,
+        });
+        setState("previewFocused", true);
+      });
+    },
+
+    /** Focus a Worktrees or Start preview: a scroll mode, bound to no pane. */
+    enterPanelPreviewFocus() {
+      batch(() => {
+        setPreviewFocusTarget(null);
+        setState("previewFocused", true);
+      });
+    },
+
+    /**
+     * Ctrl+N/P in a focused Sessions preview: an intentional retarget, so
+     * focus moves with the cursor to the next row's pane instead of ending.
+     */
+    retargetPreviewFocus(delta: number) {
+      if (!state.previewFocused) return;
+      const target = previewFocusTarget();
+      // Unbound while the cursor moves, or the guard above would see the
+      // move as a passive change and end focus.
+      setPreviewFocusTarget(null);
+      this.moveSelection(delta);
+      if (!target) return;
+      const session = selectedSession();
+      setPreviewFocusTarget({
+        sessionId: session?.id ?? null,
+        pane: session?.tmuxPane ?? null,
+      });
     },
 
     exitPreviewFocus() {
-      setState("previewFocused", false);
+      batch(() => {
+        setPreviewFocusTarget(null);
+        setState("previewFocused", false);
+      });
     },
 
     toggleHelp() {
@@ -3892,6 +3970,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     selectedIndex,
     selectedFlatItem,
     selectedSession,
+    previewFocusTarget,
     selectedHeaderKey,
     selectedGroupHeader,
     selectedGroupSessions,

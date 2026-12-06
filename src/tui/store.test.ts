@@ -1589,6 +1589,85 @@ describe("store", () => {
     });
   });
 
+  describe("preview focus binding", () => {
+    it("keeps focus on its row when a hidden stored selection reappears", () => {
+      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+      store.actions.setSessions([
+        createMockSession({ id: "caller", status: "idle", tmuxPane: "%1" }),
+        createMockSession({ id: "drawn", status: "working", tmuxPane: "%0" }),
+      ]);
+      store.actions.applySidebarSelection("caller", null);
+      store.actions.enterPreviewFocus();
+      expect(store.previewFocusTarget()).toEqual({
+        sessionId: "drawn",
+        pane: "%0",
+      });
+
+      store.actions.updateSession(
+        createMockSession({ id: "caller", status: "working", tmuxPane: "%1" }),
+      );
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.selectedSession()?.id).toBe("drawn");
+    });
+
+    it("ends focus when the focused row is hidden", () => {
+      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+      store.actions.setSessions([
+        createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
+        createMockSession({ id: "b", status: "working", tmuxPane: "%1" }),
+      ]);
+      store.actions.setSelectedSessionId("a");
+      store.actions.enterPreviewFocus();
+
+      store.actions.updateSession(
+        createMockSession({ id: "a", status: "idle", tmuxPane: "%0" }),
+      );
+      expect(store.selectedSession()?.id).toBe("b");
+      expect(store.state.previewFocused).toBe(false);
+    });
+
+    it("ends focus when the focused session moves to another pane", () => {
+      const store = createTUIStore({ groupBy: "none" });
+      store.actions.setSessions([
+        createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
+      ]);
+      store.actions.enterPreviewFocus();
+      store.actions.updateSession(
+        createMockSession({ id: "a", status: "working", tmuxPane: "%9" }),
+      );
+      expect(store.state.previewFocused).toBe(false);
+    });
+
+    it("follows an intentional retarget", () => {
+      const store = createTUIStore({ groupBy: "none" });
+      store.actions.setSessions([
+        createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
+        createMockSession({ id: "b", status: "working", tmuxPane: "%1" }),
+      ]);
+      store.actions.setSelectedSessionId("a");
+      store.actions.enterPreviewFocus();
+      store.actions.retargetPreviewFocus(1);
+      expect(store.state.previewFocused).toBe(true);
+      expect(store.previewFocusTarget()).toEqual({
+        sessionId: "b",
+        pane: "%1",
+      });
+    });
+
+    it("leaves a panel preview's focus alone", () => {
+      const store = createTUIStore({ groupBy: "none", hideIdle: true });
+      store.actions.setSessions([
+        createMockSession({ id: "a", status: "working", tmuxPane: "%0" }),
+        createMockSession({ id: "b", status: "working", tmuxPane: "%1" }),
+      ]);
+      store.actions.enterPanelPreviewFocus();
+      store.actions.updateSession(
+        createMockSession({ id: "a", status: "idle", tmuxPane: "%0" }),
+      );
+      expect(store.state.previewFocused).toBe(true);
+    });
+  });
+
   describe("preview focus on session removal", () => {
     it("removeSession should exit preview focus when focused session is removed", () => {
       const store = createTUIStore({ groupBy: "none" });

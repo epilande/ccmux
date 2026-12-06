@@ -1619,7 +1619,7 @@ export function App(props: AppProps) {
     // Only with something to scroll: a repo header in Worktrees draws a
     // summary with no body.
     if (key === "tab" && previewBox()) {
-      store.actions.enterPreviewFocus();
+      store.actions.enterPanelPreviewFocus();
       return true;
     }
     return false;
@@ -4358,14 +4358,23 @@ export function App(props: AppProps) {
       if (key === "tab" || key === "escape") {
         store.actions.exitPreviewFocus();
       } else if (event.ctrl && (key === "n" || key === "p")) {
-        store.actions.moveSelection(key === "n" ? 1 : -1);
+        store.actions.retargetPreviewFocus(key === "n" ? 1 : -1);
       } else if (event.meta && (key === "h" || key === "l")) {
         store.actions.resizePreview(key === "h" ? 5 : -5);
       } else if (event.ctrl && (key === "d" || key === "u")) {
         pagePreview(key === "d" ? 1 : -1);
       } else {
+        // Only to the pane the user focused: the store ends focus when the
+        // row under the cursor stops being it, and this holds even if a key
+        // ever beats that.
         const session = store.selectedSession();
-        if (session?.tmuxPane && ensureSameServer()) {
+        const target = store.previewFocusTarget();
+        if (
+          session?.tmuxPane &&
+          session.tmuxPane === target?.pane &&
+          session.id === target.sessionId &&
+          ensureSameServer()
+        ) {
           sendKeys(session.tmuxPane, event);
           setPreviewRefreshKey((k) => k + 1);
         }

@@ -826,6 +826,107 @@ describe("App", () => {
     expect(frame).not.toContain("beta");
   });
 
+  // Preview focus types into a pane, so a session update must never move the
+  // keys to another one: not when the hidden caller comes back on screen,
+  // and not when the focused row is hidden and the cursor falls back.
+  describe("hide-idle preview focus", () => {
+    const row = (
+      id: string,
+      project: string,
+      tmuxPane: string,
+      status: "idle" | "working",
+    ) =>
+      mockEnrichedSession({
+        id,
+        project,
+        cwd: `/code/${project}`,
+        tmuxPane,
+        status,
+      });
+    const sentTo = () => sendKeysSpy.mock.calls.map((c) => c[0]);
+
+    it("keeps the keys on the focused pane when the hidden caller reappears", async () => {
+      await renderApp(120, 20, {
+        groupBy: "none",
+        hideIdle: true,
+        initialPreview: true,
+      });
+      sseCallbacks!.onInit(
+        [row("s1", "web", "%10", "working"), row("s2", "api", "%20", "idle")],
+        "%20",
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressKey("i");
+      await setup.renderOnce();
+      expect(sentTo()).toEqual(["%10"]);
+
+      sseCallbacks!.onSessionUpdated(row("s2", "api", "%20", "working"));
+      await setup.renderOnce();
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressKey("i");
+      await setup.renderOnce();
+      expect(sentTo()).toEqual(["%10"]);
+    });
+
+    it("ends preview focus when the focused row is hidden", async () => {
+      await renderApp(120, 20, {
+        groupBy: "none",
+        hideIdle: true,
+        initialPreview: true,
+      });
+      sseCallbacks!.onInit(
+        [
+          row("s1", "web", "%10", "working"),
+          row("s2", "api", "%20", "working"),
+        ],
+        "%10",
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressKey("i");
+      await setup.renderOnce();
+      expect(sentTo()).toEqual(["%10"]);
+
+      // web goes idle and leaves the list; the cursor falls back to api.
+      sseCallbacks!.onSessionUpdated(row("s1", "web", "%10", "idle"));
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).not.toContain("web");
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressKey("i");
+      await setup.renderOnce();
+      expect(sentTo()).toEqual([]);
+    });
+
+    it("moves the keys with an intentional Ctrl+N", async () => {
+      await renderApp(120, 20, {
+        groupBy: "none",
+        hideIdle: true,
+        initialPreview: true,
+      });
+      sseCallbacks!.onInit(
+        [
+          row("s1", "web", "%10", "working"),
+          row("s2", "api", "%20", "working"),
+        ],
+        "%10",
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      setup.mockInput.pressKey("n", { ctrl: true });
+      await setup.renderOnce();
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressKey("i");
+      await setup.renderOnce();
+      expect(sentTo()).toEqual(["%20"]);
+    });
+  });
+
   it("sidebar hydration with null state does not clobber active-pane default", async () => {
     const { getPromise, restore } = mockSidebarStateFetch({
       selectedSessionId: null,
