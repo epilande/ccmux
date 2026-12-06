@@ -21,6 +21,8 @@ import { AttentionTracker } from "./attention-tracker";
 import { InvocationManager } from "./invocation-manager";
 import { InvocationRegistry } from "./invokers/registry";
 import { stubInvoker } from "./invokers/test-helpers";
+import { PRResolver } from "./pr-resolver";
+import { projectCache } from "./project-derivation";
 import { BUILTIN_AGENTS } from "../lib/agents";
 import { createTUIStore } from "../tui/store";
 import { dispatchSSEEvent, type SSECallbacks } from "../tui/utils/sse";
@@ -35,6 +37,22 @@ type Internals = {
   getPaneCache(): Map<string, unknown>;
   initPrefetchMs: number;
   sseClients: Map<string, unknown>;
+};
+
+/** git's answer for a directory that is no repository. */
+const NOT_A_REPO = {
+  branch: null,
+  isWorktree: false,
+  mainRepoRoot: null,
+  worktreeRoot: null,
+};
+
+/** The caches and sources a projection reads, for the S2 tests. */
+type SourceInternals = {
+  getGitInfo(cwd: string): Promise<unknown>;
+  gitInfoCache: Map<string, { expiresAt: number }>;
+  prResolver: PRResolver;
+  headerPR: boolean;
 };
 
 /** git's answer in these tests: a repo rooted at the cwd, on `branch`. */
@@ -535,6 +553,99 @@ describe("GET /events init ordering across a daemon restart", () => {
     } finally {
       logged.mockRestore();
     }
+  });
+
+  // S2. The reviewer's probe: git once said this pane's directory is not a
+  // repository, that answer has expired, and the fresh read is held. The
+  // frame for the row must come from memory alone, with no filesystem walk
+  // for its project and no `gh` lookup for a branch git has not confirmed on
+  // the stack that sends it. Asking git again starts there, as on main.
+  it("sends a row from memory alone, with no project walk or gh lookup on the sending stack", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const paneCwd = "/tmp/ccmux-sse-s2/pane";
+    internals.getPaneCache = () =>
+      new Map([
+        ["%9", { paneId: "%9", currentPath: paneCwd, target: "work:9.0" }],
+      ]);
+    internals.readGitInfo = async () => NOT_A_REPO;
+    addRow(daemon.manager, "row", "/tmp/ccmux-sse-s2/log");
+    daemon.manager.setTmuxPane("row", "%9");
+    await internals.getGitInfo(paneCwd);
+    await settle();
+    // Its project never walked, and git's answer expired.
+    projectCache.delete(paneCwd);
+    internals.gitInfoCache.get(paneCwd)!.expiresAt = 0;
+
+    let reads = 0;
+    let answer!: (info: unknown) => void;
+    internals.readGitInfo = () => {
+      reads++;
+      return new Promise((resolve) => (answer = resolve));
+    };
+    const lookups: string[] = [];
+    internals.prResolver = new PRResolver({
+      lookup: async (_cwd, branch) => {
+        lookups.push(branch);
+        return null;
+      },
+      ghMissing: () => false,
+    });
+    internals.headerPR = true;
+    const sent = recordBroadcasts(internals);
+
+    daemon.manager.updateSession("row", {
+      status: "working",
+      gitBranch: "from-the-log",
+    });
+
+    // Everything checked here ran on the stack that sent the frame.
+    expect(sent.at(-1)?.type).toBe("session_updated");
+    expect(projectCache.has(paneCwd)).toBe(false);
+    expect(lookups).toEqual([]);
+    expect(reads).toBe(1);
+
+    // While git has not answered, nothing walks or asks gh about the log's
+    // branch, however long it takes.
+    await settle();
+    expect(reads).toBe(1);
+    expect(projectCache.has(paneCwd)).toBe(false);
+    expect(lookups).toEqual([]);
+
+    // git answers, and the PR lookup runs for the branch it confirmed.
+    answer(gitAnswer(paneCwd, "confirmed-feature"));
+    await settle();
+    expect(lookups).toEqual(["confirmed-feature"]);
+  });
+
+  // The walk itself is main's, for a directory git has answered is no
+  // repository: it still names the row, just never on a sending stack.
+  it("names a row in a non-repo directory by its walk once git says so, then re-sends it", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const paneCwd = "/tmp/ccmux-sse-s2-walk/scratch";
+    internals.getPaneCache = () =>
+      new Map([
+        ["%9", { paneId: "%9", currentPath: paneCwd, target: "work:9.0" }],
+      ]);
+    projectCache.delete(paneCwd);
+    const answers = new Map<string, (info: unknown) => void>();
+    internals.readGitInfo = (cwd) =>
+      new Promise((resolve) => answers.set(cwd, resolve));
+    const sent = recordBroadcasts(internals);
+    addRow(daemon.manager, "row", "/tmp/ccmux-sse-s2-walk/log");
+    daemon.manager.setTmuxPane("row", "%9");
+    await settle();
+    const shown = () =>
+      rowsSent(sent)
+        .filter((row) => row.id === "row")
+        .at(-1)?.project;
+    expect(shown()).toBe("log");
+
+    answers.get(paneCwd)!(NOT_A_REPO);
+    await settle();
+    expect(projectCache.get(paneCwd)?.project).toBe("scratch");
+    expect(shown()).toBe("scratch");
   });
 
   it("sends a new row's create before any update to it", async () => {
