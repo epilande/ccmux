@@ -1292,6 +1292,75 @@ describe("end-idle gate", () => {
       expect(existsSync(wt)).toBe(true);
     });
 
+    // The live row is read, then placed on disk, which takes a moment. An
+    // agent that went back to work in that moment must not be stopped on
+    // the reading taken before it did.
+    it("refuses when the agent goes working while its cwd is being placed", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-flips-placing");
+      const kill = killSpy();
+      let reads = 0;
+
+      const result = await runPrune([candidate], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        dryRun: true,
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: () => ({
+          status: reads++ === 0 ? "idle" : "working",
+          pid: 4242,
+          tmuxPane: "%9",
+          cwd: candidate.path,
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+      });
+
+      expect(result.outcomes[0].removed).toBe(false);
+      expect(result.outcomes[0].error).toContain("working");
+      expect(
+        result.outcomes[0].steps.some((s) => s.step === "would stop agent"),
+      ).toBe(false);
+      expect(existsSync(wt)).toBe(true);
+    });
+
+    // Stopping one agent takes seconds. A second one that picked up work
+    // meanwhile is checked again right before its own signal.
+    it("does not signal an agent that went working while an earlier one was stopped", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-flips-stopping");
+      const second = session({
+        id: "s2",
+        status: "idle",
+        pid: 5151,
+        tmuxPane: "%10",
+      });
+      const both = { ...candidate, sessions: [...candidate.sessions, second] };
+      const kill = killSpy();
+
+      const result = await runPrune([both], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: (id) => ({
+          status:
+            id === "s2" && kill.signals.includes("SIGTERM:4242")
+              ? "working"
+              : "idle",
+          pid: id === "s2" ? 5151 : 4242,
+          tmuxPane: id === "s2" ? "%10" : "%9",
+          cwd: candidate.path,
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+        listPanes: async () => [],
+      });
+
+      expect(kill.signals).not.toContain("SIGTERM:5151");
+      expect(result.outcomes[0].removed).toBe(false);
+      expect(existsSync(wt)).toBe(true);
+    });
+
     // Containment, not equality. An agent that cd'd within its own worktree
     // never left it, and refusing to signal it would leave the very process
     // the removal has to stop running in the directory it is deleting.

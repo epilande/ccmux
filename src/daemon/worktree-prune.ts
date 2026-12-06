@@ -686,6 +686,33 @@ export async function scanRepo(
   return { candidates, skipped, open };
 }
 
+/** Whether two readings of a live row describe the same idle agent in the
+ *  same place. A row that appeared or vanished between them has changed. */
+function sameLiveSession(
+  a: LiveWorktreeSession | undefined,
+  b: LiveWorktreeSession | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.status === b.status &&
+    a.pid === b.pid &&
+    a.tmuxPane === b.tmuxPane &&
+    a.cwd === b.cwd
+  );
+}
+
+function describeLiveChange(
+  was: LiveWorktreeSession | undefined,
+  now: LiveWorktreeSession | undefined,
+): string {
+  if (!now) return "disappeared";
+  if (!was) return "appeared";
+  if (now.status !== was.status) return `went ${now.status}`;
+  if (now.pid !== was.pid) return `moved to pid ${now.pid ?? "none"}`;
+  if (now.tmuxPane !== was.tmuxPane) return `moved to pane ${now.tmuxPane ?? "none"}`;
+  return `moved to ${now.cwd}`;
+}
+
 /** How long `runPrune` waits to place one live session's cwd on disk. */
 const LIVE_LOCATE_TIMEOUT_MS = 2_000;
 
@@ -1475,7 +1502,13 @@ async function stopSessions(
   sessions: WorktreeSession[],
   deps: PruneDeps,
   steps: PruneStep[],
-): Promise<{ closedPanes: string[]; allExited: boolean }> {
+  /**
+   * Asked right before each agent is signalled or its pane closed: a reason
+   * to stop instead, or null. Stopping one agent takes seconds, and the
+   * next one is not obliged to stay idle while it does.
+   */
+  confirm?: (session: WorktreeSession) => string | null,
+): Promise<{ closedPanes: string[]; allExited: boolean; vetoed?: string }> {
   const kill = deps.killProcess ?? defaultKill;
   const closePane = deps.closePane ?? defaultClosePane;
   const sleep = deps.sleep ?? defaultSleep;
@@ -1492,6 +1525,16 @@ async function stopSessions(
         detail: `${session.agentType} ${session.id} is supervisor-owned; not signalled`,
       });
       continue;
+    }
+    const veto =
+      confirm && (session.pid || session.tmuxPane) ? confirm(session) : null;
+    if (veto) {
+      steps.push({
+        step: "refused",
+        ok: false,
+        detail: `${veto}; it was not signalled`,
+      });
+      return { closedPanes: closed, allExited: false, vetoed: veto };
     }
     if (session.pid) {
       let alive = true;
@@ -1637,6 +1680,8 @@ export async function runPrune(
     // starts as the scan's snapshot and is replaced below by whatever the
     // live lookup says, when there is one.
     let sessionsToStop = candidate.sessions;
+    /** Re-asks the live row right before each signal, when there is one. */
+    let confirm: ((session: WorktreeSession) => string | null) | undefined;
 
     // The other consent gate, and an INDEPENDENT one: a candidate carrying
     // sessions is a worktree whose idle agents this run would end, which the
@@ -1678,8 +1723,11 @@ export async function runPrune(
           live: LiveWorktreeSession | undefined;
         }> = [];
         let unplaced: string | null = null;
+        /** What each row said before the placement awaits below. */
+        const before = new Map<string, LiveWorktreeSession | undefined>();
         for (const session of candidate.sessions) {
           const live = session.background ? undefined : lookup(session.id);
+          if (!session.background) before.set(session.id, live);
           if (!live) {
             resolved.push({ session, live });
             continue;
@@ -1724,6 +1772,34 @@ export async function runPrune(
           });
           continue;
         }
+        // The placement above awaited the filesystem once per session, and
+        // the daemon did not wait with it. Every row is read again: one that
+        // went working, took another process or pane, moved or vanished in
+        // the meantime was checked as something it no longer is.
+        const drifted = [...before].find(
+          ([id, was]) => !sameLiveSession(was, lookup(id)),
+        );
+        if (drifted) {
+          const [id, was] = drifted;
+          const now = lookup(id);
+          outcome.error =
+            now && now.status !== "idle"
+              ? `its agent is ${now.status} now, not idle; nothing was deleted`
+              : "its agent changed while the removal was being checked; nothing was deleted";
+          steps.push({
+            step: "refused",
+            ok: false,
+            detail: `${id} ${describeLiveChange(was, now)} while its directory was being placed`,
+          });
+          continue;
+        }
+        confirm = (stopping) => {
+          if (!before.has(stopping.id)) return null;
+          const was = before.get(stopping.id);
+          const now = lookup(stopping.id);
+          if (sameLiveSession(was, now)) return null;
+          return `${stopping.agentType} ${stopping.id} ${describeLiveChange(was, now)} before it was stopped`;
+        };
         const busy = resolved.find(
           (entry) => entry.live !== undefined && entry.live.status !== "idle",
         );
@@ -1844,8 +1920,17 @@ export async function runPrune(
     // the previous behavior renamed and deleted the directory unconditionally
     // after the wait, so a wedged agent kept writing into the trash directory
     // right up until it was removed.
-    const shutdown = await stopSessions(sessionsToStop, options, steps);
+    const shutdown = await stopSessions(
+      sessionsToStop,
+      options,
+      steps,
+      confirm,
+    );
     outcome.panesClosed = shutdown.closedPanes;
+    if (shutdown.vetoed) {
+      outcome.error = `${shutdown.vetoed}; nothing was deleted`;
+      continue;
+    }
     if (!shutdown.allExited) {
       outcome.error =
         "its agent could not be stopped even after SIGKILL; nothing was deleted";
