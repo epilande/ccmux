@@ -21,7 +21,15 @@
  *   because the source could not be read.
  */
 
-import { describe, it, expect, mock, afterEach, beforeEach } from "bun:test";
+import {
+  describe,
+  it,
+  expect,
+  mock,
+  afterEach,
+  beforeEach,
+  spyOn,
+} from "bun:test";
 import { join as joinPath } from "path";
 import { tmpdir as osTmpdir } from "os";
 
@@ -48,6 +56,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
+import * as fs from "fs";
+import * as fsp from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { DaemonServer } from "./server";
@@ -452,6 +462,92 @@ describe("prune: a git that does not answer", () => {
 
       expect(result).not.toBe(PENDING);
       expect(candidatePaths(result as Scan)).toContain(realpathSync(worktree));
+    } finally {
+      restore();
+    }
+  });
+});
+
+/**
+ * A mount under `dir` that has stopped answering, for every filesystem read
+ * of a path there: a synchronous read blocks the thread for `blockMs` (as a
+ * stalled syscall blocks the daemon's event loop, timers and all), and an
+ * asynchronous one never settles. Returns the restore.
+ */
+function stallMountUnder(dir: string, blockMs: number): () => void {
+  const under = (path: unknown): boolean =>
+    typeof path === "string" && (path === dir || path.startsWith(dir));
+  const block = (): void => {
+    const until = Date.now() + blockMs;
+    while (Date.now() < until) {
+      // A syscall that does not return.
+    }
+  };
+  const never = new Promise<never>(() => {});
+  const spies: Array<{ mockRestore(): void }> = [];
+  const realNative = fs.realpathSync.native;
+  spies.push(
+    spyOn(fs.realpathSync, "native").mockImplementation(((path: string) => {
+      if (under(path)) block();
+      return realNative(path);
+    }) as typeof fs.realpathSync.native),
+  );
+  for (const name of ["existsSync", "readFileSync", "lstatSync", "statSync"] as const) {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    spies.push(
+      spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
+        if (under(args[0])) block();
+        return real(...args);
+      }) as never),
+    );
+  }
+  for (const name of ["realpath", "lstat", "stat", "readFile", "access", "readlink"] as const) {
+    const real = fsp[name] as (...args: unknown[]) => Promise<unknown>;
+    spies.push(
+      spyOn(fsp, name).mockImplementation(((...args: unknown[]) =>
+        under(args[0]) ? never : real(...args)) as never),
+    );
+  }
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+describe("prune: a mount that stops answering", () => {
+  // The stalled repo is in scope through the caller's cwd, with no agent in
+  // it: an agent there could not be placed, and would rightly hold
+  // everything.
+  it("withholds the stalled repo without blocking a healthy one, or the daemon", async () => {
+    const stalled = prunableRepo("stalled");
+    const healthy = prunableRepo("healthy");
+    const { manager, internals } = createServer();
+    shortDeadline(internals, { locate: 300, repo: 800 });
+    workingBackgroundAgent(manager, healthy.repo);
+    const query = `?cwd=${encodeURIComponent(stalled.repo)}`;
+    expect(candidatePaths(await scan(internals, query))).toEqual(
+      expect.arrayContaining([
+        realpathSync(stalled.worktree),
+        realpathSync(healthy.worktree),
+      ]),
+    );
+
+    const restore = stallMountUnder(join(root, "stalled"), 1_500);
+    try {
+      const started = Date.now();
+      const pending = scan(internals, query);
+      await Bun.sleep(20);
+      const healthAt = Date.now();
+      await internals.handleRequest(new Request("http://127.0.0.1:2269/health"));
+      const healthMs = Date.now() - healthAt;
+      const result = await within(pending, 5_000);
+      const scanMs = Date.now() - started;
+
+      expect(healthMs).toBeLessThan(500);
+      expect(scanMs).toBeLessThan(3_000);
+      expect(result).not.toBe(PENDING);
+      const paths = candidatePaths(result as Scan);
+      expect(paths).toContain(realpathSync(healthy.worktree));
+      expect(paths).not.toContain(realpathSync(stalled.worktree));
     } finally {
       restore();
     }

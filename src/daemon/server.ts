@@ -155,6 +155,7 @@ import {
   fetchPrune,
   listWorktrees,
   normalizePath,
+  normalizePathAsync,
   readRepoPlacement,
   resolvePhysicalPath,
   runGit,
@@ -2219,9 +2220,25 @@ export class DaemonServer {
     // repo rather than the swallow-everything collapse above. It is also
     // barely reachable, since that layout leaves no `.git` at `$HOME` for git
     // to discover from a plain cwd.
-    return normalizePath(main.path) === normalizePath(this.homeDir)
-      ? null
-      : main.path;
+    const [root, home] = await Promise.all([
+      this.boundedNormalize(main.path),
+      this.boundedNormalize(this.homeDir),
+    ]);
+    return root === home ? null : main.path;
+  }
+
+  /**
+   * `normalizePath` for the worktree surfaces, without blocking the thread:
+   * a path on a mount that stopped answering keeps its own spelling once
+   * `pruneDeadlines.locate` passes, rather than freezing the daemon.
+   */
+  private async boundedNormalize(path: string): Promise<string> {
+    return (
+      (await settleWithin(
+        normalizePathAsync(path),
+        this.pruneDeadlines.locate,
+      )) ?? path
+    );
   }
 
   /**
@@ -2321,8 +2338,13 @@ export class DaemonServer {
       // as one scan, but not before each spelling has taken its own turn
       // through the fetch-TTL map here — which is a second `git fetch` per
       // window against the repo the user is standing in.
-      const seen = new Set(roots.map(normalizePath));
-      if (resolved && !seen.has(normalizePath(resolved))) roots.push(resolved);
+      if (resolved) {
+        const [seen, key] = await Promise.all([
+          Promise.all(roots.map((root) => this.boundedNormalize(root))),
+          this.boundedNormalize(resolved),
+        ]);
+        if (!seen.includes(key)) roots.push(resolved);
+      }
     }
     return roots;
   }
@@ -2506,6 +2528,7 @@ export class DaemonServer {
       skipFetch: true,
       git: this.pruneGit,
       repoDeadlineMs: this.pruneDeadlines.repo,
+      pathDeadlineMs: this.pruneDeadlines.locate,
       sessionsFor: occupancy.sessionsFor,
       unlocated: occupancy.unlocated,
       openPR: (dir, branch) => cachedOpenPR(this.prResolver.get(dir, branch)),
@@ -2881,14 +2904,18 @@ export class DaemonServer {
     // resolves an outcome by path it always found the FIRST one — so the
     // later "already gone" failures overwrote a successful run's result and
     // rendered it as a wall of errors.
-    const asPaths = (value: unknown): string[] => {
+    //
+    // Resolved without blocking the thread (`boundedNormalize`): these are
+    // the caller's paths, and one on a mount that stopped answering must not
+    // freeze the daemon. A path that does not resolve in time keeps its own
+    // spelling, which at worst matches no candidate and answers 409.
+    const asPaths = async (value: unknown): Promise<string[]> => {
       if (!Array.isArray(value)) return [];
-      const seen = new Set<string>();
-      for (const v of value) {
-        if (typeof v !== "string") continue;
-        seen.add(normalizePath(v));
-      }
-      return [...seen];
+      const spelled = value.filter((v): v is string => typeof v === "string");
+      const resolved = await Promise.all(
+        spelled.map((v) => this.boundedNormalize(v)),
+      );
+      return [...new Set(resolved)];
     };
     // O7: reject an over-cap list outright rather than silently truncating.
     // Checked on the RAW array length, before `asPaths` dedupes or
@@ -2919,9 +2946,11 @@ export class DaemonServer {
     );
     if (allowEndIdleCapError) return allowEndIdleCapError;
 
-    const paths = asPaths(body.paths);
-    const allowDirty = asPaths(body.allowDirty);
-    const allowEndIdle = asPaths(body.allowEndIdle);
+    const [paths, allowDirty, allowEndIdle] = await Promise.all([
+      asPaths(body.paths),
+      asPaths(body.allowDirty),
+      asPaths(body.allowEndIdle),
+    ]);
     const cleanState = body.cleanState === true;
 
     // Validated the same way the spawn endpoint validates its own pane ids: a
@@ -2952,14 +2981,20 @@ export class DaemonServer {
         typeof body.cwd === "string" ? body.cwd : null,
       );
       const byPath = new Map<string, PruneCandidate>();
-      for (const candidate of scan.candidates) {
-        byPath.set(normalizePath(candidate.path), candidate);
-      }
+      const candidateKeys = await Promise.all(
+        scan.candidates.map((candidate) =>
+          this.boundedNormalize(candidate.path),
+        ),
+      );
+      scan.candidates.forEach((candidate, i) => {
+        byPath.set(candidateKeys[i], candidate);
+      });
 
       const selected: PruneCandidate[] = [];
       const unknown: string[] = [];
       for (const path of paths) {
-        const candidate = byPath.get(normalizePath(path));
+        // Already resolved by `asPaths`.
+        const candidate = byPath.get(path);
         if (candidate) selected.push(candidate);
         else unknown.push(path);
       }
@@ -2977,13 +3012,14 @@ export class DaemonServer {
       const result = await runPrune(selected, {
         dryRun: body.dryRun === true,
         cleanOrphanState: cleanState,
-        // Normalized on both sides: a candidate's path comes from git already
-        // resolved through symlinks, so an opt-in echoed back through a client
-        // still matches the candidate it was granted for.
-        allowDirtyPaths: allowDirty.map(normalizePath),
+        // Normalized on both sides (`asPaths` resolved these): a candidate's
+        // path comes from git already resolved through symlinks, so an
+        // opt-in echoed back through a client still matches the candidate it
+        // was granted for.
+        allowDirtyPaths: allowDirty,
         // The second opt-in, on its own axis: the paths whose idle agent
         // sessions the caller agreed to end. Normalized like the dirty list.
-        allowEndIdlePaths: allowEndIdle.map(normalizePath),
+        allowEndIdlePaths: allowEndIdle,
         // Read at the moment of removal, not from the scan. The candidate's
         // sessions were idle when they were listed, and the confirmation that
         // followed took as long as a user takes; an agent that went back to

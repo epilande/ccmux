@@ -1890,7 +1890,7 @@ describe("runPrune", () => {
     const { repo } = await makeRepo("stale-lock");
     const wt = await addWorktree(repo, "feat/stale");
     await git(repo, ["merge", "--no-ff", "-m", "merge", "feat/stale"]);
-    const adminDir = readAdminDir(wt);
+    const adminDir = await readAdminDir(wt);
     expect(adminDir).not.toBeNull();
     const scan = await scanRepo(repo, { skipFetch: true, lookupPR: noPR });
     // Simulate the marker an interrupted `git worktree add` leaves behind.

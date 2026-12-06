@@ -40,8 +40,11 @@ import {
   isMergedInto,
   listWorktrees,
   normalizePath,
+  normalizePathAsync,
+  pathExists,
   readAdminDir,
   readSymlinkDirectories,
+  readSymlinkDirectoriesAsync,
   readDirtyState,
   readUpstreamStates,
   resolveBaseRefs,
@@ -487,6 +490,11 @@ export interface ScanDeps {
    */
   repoDeadlineMs?: number;
   /**
+   * How long resolving one repo root on disk may take before that repo is
+   * withheld. Unbounded when unset.
+   */
+  pathDeadlineMs?: number;
+  /**
    * The already-known OPEN pull request for a branch, read off the daemon's
    * existing `branchPRs` cache. Lets the common busy-branch case skip the gh
    * call entirely; answering null only costs a lookup that would have happened
@@ -652,7 +660,7 @@ export async function scanRepo(
   ]);
   const repoName = basename(repoRoot);
   // Read once per repo, not per worktree: it is the same file for all of them.
-  const setupSymlinks = readSymlinkDirectories(repoRoot);
+  const setupSymlinks = await readSymlinkDirectoriesAsync(repoRoot);
   // Same reasoning, one step lazier: the remote classification is repo-level
   // too, but only the PR-lookup failure path reads it, so it is resolved on
   // first use and then shared instead of being probed per worktree.
@@ -784,7 +792,7 @@ async function classifyOne(
 
   // An entry git already considers stale has no working tree left to remove;
   // `git worktree prune` reclaims it, and the prune run does that anyway.
-  if (entry.prunable || !existsSync(path)) return {};
+  if (entry.prunable || !(await pathExists(path))) return {};
 
   // A lock on a LIVE worktree is a user decision ("don't touch this"), and
   // outranks every removal reason. Stale locks — the ones an interrupted
@@ -799,7 +807,7 @@ async function classifyOne(
   // in this worktree as easily as in any other.
   if (deps.unlocated) return skip(deps.unlocated);
 
-  const sessions = deps.sessionsFor?.(normalizePath(path)) ?? [];
+  const sessions = deps.sessionsFor?.(await normalizePathAsync(path)) ?? [];
   // A session that HOLDS the worktree whatever the refs or GitHub say, and
   // the three shapes it comes in:
   //
@@ -1024,7 +1032,7 @@ async function buildCandidate(
     ignoredFiles: dirtyState.ignoredFiles,
     ignoredDirs: dirtyState.ignoredDirs,
     branchDeletion: branchDeletionFor(args.reason),
-    adminDir: readAdminDir(path),
+    adminDir: await readAdminDir(path),
     sessions: args.sessions,
   };
 }
@@ -1041,9 +1049,23 @@ export async function scanRepos(
   repoRoots: string[],
   deps: ScanDeps = {},
 ): Promise<PruneScan> {
+  // Resolved without blocking the thread and under their own bound: a root
+  // on a mount that stopped answering is withheld here, before its repo's
+  // scan begins, instead of freezing every other repo's.
+  const keys = await Promise.all(
+    repoRoots.map((root) =>
+      settleWithin(normalizePathAsync(root), deps.pathDeadlineMs),
+    ),
+  );
   const seen = new Set<string>();
-  const unique = repoRoots.filter((root) => {
-    const key = normalizePath(root);
+  const unique = repoRoots.filter((root, i) => {
+    const key = keys[i];
+    if (key === null) {
+      console.warn(
+        `ccmux: ${root} did not resolve in time, so none of its worktrees is offered this time`,
+      );
+      return false;
+    }
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -1065,6 +1087,23 @@ export async function scanRepos(
   );
   open.sort((a, b) => a.path.localeCompare(b.path));
   return { candidates, skipped, open };
+}
+
+/** `promise`'s value, or null once `ms` passes; unbounded without `ms`. */
+async function settleWithin<T>(
+  promise: Promise<T>,
+  ms: number | undefined,
+): Promise<T | null> {
+  if (ms === undefined) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

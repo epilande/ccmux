@@ -15,8 +15,8 @@
  * Nothing here mutates a repo; the removal side lives in `worktree-prune.ts`.
  */
 
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { lstat, readlink, realpath } from "node:fs/promises";
+import { readFileSync, realpathSync } from "node:fs";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -31,6 +31,31 @@ export function normalizePath(path: string): string {
     return realpathSync.native(path);
   } catch {
     return path;
+  }
+}
+
+/**
+ * {@link normalizePath} without blocking the thread: the same answer, or the
+ * input for a path that cannot be resolved. A read on a mount that has
+ * stopped answering leaves it pending rather than freezing the daemon, so a
+ * caller that must answer bounds it with its own deadline.
+ */
+export async function normalizePathAsync(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    return path;
+  }
+}
+
+/** Whether `path` exists, asynchronously; false for anything unreadable,
+ *  as `existsSync` answers. */
+export async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -437,29 +462,67 @@ export function readSymlinkDirectories(
   mainRepoRoot: string,
   homeDir: string = homedir(),
 ): string[] {
-  const scopes = [
-    join(mainRepoRoot, ".claude", "settings.local.json"),
-    join(mainRepoRoot, ".claude", "settings.json"),
-    join(homeDir, ".claude", "settings.json"),
-  ];
-  for (const path of scopes) {
+  for (const path of symlinkSettingsScopes(mainRepoRoot, homeDir)) {
     const dirs = readSymlinkDirectoriesFrom(path);
     if (dirs) return dirs;
   }
   return [];
 }
 
+/**
+ * {@link readSymlinkDirectories} without blocking the thread, for the prune
+ * scan: a settings file on a mount that stopped answering leaves this
+ * pending, where the repo's scan deadline can still give up on it.
+ */
+export async function readSymlinkDirectoriesAsync(
+  mainRepoRoot: string,
+  homeDir: string = homedir(),
+): Promise<string[]> {
+  for (const path of symlinkSettingsScopes(mainRepoRoot, homeDir)) {
+    let text: string;
+    try {
+      text = await readFile(path, "utf-8");
+    } catch {
+      continue;
+    }
+    const dirs = parseSymlinkDirectories(text);
+    if (dirs) return dirs;
+  }
+  return [];
+}
+
+/** The settings files that can name `symlinkDirectories`, most specific
+ *  first, as Claude Code merges them. */
+function symlinkSettingsScopes(mainRepoRoot: string, homeDir: string): string[] {
+  return [
+    join(mainRepoRoot, ".claude", "settings.local.json"),
+    join(mainRepoRoot, ".claude", "settings.json"),
+    join(homeDir, ".claude", "settings.json"),
+  ];
+}
+
 /** One settings file's list, or null when it does not define the key. */
 function readSymlinkDirectoriesFrom(settingsPath: string): string[] | null {
   try {
-    const parsed = JSON.parse(readFileSync(settingsPath, "utf-8")) as {
+    return parseSymlinkDirectories(readFileSync(settingsPath, "utf-8"));
+  } catch {
+    // Missing or unreadable: this scope simply says nothing.
+    return null;
+  }
+}
+
+/** A settings file's list, or null when it does not define the key or is
+ *  not JSON. */
+function parseSymlinkDirectories(text: string): string[] | null {
+  try {
+    const parsed = JSON.parse(text) as {
       worktree?: { symlinkDirectories?: unknown };
     };
     const dirs = parsed.worktree?.symlinkDirectories;
     if (!Array.isArray(dirs)) return null;
     return dirs.filter((d): d is string => typeof d === "string" && d !== "");
   } catch {
-    // Missing, unreadable or malformed: this scope simply says nothing.
+    // Malformed: this scope simply says nothing.
     return null;
   }
 }
@@ -557,7 +620,9 @@ export async function readDirtyState(
       if (isCollapsedDirectory(path)) ignoredDirs.push(path);
       else ignoredFiles.push(path);
     } else if (line.startsWith("??")) {
-      if (isSetupSymlink(worktreePath, line.slice(3).trim(), setupSymlinks)) {
+      if (
+        await isSetupSymlink(worktreePath, line.slice(3).trim(), setupSymlinks)
+      ) {
         continue;
       }
       untracked++;
@@ -639,15 +704,15 @@ function isCollapsedDirectory(path: string): boolean {
  * `lstat(link).isSymbolicLink()` is true. The failure is closed rather than
  * open, so it costs correctness rather than safety, but it is invisible.
  */
-function isSetupSymlink(
+async function isSetupSymlink(
   worktreePath: string,
   entry: string,
   setupSymlinks: Set<string>,
-): boolean {
+): Promise<boolean> {
   const name = entry.replace(/\/+$/, "");
   if (!setupSymlinks.has(name)) return false;
   try {
-    return lstatSync(resolve(worktreePath, name)).isSymbolicLink();
+    return (await lstat(resolve(worktreePath, name))).isSymbolicLink();
   } catch {
     return false;
   }
@@ -993,13 +1058,15 @@ export async function fetchPrune(
  * worktree path (git de-duplicates colliding basenames with a suffix), and
  * once the working tree is gone there is nothing left to read it from.
  */
-export function readAdminDir(worktreePath: string): string | null {
+export async function readAdminDir(
+  worktreePath: string,
+): Promise<string | null> {
   const gitFile = resolve(worktreePath, ".git");
-  if (!existsSync(gitFile)) return null;
   let content: string;
   try {
-    content = readFileSync(gitFile, "utf-8");
+    content = await readFile(gitFile, "utf-8");
   } catch {
+    // Missing or unreadable: no admin dir to report.
     return null;
   }
   const match = content.match(/^gitdir:\s*(.+?)\s*$/m);
