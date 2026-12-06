@@ -339,6 +339,13 @@ function worktreeSessionsByRoot(
 interface SSEClient {
   id: string;
   controller: ReadableStreamDefaultController<string>;
+  /**
+   * Frames broadcast while this client's `init` is still being built, held
+   * so they reach it AFTER the snapshot they postdate. Absent once `init` is
+   * sent, and from then on frames go straight to the controller. See
+   * `handleSSE`.
+   */
+  pending?: string[];
 }
 
 /** Function to get the current pane cache from the daemon */
@@ -4314,37 +4321,76 @@ export class DaemonServer {
   }
 
   /**
-   * Handle SSE connection
+   * Handle SSE connection.
+   *
+   * The client replaces its whole list on `init`, so `init` must be the
+   * first frame it sees and every later frame must postdate its snapshot.
+   * Enriching the snapshot is async (git, PR lookups) and slowest on a
+   * just-restarted daemon, exactly when every sidebar reconnects while the
+   * first scans are still creating and removing rows. So the client is
+   * registered and the snapshot taken in the same synchronous step, with a
+   * `pending` buffer that `broadcastEvent` fills meanwhile; once the
+   * enrichment lands, `init` and then the buffer are sent with no await in
+   * between. Sending a change ahead of `init` let the older snapshot wipe a
+   * created row (which no later `session_updated` brings back, since the
+   * client ignores an unknown id) or resurrect a removed one, and
+   * registering after `init` would simply miss those changes.
    */
   private handleSSE(): Response {
     const clientId = crypto.randomUUID();
 
     const stream = new ReadableStream<string>({
       start: async (controller) => {
-        // Store the client
-        this.sseClients.set(clientId, { id: clientId, controller });
+        const client: SSEClient = { id: clientId, controller, pending: [] };
+        this.sseClients.set(clientId, client);
 
-        // Send init event with pane-matched + background (paneless) sessions
+        // Everything `init` carries is read here, in the same tick as the
+        // registration, so it is one point in time and every buffered frame
+        // is strictly newer. Pane-matched + background (paneless) sessions.
         const matched = this.sessionManager
           .getSessions()
           .filter((s) => isVisibleSession(s));
         for (const s of matched) this.visibleSessions.add(s.id);
-        const initEvent: SSEEvent = {
+        const activePaneId = this.lastActivePaneId;
+        // Snapshot of active + recently-finished invocations so a client
+        // (re)connecting after a missed `invocation_finished` can reconcile
+        // its synthetic rows and in-flight count against daemon truth.
+        const invocations = this.invocationManager
+          .listInvocations()
+          .map((r) => ({ invocationId: r.invocationId, status: r.status }));
+        // Carried on init so a client joining mid-degradation banners it
+        // immediately, without waiting for the next transition broadcast.
+        const health = this.getScanHealth();
+
+        let sessions: EnrichedSession[];
+        try {
+          sessions = await this.enrichSessions(matched);
+        } catch (error) {
+          // Without an `init` this client would buffer forever. Drop it and
+          // end the stream; the client reconnects and gets a fresh one.
+          console.error("SSE init enrichment failed:", error);
+          this.sseClients.delete(clientId);
+          try {
+            controller.close();
+          } catch {
+            // Already closed by the client.
+          }
+          return;
+        }
+        // Disconnected while enriching: `cancel` already dropped it.
+        if (this.sseClients.get(clientId) !== client) return;
+
+        this.sendToClient(controller, {
           type: "init",
           timestamp: new Date().toISOString(),
-          sessions: await this.enrichSessions(matched),
-          activePaneId: this.lastActivePaneId,
-          // Snapshot of active + recently-finished invocations so a client
-          // (re)connecting after a missed `invocation_finished` can reconcile
-          // its synthetic rows and in-flight count against daemon truth.
-          invocations: this.invocationManager
-            .listInvocations()
-            .map((r) => ({ invocationId: r.invocationId, status: r.status })),
-          // Carried on init so a client joining mid-degradation banners it
-          // immediately, without waiting for the next transition broadcast.
-          health: this.getScanHealth(),
-        };
-        this.sendToClient(controller, initEvent);
+          sessions,
+          activePaneId,
+          invocations,
+          health,
+        });
+        const pending = client.pending ?? [];
+        client.pending = undefined;
+        for (const frame of pending) this.sendFrame(controller, frame);
       },
       cancel: () => {
         this.sseClients.delete(clientId);
@@ -5915,7 +5961,9 @@ export class DaemonServer {
     // picker/sidebar clients.
     const frame = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of this.sseClients.values()) {
-      this.sendFrame(client.controller, frame);
+      // Still waiting for its `init`: hold the frame until after it.
+      if (client.pending) client.pending.push(frame);
+      else this.sendFrame(client.controller, frame);
     }
   }
 
