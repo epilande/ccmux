@@ -372,6 +372,29 @@ function subagentWorktreeSessions(
   return entries;
 }
 
+/** One set of a fork's reads under its shared deadline (`forkBudget`). */
+interface ForkReads {
+  git: GitRun;
+  /** `promise`, or null (and timed out) once the deadline passes. */
+  within: <T>(promise: Promise<T>) => Promise<T | null>;
+  timedOut: () => boolean;
+}
+
+const FORK_BASE_ADVICE =
+  `Pass '--base <ref>' to choose the start point yourself, or fork again ` +
+  `once the source checkout can be read.`;
+
+/** What `readGitInfo` asks `git -C <cwd>`: one line per argument. */
+const GIT_INFO_ARGS = [
+  "rev-parse",
+  "--path-format=absolute",
+  "--abbrev-ref",
+  "HEAD",
+  "--show-toplevel",
+  "--git-dir",
+  "--git-common-dir",
+];
+
 /** The answer to a request whose caller has hung up: nobody reads it. */
 function callerGone(headers: Record<string, string>): Response {
   return new Response(null, { status: 499, headers });
@@ -1214,18 +1237,7 @@ export class DaemonServer {
    */
   private async readGitInfo(cwd: string): Promise<GitInfo> {
     const proc = Bun.spawn(
-      [
-        "git",
-        "-C",
-        cwd,
-        "rev-parse",
-        "--path-format=absolute",
-        "--abbrev-ref",
-        "HEAD",
-        "--show-toplevel",
-        "--git-dir",
-        "--git-common-dir",
-      ],
+      ["git", "-C", cwd, ...GIT_INFO_ARGS],
       // stderr is never read, so don't pay for a pipe on this path.
       { stdout: "pipe", stderr: "ignore" },
     );
@@ -1233,6 +1245,12 @@ export class DaemonServer {
       new Response(proc.stdout).text(),
       proc.exited,
     ]);
+    return this.parseGitInfo(cwd, exitCode, stdout);
+  }
+
+  /** `readGitInfo`'s reading of git's answer, shared with the fork's bounded
+   *  lookup (`forkGitInfo`) so the two can never disagree about a cwd. */
+  private parseGitInfo(cwd: string, exitCode: number, stdout: string): GitInfo {
     const lines = stdout
       .trim()
       .split("\n")
@@ -2366,20 +2384,15 @@ export class DaemonServer {
   }
 
   /**
-   * The start point a fork with no explicit base takes: the source's own
-   * HEAD when the source is in the destination's repository, the
-   * destination's default (`ref` undefined) when git positively places the
-   * source outside it, and a refusal when it cannot tell, or when the source
-   * is in this repository but its HEAD could not be read.
+   * Whether a fork with no explicit base starts from the source's own HEAD
+   * (`sameRepo`: the source is in the destination's repository) or from the
+   * destination's default (git positively places the source in another
+   * repository, or in none), or a refusal when git cannot tell.
    */
-  private forkBase(
+  private forkPlacement(
     sourceCwd: string,
     [source, destination]: [RepoPlacement, RepoPlacement],
-    head: { ref: string } | null,
-  ): { ok: true; ref?: string } | { ok: false; error: string } {
-    const advice =
-      `Pass '--base <ref>' to choose the start point yourself, or fork again ` +
-      `once the source checkout can be read.`;
+  ): { ok: true; sameRepo: boolean } | { ok: false; error: string } {
     if (source.kind === "unknown" || destination.kind === "unknown") {
       const reason =
         source.kind === "unknown"
@@ -2393,51 +2406,88 @@ export class DaemonServer {
           `Cannot tell which repository the fork's source checkout ` +
           `(${sourceCwd}) is in: ${reason}. Forking would start from this ` +
           `repository's default branch and leave out the commits the ` +
-          `conversation was written against. ${advice}`,
+          `conversation was written against. ${FORK_BASE_ADVICE}`,
       };
     }
-    if (
-      source.kind !== "repo" ||
-      destination.kind !== "repo" ||
-      source.commonDir !== destination.commonDir
-    ) {
-      // Another repository's branch is not a ref this one can cut from.
-      return { ok: true };
-    }
-    if (!head) {
-      return {
-        ok: false,
-        error:
-          `Cannot read the HEAD of the fork's source checkout (${sourceCwd}), ` +
-          `so the fork cannot start from it. ${advice}`,
-      };
-    }
-    return { ok: true, ref: head.ref };
+    // Another repository's branch is not a ref this one can cut from.
+    const sameRepo =
+      source.kind === "repo" &&
+      destination.kind === "repo" &&
+      source.commonDir === destination.commonDir;
+    return { ok: true, sameRepo };
   }
 
   /**
-   * A git runner for every read a fork makes of its source checkout, all
-   * under one deadline that starts now, and whether any of them timed out.
+   * The deadline every read a fork needs runs under, from the destination's
+   * own lookup to the source's HEAD, started when the fork is. Each `group`
+   * is one set of reads with its own record of whether it ran out, because
+   * a read the fork turns out not to need must not refuse it: a slow HEAD is
+   * no reason to refuse a fork whose base is the destination's default.
    */
-  private forkSourceReads(): { git: GitRun; timedOut: () => boolean } {
+  private forkBudget(): { group: () => ForkReads } {
     const deadline = Date.now() + this.forkSourceBudgetMs;
-    let timedOut = false;
-    const git: GitRun = async (cwd, args) => {
-      const left = deadline - Date.now();
-      if (left <= 0) {
-        timedOut = true;
-        return {
-          exitCode: 124,
-          stdout: "",
-          stderr: "the fork's source budget ran out",
-          timedOut: true,
-        };
-      }
-      const res = await runGit(cwd, args, left);
-      if (res.timedOut) timedOut = true;
-      return res;
+    const left = () => deadline - Date.now();
+    const group = (): ForkReads => {
+      let timedOut = false;
+      const git: GitRun = async (cwd, args) => {
+        const ms = left();
+        if (ms <= 0) {
+          timedOut = true;
+          return {
+            exitCode: 124,
+            stdout: "",
+            stderr: "the fork's budget ran out",
+            timedOut: true,
+          };
+        }
+        const res = await runGit(cwd, args, ms);
+        if (res.timedOut) timedOut = true;
+        return res;
+      };
+      const within = async <T>(promise: Promise<T>): Promise<T | null> => {
+        const ms = left();
+        const answer = ms > 0 ? await settleWithin(promise, ms) : null;
+        if (answer === null) timedOut = true;
+        return answer;
+      };
+      return { git, within, timedOut: () => timedOut };
     };
-    return { git, timedOut: () => timedOut };
+    return { group };
+  }
+
+  /**
+   * Git's answer for a fork's destination, inside the fork's budget: the
+   * cached one while it is fresh, else a bounded read of its own. The
+   * picker sends no cwd, so this is the SOURCE's checkout, and the unbounded
+   * display lookup a cold or expired cache would start is exactly what a
+   * hung source would hold the fork behind.
+   */
+  private async forkGitInfo(
+    cwd: string,
+    reads: ForkReads,
+  ): Promise<GitInfo | null> {
+    const cached = this.gitInfoCache.get(cwd);
+    if (cached && cached.expiresAt > Date.now()) return cached.info;
+    const res = await reads.git(cwd, GIT_INFO_ARGS);
+    if (res.timedOut) return null;
+    return this.parseGitInfo(cwd, res.exitCode, res.stdout);
+  }
+
+  /** The timeout refusal every fork read shares, naming the checkout. */
+  private forkTimedOut(
+    checkout: string,
+    headers: Record<string, string>,
+  ): Response {
+    return Response.json(
+      {
+        error:
+          `git did not answer for the fork's source checkout (${checkout}) ` +
+          `within ${this.forkSourceBudgetMs}ms. Pass a name ('--worktree <name>') ` +
+          `and '--base <ref>' to fork without reading it, or try again once ` +
+          `the source checkout answers.`,
+      },
+      { status: 400, headers },
+    );
   }
 
   /**
@@ -5774,7 +5824,19 @@ export class DaemonServer {
           { status: 400, headers },
         );
       }
-      const gitInfo = await this.getGitInfo(cwd);
+      // A fork's budget starts here, before the destination's own lookup:
+      // the picker sends no cwd, so that lookup is the SOURCE's checkout,
+      // and a hung one must still get its refusal to the caller in time.
+      const forkBudget = forkSource ? this.forkBudget() : null;
+      let gitInfo: GitInfo;
+      if (forkBudget) {
+        const preflight = forkBudget.group();
+        const answer = await this.forkGitInfo(cwd, preflight);
+        if (!answer) return this.forkTimedOut(cwd, headers);
+        gitInfo = answer;
+      } else {
+        gitInfo = await this.getGitInfo(cwd);
+      }
       if (!gitInfo.mainRepoRoot) {
         return Response.json(
           { error: `Not inside a git repository: ${cwd}` },
@@ -5823,41 +5885,58 @@ export class DaemonServer {
         const needsName =
           creation.name === undefined || creation.name.trim() === "";
         const needsBase = creation.base === undefined;
-        if (needsName || needsBase) {
-          const reads = this.forkSourceReads();
-          const [head, placements] = await Promise.all([
-            readCheckoutHead(sourceCwd, reads.git),
-            needsBase
-              ? Promise.all([
-                  readRepoPlacement(sourceCwd, reads.git),
-                  readRepoPlacement(mainRepoRoot, reads.git),
-                ])
-              : null,
-          ]);
-          // Before anything reads a null HEAD as "no commits yet": a source
-          // that did not answer is a different refusal, with its own cure.
-          if (reads.timedOut()) {
-            return Response.json(
-              {
-                error:
-                  `git did not answer for the fork's source checkout (${sourceCwd}) ` +
-                  `within ${this.forkSourceBudgetMs}ms. Pass a name ('--worktree <name>') ` +
-                  `and '--base <ref>' to fork without reading it, or try again once ` +
-                  `the source checkout answers.`,
-              },
-              { status: 400, headers },
-            );
-          }
-          if (head) derivedName = slugForFork(head.label) || undefined;
-          if (placements) {
-            const base = this.forkBase(sourceCwd, placements, head);
-            if (!base.ok) {
+        if (forkBudget && (needsName || needsBase)) {
+          // Placement decides whether HEAD is needed at all: a source git
+          // places in ANOTHER repository starts from the destination's
+          // default, so with a name given, its HEAD is never waited for.
+          // HEAD is still read alongside, to save a round trip when it IS
+          // needed; its own group's timeout only counts if it is awaited.
+          const headReads = forkBudget.group();
+          const headRead = readCheckoutHead(sourceCwd, headReads.git);
+          headRead.catch(() => {});
+          let sameRepo = false;
+          if (needsBase) {
+            const placeReads = forkBudget.group();
+            const canonical = (path: string) =>
+              placeReads.within(normalizePathAsync(path));
+            const placements = await Promise.all([
+              readRepoPlacement(sourceCwd, placeReads.git, canonical),
+              readRepoPlacement(mainRepoRoot, placeReads.git, canonical),
+            ]);
+            if (placeReads.timedOut()) {
+              return this.forkTimedOut(sourceCwd, headers);
+            }
+            const placed = this.forkPlacement(sourceCwd, placements);
+            if (!placed.ok) {
               return Response.json(
-                { error: base.error },
+                { error: placed.error },
                 { status: 400, headers },
               );
             }
-            if (base.ref !== undefined) creation.base = base.ref;
+            sameRepo = placed.sameRepo;
+          }
+          if (needsName || sameRepo) {
+            const head = await headRead;
+            // Before anything reads a null HEAD as "no commits yet": a
+            // source that did not answer is a different refusal, with its
+            // own cure.
+            if (headReads.timedOut()) {
+              return this.forkTimedOut(sourceCwd, headers);
+            }
+            if (head) derivedName = slugForFork(head.label) || undefined;
+            if (sameRepo) {
+              if (!head) {
+                return Response.json(
+                  {
+                    error:
+                      `Cannot read the HEAD of the fork's source checkout (${sourceCwd}), ` +
+                      `so the fork cannot start from it. ${FORK_BASE_ADVICE}`,
+                  },
+                  { status: 400, headers },
+                );
+              }
+              creation.base = head.ref;
+            }
           }
         }
         // Refused here rather than left to `resolveWorktreeName`, whose

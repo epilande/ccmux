@@ -339,6 +339,13 @@ export type RepoPlacement =
 export async function readRepoPlacement(
   dir: string,
   git: GitRun,
+  /**
+   * Canonicalizes git's common dir, so two spellings of one repository
+   * compare equal. A caller with a deadline bounds it here, and null (it
+   * ran out) is unknown: git answered, but which repository it named
+   * cannot be compared.
+   */
+  canonicalize: (path: string) => Promise<string | null> = normalizePathAsync,
 ): Promise<RepoPlacement> {
   const res = await git(dir, [
     "rev-parse",
@@ -347,7 +354,14 @@ export async function readRepoPlacement(
   ]);
   const commonDir = res.stdout.trim();
   if (res.exitCode === 0 && isAbsolute(commonDir)) {
-    return { kind: "repo", commonDir: await normalizePathAsync(commonDir) };
+    const canonical = await canonicalize(commonDir);
+    if (canonical === null) {
+      return {
+        kind: "unknown",
+        reason: `resolving ${commonDir} did not finish in time`,
+      };
+    }
+    return { kind: "repo", commonDir: canonical };
   }
   // git's own discovery verdict, and only that: exit 128 with the walk's
   // message ("not a git repository (or any of the parent directories)", or
