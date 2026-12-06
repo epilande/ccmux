@@ -342,11 +342,18 @@ interface SSEClient {
   /**
    * Frames broadcast while this client's `init` is still being built, held
    * so they reach it AFTER the snapshot they postdate. Heartbeats are never
-   * held, and past `INIT_BACKLOG_LIMIT` frames the client is ended instead. Absent once `init` is
-   * sent, and from then on frames go straight to the controller. See
-   * `handleSSE`.
+   * held, and past `INIT_BACKLOG_LIMIT` frames the client is ended instead.
+   * Absent once `init` is sent, and from then on frames go straight to the
+   * controller. See `handleSSE`. Each carries the stamp its enrichment
+   * started at (see `frameStamps`).
    */
-  pending?: string[];
+  pending?: { frame: string; stamp: number }[];
+  /**
+   * The stamp taken with this client's snapshot. A held session frame whose
+   * enrichment started before it describes the row as it was before the
+   * snapshot did, so it is not replayed after `init`.
+   */
+  snapshotStamp?: number;
 }
 
 /** Function to get the current pane cache from the daemon */
@@ -670,6 +677,22 @@ export class DaemonServer {
   private getAgentByType: AgentLookup;
   private visibleSessions = new Set<string>();
   /**
+   * Orders every session frame's enrichment against the others and against
+   * each connecting client's snapshot. One counter for all rows, so a row
+   * that is removed and comes back never reuses a stamp.
+   */
+  private frameSeq = 0;
+  /** Each visible row's latest stamp: only the enrichment that holds it may
+   *  still send a frame for the row (see `rowFrame`). */
+  private rowStamps = new Map<string, number>();
+  /** Visible rows whose `session_created` has not gone out yet. Whichever of
+   *  the row's frames is first to be sent carries it. */
+  private createOwed = new Set<string>();
+  /** The stamp a session frame's enrichment started at, keyed by the frame
+   *  so `broadcastEvent` keeps its shape. A frame not in it (a removal, any
+   *  non-session event) always replays after `init`. */
+  private frameStamps = new WeakMap<SSEEvent, number>();
+  /**
    * Last NORMALIZED pane-title summary broadcast for each visible session, so
    * `syncPaneSummaries` can tell a real change from the churn around it.
    * Keyed by session id, cleared wherever `visibleSessions` is.
@@ -988,22 +1011,36 @@ export class DaemonServer {
       // on a cold cache this handler fires once per changed key, so
       // enriching every visible session here is sessions × keys calls.
       if (this.effectiveCwd(session, paneCache) !== cwd) continue;
+      // Not stamped: this send is conditional, and a stamp would make a
+      // pending event's frame stale even when this one then sends nothing.
+      // It only checks that no event or rebroadcast for the row started
+      // meanwhile, and records where its enrichment began, for the replay
+      // cursor.
+      const rowStamp = this.rowStamps.get(session.id);
+      const startedAt = this.frameSeq;
       const enriched = await this.enrichSession(session);
       // A removal can land during that await, and it clears both sets. Re-read
       // rather than trusting the pre-await check: otherwise the set below
       // re-inserts a key nothing ever reaps (the sync iterates visible
       // sessions only) and the send announces a session that is already gone.
       if (!this.visibleSessions.has(session.id)) continue;
+      // A newer frame for the row is coming, or its create has not gone out
+      // yet: either one carries this PR, and a lone update would be stale or
+      // ignored.
+      if (this.rowStamps.get(session.id) !== rowStamp) continue;
+      if (this.createOwed.has(session.id)) continue;
       if (enriched.gitBranch !== branch) continue;
       // Recorded off the enriched value rather than through
       // `recordBroadcast`: the send is conditional, and a session this loop
       // skips must keep whatever the last real broadcast told the clients.
       this.lastPaneSummary.set(session.id, enriched.summary);
-      this.broadcastEvent({
+      const frame: SSEEvent = {
         type: "session_updated",
         timestamp,
         session: enriched,
-      });
+      };
+      this.frameStamps.set(frame, startedAt);
+      this.broadcastEvent(frame);
     }
   }
 
@@ -1288,12 +1325,14 @@ export class DaemonServer {
   private async rebroadcastSession(sessionId: string): Promise<void> {
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !this.visibleSessions.has(sessionId)) return;
+    // Stamped like an event: it reads the row's current state, so anything
+    // still enriching for the row is older than what this will send.
+    const stamp = this.stampRow(sessionId);
+    const timestamp = new Date().toISOString();
     this.recordBroadcast(session);
-    this.broadcastEvent({
-      type: "session_updated",
-      timestamp: new Date().toISOString(),
-      session: await this.enrichSession(session),
-    });
+    const enriched = await this.enrichSession(session);
+    const frame = this.rowFrame(sessionId, stamp, timestamp, enriched);
+    if (frame) this.broadcastEvent(frame);
   }
 
   /**
@@ -4401,7 +4440,12 @@ export class DaemonServer {
 
     const stream = new ReadableStream<string>({
       start: async (controller) => {
-        const client: SSEClient = { id: clientId, controller, pending: [] };
+        const client: SSEClient = {
+          id: clientId,
+          controller,
+          pending: [],
+          snapshotStamp: ++this.frameSeq,
+        };
         this.sseClients.set(clientId, client);
 
         // Everything `init` carries is read here, in the same tick as the
@@ -4444,8 +4488,13 @@ export class DaemonServer {
           health,
         });
         const pending = client.pending ?? [];
+        const cursor = client.snapshotStamp ?? 0;
         client.pending = undefined;
-        for (const frame of pending) this.sendFrame(controller, frame);
+        for (const held of pending) {
+          // Enriched before the snapshot was: `init` already has newer facts.
+          if (held.stamp < cursor) continue;
+          this.sendFrame(controller, held.frame);
+        }
       },
       cancel: () => {
         this.sseClients.delete(clientId);
@@ -4465,14 +4514,15 @@ export class DaemonServer {
    * Convert session event to SSE event, filtering paneless sessions.
    * Tracks visibility state so the TUI only sees pane-matched sessions.
    *
-   * The three arms that carry a session await its enrichment, and a removal
-   * (or a demotion) does not, so the session can be gone, or replaced by a
-   * new incarnation under the same id, by the time its enrichment lands.
-   * Each re-checks with {@link isStillBroadcastable} after the await and
-   * drops a stale result: a `session_created` for a row whose
-   * `session_removed` already went out would put it back for good, most
-   * visibly behind a connecting client's `init`, which the client's later
-   * frames are replayed after.
+   * The arms that carry a session await its enrichment, and a removal (or a
+   * demotion) does not, so by the time an enrichment lands the row may have
+   * been removed, replaced under the same id, or moved on by a later event
+   * whose own frame already went out. Each stamps the row before the await
+   * and frames the result through {@link rowFrame}, which drops it unless it
+   * is still the row's latest. Sent anyway, a stale create brings a removed
+   * row back for good, and a stale update puts older pane and git facts over
+   * newer ones, most visibly when replayed after a connecting client's
+   * `init`.
    */
   private async sessionEventToSSE(
     event: SessionEvent,
@@ -4488,11 +4538,12 @@ export class DaemonServer {
         // tmuxPane=null and are suppressed until a pane is assigned
         // (promoted in the "updated" branch).
         if (isVisibleSession(session)) {
+          const stamp = this.stampRow(session.id);
           this.visibleSessions.add(session.id);
+          this.createOwed.add(session.id);
           this.recordBroadcast(session);
           const enriched = await this.backfillInvocationLink(session);
-          if (!this.isStillBroadcastable(session)) return null;
-          return { type: "session_created", timestamp, session: enriched };
+          return this.rowFrame(session.id, stamp, timestamp, enriched);
         }
         return null;
       }
@@ -4502,24 +4553,22 @@ export class DaemonServer {
         const isVisibleNow = isVisibleSession(session);
         const wasVisible = this.visibleSessions.has(session.id);
 
-        if (isVisibleNow && !wasVisible) {
-          // Pane just assigned — promote to visible as "created"
-          this.visibleSessions.add(session.id);
+        if (isVisibleNow) {
+          const stamp = this.stampRow(session.id);
+          if (!wasVisible) {
+            // Pane just assigned — promote to visible as "created"
+            this.visibleSessions.add(session.id);
+            this.createOwed.add(session.id);
+          }
           this.recordBroadcast(session);
           const enriched = await this.backfillInvocationLink(session);
-          if (!this.isStillBroadcastable(session)) return null;
-          return { type: "session_created", timestamp, session: enriched };
+          return this.rowFrame(session.id, stamp, timestamp, enriched);
         }
-        if (isVisibleNow && wasVisible) {
-          this.recordBroadcast(session);
-          const enriched = await this.backfillInvocationLink(session);
-          if (!this.isStillBroadcastable(session)) return null;
-          return { type: "session_updated", timestamp, session: enriched };
-        }
-        if (!isVisibleNow && wasVisible) {
+        if (wasVisible) {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
           this.lastPaneSummary.delete(session.id);
+          this.forgetRow(session.id);
           return {
             type: "session_removed",
             timestamp,
@@ -4535,6 +4584,7 @@ export class DaemonServer {
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
           this.lastPaneSummary.delete(sessionId);
+          this.forgetRow(sessionId);
           return {
             type: "session_removed",
             timestamp,
@@ -4546,17 +4596,46 @@ export class DaemonServer {
     }
   }
 
+  /** Take a new stamp for a row: any enrichment for it still running is
+   *  now stale. */
+  private stampRow(sessionId: string): number {
+    const stamp = ++this.frameSeq;
+    this.rowStamps.set(sessionId, stamp);
+    return stamp;
+  }
+
+  /** A row stopped being visible: whatever is still enriching for it is
+   *  stale, and it is owed nothing. */
+  private forgetRow(sessionId: string): void {
+    this.rowStamps.delete(sessionId);
+    this.createOwed.delete(sessionId);
+  }
+
   /**
-   * Whether an enrichment that just landed is still about a row clients
-   * should see: the session is still SSE-visible, and it is still the stored
-   * object rather than a new incarnation under the same id (a removed id that
-   * comes back is a new `Session`, which emits its own events).
+   * The frame for a row's enrichment that started at `stamp`, or null when a
+   * later event or rebroadcast for the row (or its removal) has taken a newer
+   * stamp since: that one carries fresher facts, so this result is dropped
+   * rather than sent over them. A removed row loses its stamp outright, and
+   * stamps are never reused, so a stale result can never match a new
+   * incarnation of the same id.
+   *
+   * Created or updated is decided here, as the frame goes out, and not when
+   * the event came in: a row whose create was overtaken still owes one, and
+   * the frame that overtook it carries it, since the client has never seen
+   * the row and would ignore an update for it.
    */
-  private isStillBroadcastable(session: Readonly<Session>): boolean {
-    return (
-      this.visibleSessions.has(session.id) &&
-      this.sessionManager.getSession(session.id) === session
-    );
+  private rowFrame(
+    sessionId: string,
+    stamp: number,
+    timestamp: string,
+    enriched: EnrichedSession,
+  ): SSEEvent | null {
+    if (this.rowStamps.get(sessionId) !== stamp) return null;
+    const frame: SSEEvent = this.createOwed.delete(sessionId)
+      ? { type: "session_created", timestamp, session: enriched }
+      : { type: "session_updated", timestamp, session: enriched };
+    this.frameStamps.set(frame, stamp);
+    return frame;
   }
 
   /**
@@ -6051,6 +6130,7 @@ export class DaemonServer {
     // so a slow enrichment still keeps the connection inside the server's
     // idle timeout and the client's heartbeat check.
     const holdable = event.type !== "heartbeat";
+    const stamp = this.frameStamps.get(event) ?? Number.POSITIVE_INFINITY;
     for (const client of this.sseClients.values()) {
       if (client.pending && holdable) {
         // Still waiting for its `init`: hold the frame until after it, unless
@@ -6058,7 +6138,7 @@ export class DaemonServer {
         if (client.pending.length >= this.initBacklogLimit) {
           this.endClient(client);
         } else {
-          client.pending.push(frame);
+          client.pending.push({ frame, stamp });
         }
       } else {
         this.sendFrame(client.controller, frame);

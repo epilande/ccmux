@@ -295,20 +295,6 @@ function fakePane(overrides: Partial<TmuxPane> = {}): TmuxPane {
   };
 }
 
-/**
- * Put a fake session in the manager's store WITHOUT emitting, so it is what
- * every real `change` event carries: the stored object. `sessionEventToSSE`
- * drops a result for a session the manager no longer holds as that object
- * (a removed row, or a new incarnation under the same id).
- */
-function stored(manager: SessionManager, session: Session): Session {
-  (manager as unknown as { sessions: Map<string, Session> }).sessions.set(
-    session.id,
-    session,
-  );
-  return session;
-}
-
 /** Build a minimal Session object for event testing (bypasses SessionManager listeners). */
 function fakeSession(id: string, tmuxPane: string | null = null): Session {
   return {
@@ -378,11 +364,11 @@ function stubGitSpawn(options: {
 describe("DaemonServer", () => {
   describe("sessionEventToSSE visibility tracking", () => {
     it("emits session_created for a paneless NATIVE session (visibly unbound)", async () => {
-      const { internals, manager } = createServer();
+      const { internals } = createServer();
 
       const result = await internals.sessionEventToSSE({
         type: "created",
-        session: stored(manager, fakeSession("s1")),
+        session: fakeSession("s1"),
       });
 
       expect(result).not.toBeNull();
@@ -402,14 +388,11 @@ describe("DaemonServer", () => {
     });
 
     it("should emit session_created for a background session (paneless but visible)", async () => {
-      const { internals, manager } = createServer();
+      const { internals } = createServer();
 
       const result = await internals.sessionEventToSSE({
         type: "created",
-        session: stored(manager, {
-          ...fakeSession("sup1"),
-          trackingMode: "background",
-        }),
+        session: { ...fakeSession("sup1"), trackingMode: "background" },
       });
 
       expect(result).not.toBeNull();
@@ -418,17 +401,14 @@ describe("DaemonServer", () => {
     });
 
     it("should keep a background session visible on a paneless updated (no demotion)", async () => {
-      const { internals, manager } = createServer();
+      const { internals } = createServer();
       internals.visibleSessions.add("sup1");
 
       const result = await internals.sessionEventToSSE({
         type: "updated",
         // tmuxPane=null: a native session here would be demoted to
         // session_removed, but background stays visible.
-        session: stored(manager, {
-          ...fakeSession("sup1"),
-          trackingMode: "background",
-        }),
+        session: { ...fakeSession("sup1"), trackingMode: "background" },
       });
 
       expect(result).not.toBeNull();
@@ -437,11 +417,11 @@ describe("DaemonServer", () => {
     });
 
     it("should promote updated with pane to session_created when not yet visible", async () => {
-      const { internals, manager } = createServer();
+      const { internals } = createServer();
 
       const result = await internals.sessionEventToSSE({
         type: "updated",
-        session: stored(manager, fakeSession("s1", "%1")),
+        session: fakeSession("s1", "%1"),
       });
 
       expect(result).not.toBeNull();
@@ -450,12 +430,12 @@ describe("DaemonServer", () => {
     });
 
     it("should emit session_updated for already visible session with pane", async () => {
-      const { internals, manager } = createServer();
+      const { internals } = createServer();
       internals.visibleSessions.add("s1");
 
       const result = await internals.sessionEventToSSE({
         type: "updated",
-        session: stored(manager, fakeSession("s1", "%1")),
+        session: fakeSession("s1", "%1"),
       });
 
       expect(result).not.toBeNull();
@@ -463,12 +443,12 @@ describe("DaemonServer", () => {
     });
 
     it("keeps a NATIVE session visible when it loses its pane (unbound, not gone)", async () => {
-      const { internals, manager } = createServer();
+      const { internals } = createServer();
       internals.visibleSessions.add("s1");
 
       const result = await internals.sessionEventToSSE({
         type: "updated",
-        session: stored(manager, fakeSession("s1")), // tmuxPane=null, transcript-backed
+        session: fakeSession("s1"), // tmuxPane=null, transcript-backed
       });
 
       expect(result).not.toBeNull();

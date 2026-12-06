@@ -31,6 +31,7 @@ type Internals = {
   enrichSessions(sessions: Session[]): Promise<EnrichedSession[]>;
   broadcastEvent(event: SSEEvent): void;
   readGitInfo(cwd: string, signal: AbortSignal): Promise<unknown>;
+  getPaneCache(): Map<string, unknown>;
   gitInfoTimeoutMs: number;
   initBacklogLimit: number;
   sseClients: Map<string, unknown>;
@@ -166,6 +167,50 @@ async function until(check: () => boolean): Promise<void> {
     await new Promise((r) => setTimeout(r, 5));
   }
   expect(check()).toBe(true);
+}
+
+/** Two panes in two directories whose git answers differ, with the git read
+ *  for pane A's directory held until released. */
+function twoPanes(internals: Internals) {
+  const paneA = { paneId: "%1", currentPath: "/tmp/ccmux-sse-a", target: "work:a.0" };
+  const paneB = { paneId: "%2", currentPath: "/tmp/ccmux-sse-b", target: "work:b.0" };
+  const panes = new Map<string, unknown>([
+    ["%1", paneA],
+    ["%2", paneB],
+  ]);
+  internals.getPaneCache = () => panes;
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((r) => (releaseA = r));
+  internals.readGitInfo = async (cwd) => {
+    if (cwd === paneA.currentPath) await gateA;
+    return {
+      branch: cwd === paneA.currentPath ? "old" : "new",
+      isWorktree: false,
+      mainRepoRoot: cwd,
+      worktreeRoot: cwd,
+    };
+  };
+  return { paneA, paneB, panes, releaseA };
+}
+
+/** What a sidebar shows for one row, after `init` and everything replayed. */
+function shownRow(events: SSEEvent[], id: string) {
+  const store = createTUIStore({ onPersistState: () => {} });
+  const callbacks: SSECallbacks = {
+    onInit: (sessions) => store.actions.setSessions(sessions),
+    onSessionCreated: (s) => store.actions.addSession(s),
+    onSessionUpdated: (s) => store.actions.updateSession(s),
+    onSessionRemoved: (rowId) => store.actions.removeSession(rowId),
+    onConnectionStateChange: () => {},
+    onError: () => {},
+  };
+  for (const event of events) dispatchSSEEvent(event, callbacks);
+  const row = store.state.sessions.find((s) => s.id === id);
+  return row && {
+    pane: row.tmuxPane,
+    target: row.tmuxTarget,
+    branch: row.gitBranch,
+  };
 }
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -397,5 +442,116 @@ describe("GET /events init ordering across a daemon restart", () => {
     await settle();
     expect(client.events.length).toBe(before);
     expect(client.events.every((e) => e.type === "heartbeat")).toBe(true);
+  });
+  it("drops an update whose row moved to another pane while it was enriching", async () => {
+    const daemon = startDaemon({ realEnrich: true });
+    const { paneB, releaseA } = twoPanes(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+    addRow(daemon.manager, "moving");
+    await settle();
+
+    // Bound to A (its git read held), then to B, whose update lands first.
+    daemon.manager.setTmuxPane("moving", "%1");
+    daemon.manager.setTmuxPane("moving", "%2");
+    await until(() =>
+      sent.some(
+        (e) =>
+          e.type === "session_updated" && e.session.tmuxTarget === paneB.target,
+      ),
+    );
+
+    const releaseInit = holdInit(daemon.internals);
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    releaseA();
+    await settle();
+    releaseInit();
+    await client.waitFor(1);
+    await settle();
+
+    // A's late result is older than B's: it is not sent at all.
+    expect(
+      sent.some(
+        (e) =>
+          e.type === "session_updated" && e.session.tmuxTarget === "work:a.0",
+      ),
+    ).toBe(false);
+    expect(client.events.map((e) => e.type)).toEqual(["init"]);
+    expect(shownRow(client.events, "moving")).toEqual({
+      pane: "%2",
+      target: "work:b.0",
+      branch: "new",
+    });
+  });
+
+  it("does not replay a result its init snapshot already superseded", async () => {
+    const daemon = startDaemon({ realEnrich: true });
+    const { paneB, panes, releaseA } = twoPanes(daemon.internals);
+    const sent = recordBroadcasts(daemon.internals);
+    addRow(daemon.manager, "row");
+    await settle();
+
+    // Bound to pane A, whose git read is held; then the pane itself moves
+    // to B's directory. Nothing about the SESSION changes, so no event says
+    // the held result is stale, but the snapshot taken next reads B.
+    daemon.manager.setTmuxPane("row", "%1");
+    panes.set("%1", { ...paneB, paneId: "%1" });
+
+    const releaseInit = holdInit(daemon.internals);
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    releaseA();
+    await until(() =>
+      sent.some(
+        (e) => e.type === "session_updated" && e.session.gitBranch === "old",
+      ),
+    );
+    releaseInit();
+    await client.waitFor(1);
+    await settle();
+
+    // Live clients get it (it is the row's latest event); this client's
+    // snapshot is newer, so it is not replayed after it.
+    expect(client.events.map((e) => e.type)).toEqual(["init"]);
+    expect(shownRow(client.events, "row")).toEqual({
+      pane: "%1",
+      target: "work:b.0",
+      branch: "new",
+    });
+  });
+
+  it("introduces a row with its update when that update overtakes the row's create", async () => {
+    const view = sidebar();
+    const daemon = startDaemon();
+    addRow(daemon.manager, "steady");
+    await settle();
+    const client = await connect(daemon.internals);
+    cleanups.push(client.close);
+    await client.waitFor(1);
+
+    // The create's enrichment is held; the update that follows is not.
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((r) => (releaseCreate = r));
+    let lateCalls = 0;
+    const enrich = daemon.internals.enrichSession.bind(daemon.internals);
+    daemon.internals.enrichSession = async (s) => {
+      if (s.id === "late" && ++lateCalls === 1) await createGate;
+      return enrich(s);
+    };
+    const sent = recordBroadcasts(daemon.internals);
+    addRow(daemon.manager, "late");
+    daemon.manager.updateSession("late", { status: "working" });
+    await until(() => sent.some((e) => "session" in e && e.session.id === "late"));
+    releaseCreate();
+    await settle();
+
+    const forLate = client.events
+      .slice(1)
+      .filter((e) => "session" in e && e.session.id === "late");
+    // One frame, and a create: the client has never seen this row, so an
+    // update for it would be ignored, and the held create is now stale.
+    expect(forLate.map((e) => e.type)).toEqual(["session_created"]);
+    view.apply(client.events);
+    expect(view.rows()).toEqual(["late", "steady"]);
   });
 });
