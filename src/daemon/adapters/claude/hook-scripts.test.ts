@@ -304,7 +304,9 @@ describe("claude state-notify marker timestamps (requires bash + jq)", () => {
       },
     });
     expect(await proc.exited).toBe(0);
-    const after = Date.now() / 1000;
+    // Exclusive bound one ms past the sample: jq's `now` has sub-ms
+    // precision, while Date.now() is floored to the ms it is still in.
+    const after = (Date.now() + 1) / 1000;
     const marker = JSON.parse(
       readFileSync(
         join(ccmuxHome, "session-pids", "claude-sid-stamp.json"),
@@ -318,7 +320,7 @@ describe("claude state-notify marker timestamps (requires bash + jq)", () => {
     const { marker, before, after } = await notify("permission_prompt");
     for (const key of ["state_timestamp", "timestamp"]) {
       expect(marker[key]).toBeGreaterThanOrEqual(before);
-      expect(marker[key]).toBeLessThanOrEqual(after);
+      expect(marker[key]).toBeLessThan(after);
     }
   });
 
@@ -327,6 +329,6 @@ describe("claude state-notify marker timestamps (requires bash + jq)", () => {
     const { marker, before, after } = await notify("idle_prompt");
     expect(marker.state).toBe("idle");
     expect(marker.state_timestamp).toBeGreaterThanOrEqual(before);
-    expect(marker.state_timestamp).toBeLessThanOrEqual(after);
+    expect(marker.state_timestamp).toBeLessThan(after);
   });
 });

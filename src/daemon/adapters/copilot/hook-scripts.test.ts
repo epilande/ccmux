@@ -136,11 +136,13 @@ describe("Copilot hook scripts", () => {
     for (const [event, payload, keys] of runs) {
       const before = Date.now() / 1000;
       await runEvent(event, payload, env);
-      const after = Date.now() / 1000;
+      // Exclusive bound one ms past the sample: jq's `now` has sub-ms
+      // precision, while Date.now() is floored to the ms it is still in.
+      const after = (Date.now() + 1) / 1000;
       const marker = JSON.parse(readFileSync(markerPath("sess-ts"), "utf-8"));
       for (const key of keys) {
         expect(marker[key]).toBeGreaterThanOrEqual(before);
-        expect(marker[key]).toBeLessThanOrEqual(after);
+        expect(marker[key]).toBeLessThan(after);
       }
     }
   });

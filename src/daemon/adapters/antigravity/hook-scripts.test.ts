@@ -85,11 +85,13 @@ describe("Antigravity hook scripts", () => {
         stderr: "pipe",
       });
       expect(await proc.exited).toBe(0);
-      const after = Date.now() / 1000;
+      // Exclusive bound one ms past the sample: jq's `now` has sub-ms
+      // precision, while Date.now() is floored to the ms it is still in.
+      const after = (Date.now() + 1) / 1000;
       const marker = JSON.parse(readFileSync(markerPath, "utf-8"));
       for (const key of ["state_timestamp", "timestamp"]) {
         expect(marker[key]).toBeGreaterThanOrEqual(before);
-        expect(marker[key]).toBeLessThanOrEqual(after);
+        expect(marker[key]).toBeLessThan(after);
       }
     }
   });
