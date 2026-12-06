@@ -4036,6 +4036,114 @@ describe("scanRepos with a git that does not answer", () => {
     ]);
   });
 
+  // An expired scan is abandoned, not merely ignored: once its deadline
+  // passes, nothing it had queued may start.
+  it("starts no more work in a repo once its deadline has passed", async () => {
+    const { repo } = await mergedRepo("late");
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let expired = false;
+    const startedLate: string[] = [];
+    const git: GitRun = async (cwd, args) => {
+      if (expired) startedLate.push(args[0]);
+      if (args[0] === "worktree" && args[1] === "list") await held;
+      return runGit(cwd, args);
+    };
+
+    const scan = await scanRepos([repo], {
+      skipFetch: true,
+      git,
+      lookupPR: async () => {
+        if (expired) startedLate.push("lookupPR");
+        return { ok: true, pr: null };
+      },
+      repoDeadlineMs: 200,
+    });
+    expired = true;
+    release();
+    await Bun.sleep(300);
+
+    expect(scan.candidates).toEqual([]);
+    expect(startedLate).toEqual([]);
+  });
+
+  /** A `gh` first on PATH that records its pid and then hangs. */
+  function hangingGh(): { pidFile: string; restore: () => void } {
+    const bin = join(root, "hung-gh-bin");
+    mkdirSync(bin, { recursive: true });
+    const pidFile = join(root, "gh.pid");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/bash\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 30\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    return {
+      pidFile,
+      restore: () => {
+        process.env.PATH = originalPath;
+      },
+    };
+  }
+
+  function alive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // The scan gives up on the repo; the `gh` it started must not outlive it.
+  it("does not leave a hung gh running after the repo deadline", async () => {
+    const { repo } = await mergedRepo("hung-gh");
+    const { pidFile, restore } = hangingGh();
+    try {
+      const scan = await scanRepos([repo], {
+        skipFetch: true,
+        repoDeadlineMs: 1_000,
+      });
+      await Bun.sleep(300);
+
+      expect(scan.candidates).toEqual([]);
+      const pid = Number(readFileSync(pidFile, "utf-8").trim());
+      expect(alive(pid)).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  // The branch-tip read that proves a PR is this branch's goes through the
+  // scan's own runner, so the scan's bound applies to it too.
+  it("reads the PR's branch tip through the scan's own git runner", async () => {
+    const { repo, wt } = await mergedRepo("tip-runner");
+    const bin = join(root, "rows-gh-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "gh"), `#!/bin/bash\necho '[{"number":1,"url":"u","state":"MERGED","isCrossRepository":false,"headRefOid":"x"}]'\n`, { mode: 0o755 });
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    const seen: string[] = [];
+    try {
+      await scanRepos([repo], {
+        skipFetch: true,
+        git: (cwd, args) => {
+          seen.push(`${cwd} ${args.join(" ")}`);
+          return runGit(cwd, args);
+        },
+      });
+    } finally {
+      process.env.PATH = originalPath;
+    }
+
+    expect(seen).toContainEqual(
+      `${wt} rev-parse --verify refs/heads/feat/tip-runner^{commit}`,
+    );
+  });
+
   // A timed-out dirty check on its own would read as "dirty", which is still
   // a candidate (removable with consent). A repo whose git is timing out
   // offers nothing at all instead.

@@ -847,6 +847,9 @@ export class DaemonServer {
   }
 
   private worktreeFetchedAt = new Map<string, number>();
+  /** Each repo's `git fetch --prune` while it runs, keyed like
+   *  `worktreeFetchedAt`. Never killed, so never started twice. */
+  private worktreeFetchInflight = new Map<string, Promise<boolean>>();
   /**
    * How long each step of a prune scan waits before it fails closed. Fields
    * rather than constants so a test can watch a hang in milliseconds.
@@ -2512,23 +2515,34 @@ export class DaemonServer {
     // SUM of every repo's round-trip. Waited on for a while and no longer:
     // a fetch writes refs, so one that hangs is left to finish rather than
     // killed, and the scan goes ahead on the refs the repo already has.
+    //
+    // One fetch per repo at a time: a fetch still running when the freshness
+    // window ends is waited on again, never joined by a second writer.
     const now = Date.now();
-    const toFetch = repoRoots.filter((root) => {
+    const fetches: Promise<boolean>[] = [];
+    for (const root of repoRoots) {
+      const running = this.worktreeFetchInflight.get(root);
+      if (running) {
+        fetches.push(running);
+        continue;
+      }
       const last = this.worktreeFetchedAt.get(root) ?? 0;
-      if (now - last < WORKTREE_FETCH_TTL_MS) return false;
+      if (now - last < WORKTREE_FETCH_TTL_MS) continue;
       this.worktreeFetchedAt.set(root, now);
-      return true;
-    });
-    await settleWithin(
-      Promise.all(toFetch.map((root) => fetchPrune(root))),
-      this.pruneDeadlines.fetch,
-    );
+      const started = fetchPrune(root).finally(() => {
+        this.worktreeFetchInflight.delete(root);
+      });
+      this.worktreeFetchInflight.set(root, started);
+      fetches.push(started);
+    }
+    await settleWithin(Promise.all(fetches), this.pruneDeadlines.fetch);
 
     return scanRepos(repoRoots, {
       skipFetch: true,
       git: this.pruneGit,
       repoDeadlineMs: this.pruneDeadlines.repo,
       pathDeadlineMs: this.pruneDeadlines.locate,
+      lookupTimeoutMs: this.pruneDeadlines.git,
       sessionsFor: occupancy.sessionsFor,
       unlocated: occupancy.unlocated,
       openPR: (dir, branch) => cachedOpenPR(this.prResolver.get(dir, branch)),

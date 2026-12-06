@@ -72,6 +72,8 @@ import type { TmuxPane } from "../types/session";
 type Internals = {
   handleRequest(req: Request): Promise<Response>;
   getGitInfo(cwd: string): Promise<{ mainRepoRoot: string | null }>;
+  /** Cleared to stand in for the fetch freshness window passing. */
+  worktreeFetchedAt: Map<string, number>;
   /** Shortened here so a hang is observed in milliseconds, not seconds. */
   pruneDeadlines: {
     locate: number;
@@ -550,6 +552,37 @@ describe("prune: a mount that stops answering", () => {
       expect(paths).not.toContain(realpathSync(stalled.worktree));
     } finally {
       restore();
+    }
+  });
+});
+
+describe("prune: a fetch that does not finish", () => {
+  // A fetch writes refs, so it is never killed. A later scan that finds it
+  // still running waits on that one, instead of starting a second writer.
+  it("never runs two fetches for one repo at once", async () => {
+    const { repo } = prunableRepo("repo");
+    const { manager, internals } = createServer();
+    shortDeadline(internals, { fetch: 200 });
+    workingBackgroundAgent(manager, repo);
+    const original = Bun.spawn;
+    let fetches = 0;
+    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+      const fetching = spawned[0] === "git" && spawned[3] === "fetch";
+      if (fetching) fetches++;
+      return (original as (a: string[], b?: unknown) => unknown)(
+        fetching ? ["sleep", "20"] : spawned,
+        opts,
+      );
+    }) as unknown as typeof Bun.spawn;
+    try {
+      await scan(internals);
+      // The freshness window has passed; the first fetch has not.
+      internals.worktreeFetchedAt.clear();
+      await scan(internals);
+
+      expect(fetches).toBe(1);
+    } finally {
+      Bun.spawn = original;
     }
   });
 });

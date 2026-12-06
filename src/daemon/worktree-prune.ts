@@ -121,7 +121,18 @@ export type PRStateLookup = (
   cwd: string,
   branch: string,
   hosting?: RemoteHostingLookup,
+  options?: PRLookupOptions,
 ) => Promise<PRLookupResult>;
+
+/** How a scan bounds the subprocesses one PR lookup starts. */
+export interface PRLookupOptions {
+  /** The scan's own git runner, for the branch-tip read. */
+  git?: GitRun;
+  /** Aborted when the scan is abandoned: a `gh` still running is killed. */
+  signal?: AbortSignal;
+  /** How long `gh` may run before it is killed. */
+  timeoutMs?: number;
+}
 
 /** A session living in a worktree, as the prune surfaces need to see it. */
 export interface WorktreeSession {
@@ -384,7 +395,12 @@ export const ghPRStateLookup: PRStateLookup = async (
   cwd,
   branch,
   hostingLookup,
+  options = {},
 ) => {
+  const { signal, timeoutMs } = options;
+  if (signal?.aborted) {
+    return { ok: false, error: "the scan was abandoned before gh was asked" };
+  }
   /**
    * A gh failure in a repo with NO remotes is not a missing answer: a PR has
    * nowhere to live there, so the worktree stays classifiable. Every other
@@ -434,7 +450,34 @@ export const ghPRStateLookup: PRStateLookup = async (
       // a stub `gh` on PATH and this function stays untestable.
       { cwd, stdout: "pipe", stderr: "ignore", env: { ...process.env } },
     );
-    const exitCode = await proc.exited;
+    // Killed rather than left behind: a scan that has given up on this repo
+    // (the signal) or a `gh` past its own bound must not outlive the answer
+    // it was started for. Read-only, so a kill loses nothing.
+    let stopped: string | null = null;
+    const stop = (why: string) => () => {
+      stopped ??= why;
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    };
+    const onAbort = stop("the scan was abandoned while gh was running");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(stop(`gh did not answer within ${timeoutMs}ms`), timeoutMs);
+    let exitCode: number;
+    try {
+      exitCode = await proc.exited;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    // Not `failed()`: that asks git about the remotes, which an abandoned
+    // scan must not start either.
+    if (stopped) return { ok: false, error: stopped };
     if (exitCode !== 0) return failed(`gh pr list exited ${exitCode}`);
 
     let rows: GhPRRow[];
@@ -452,7 +495,7 @@ export const ghPRStateLookup: PRStateLookup = async (
     // `refs/heads/` qualified for the same reason as `isMergedInto`: a tag
     // sharing the branch name outranks the branch in git's disambiguation,
     // and this SHA is what proves the PR belongs to this branch.
-    const tip = await runGit(cwd, [
+    const tip = await (options.git ?? runGit)(cwd, [
       "rev-parse",
       "--verify",
       `refs/heads/${branch}^{commit}`,
@@ -494,6 +537,13 @@ export interface ScanDeps {
    * withheld. Unbounded when unset.
    */
   pathDeadlineMs?: number;
+  /** How long one `gh` PR lookup may run before it is killed. */
+  lookupTimeoutMs?: number;
+  /**
+   * Aborted when the scan is abandoned. Set by {@link scanRepos} for each
+   * repo it scans; nothing new starts in that repo once it fires.
+   */
+  signal?: AbortSignal;
   /**
    * The already-known OPEN pull request for a branch, read off the daemon's
    * existing `branchPRs` cache. Lets the common busy-branch case skip the gh
@@ -674,7 +724,10 @@ export async function scanRepo(
     linked,
     CLASSIFY_CONCURRENCY,
     (entry) =>
-      classifyOne(entry, {
+      // Not dispatched once the scan is abandoned.
+      deps.signal?.aborted
+        ? Promise.resolve<Classification>({})
+        : classifyOne(entry, {
         repoRoot,
         repoName,
         baseRefs,
@@ -896,7 +949,12 @@ async function classifyOne(
   // either was never a candidate, gh or no gh, so it stays silent rather than
   // turning every in-flight worktree into a skip line on a broken machine.
   const lookupPR = deps.lookupPR ?? ghPRStateLookup;
-  const lookup = await lookupPR(path, branch, ctx.hosting);
+  if (deps.signal?.aborted) return {};
+  const lookup = await lookupPR(path, branch, ctx.hosting, {
+    git,
+    signal: deps.signal,
+    timeoutMs: deps.lookupTimeoutMs,
+  });
   if (!lookup.ok) {
     if (mergedLocally || upstream.gone) {
       return skip(`PR state could not be determined: ${lookup.error}`);
@@ -973,7 +1031,12 @@ async function classifyEndIdle(
   // open PR. An occupied worktree that is NOT offerable still pays nothing,
   // because it returned at the holding gate above.
   const lookupPR = deps.lookupPR ?? ghPRStateLookup;
-  const lookup = await lookupPR(path, branch, ctx.hosting);
+  if (deps.signal?.aborted) return held;
+  const lookup = await lookupPR(path, branch, ctx.hosting, {
+    git: ctx.git,
+    signal: deps.signal,
+    timeoutMs: deps.lookupTimeoutMs,
+  });
   if (!lookup.ok) return held;
 
   const pr = lookup.pr;
@@ -1119,20 +1182,44 @@ async function scanRepoWithin(
   deps: ScanDeps,
 ): Promise<PruneScan> {
   let timedOut = false;
+  // Abandons the scan: tripped at the deadline, or by the first git call
+  // that timed out, after which the scan's answer is not used anyway. From
+  // then on nothing new starts in this repo (`watched` spawns nothing,
+  // classification dispatches nothing, a running `gh` is killed); calls
+  // already running end at their own bound.
+  const abandon = new AbortController();
   const git = deps.git ?? runGit;
   const watched: GitRun = async (cwd, args) => {
+    if (abandon.signal.aborted) {
+      return {
+        exitCode: 124,
+        stdout: "",
+        stderr: "the scan was abandoned",
+        timedOut: true,
+      };
+    }
     const res = await git(cwd, args);
-    if (res.timedOut) timedOut = true;
+    if (res.timedOut) {
+      timedOut = true;
+      abandon.abort();
+    }
     return res;
   };
-  const scan = scanRepo(root, { ...deps, git: watched });
+  const scan = scanRepo(root, {
+    ...deps,
+    git: watched,
+    signal: abandon.signal,
+  });
   // An abandoned scan still settles later; a failure then has nobody left
   // to tell, and must not surface as an unhandled rejection.
   scan.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((resolve) => {
     if (deps.repoDeadlineMs !== undefined) {
-      timer = setTimeout(() => resolve(null), deps.repoDeadlineMs);
+      timer = setTimeout(() => {
+        abandon.abort();
+        resolve(null);
+      }, deps.repoDeadlineMs);
     }
   });
   try {
