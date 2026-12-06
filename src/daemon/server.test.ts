@@ -64,6 +64,7 @@ import { stubInvoker } from "./invokers/test-helpers";
 import type { HookAdapter } from "./hook-adapter";
 import { PRResolver } from "./pr-resolver";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -6034,6 +6035,43 @@ describe("POST /spawn", () => {
             rmSync(repo, { recursive: true, force: true });
           }
         });
+
+        // git places the source in this repository but cannot read its
+        // HEAD. With a name given there is nothing left to derive, and the
+        // fork used to go ahead from the main checkout's branch, missing
+        // every commit the conversation was written against.
+        it.skipIf(process.getuid?.() === 0)(
+          "refuses a same-repo fork whose source HEAD git cannot read, even when named",
+          async () => {
+            const { repo, linked, internals, source } = linkedSource();
+            await internals.getGitInfo(linked);
+            const { argv, restore } = withTmuxOnly();
+            chmodSync(linked, 0o000);
+            try {
+              const res = await internals.handleRequest(
+                spawnRequest({
+                  fork: source.id,
+                  cwd: repo,
+                  worktree: { name: "named-fork" },
+                  detach: true,
+                }),
+              );
+
+              expect(res.status).toBe(400);
+              const { error } = (await res.json()) as { error: string };
+              expect(error).toContain("HEAD");
+              expect(error).toContain(linked);
+              expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(
+                false,
+              );
+              expect(argv).toHaveLength(0);
+            } finally {
+              chmodSync(linked, 0o755);
+              restore();
+              rmSync(repo, { recursive: true, force: true });
+            }
+          },
+        );
       });
 
       it("still lets an explicit base win", async () => {

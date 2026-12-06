@@ -5551,23 +5551,35 @@ export class DaemonServer {
       // The base is only taken when the source shares this repository: a
       // `{path}` fork accepts any destination, and another repo's branch is
       // not a ref this one can cut from. The NAME is a label, so it travels
-      // either way.
+      // either way. A same-repo source whose HEAD git will not read leaves no
+      // start point, and is refused rather than cut from the main checkout's
+      // branch, even when the request named the worktree itself.
       let derivedName: string | undefined;
       if (forkSource) {
         const head = await readCheckoutHead(forkSource.session.cwd);
-        if (head) {
-          derivedName = slugForFork(head.label) || undefined;
-          if (creation.base === undefined) {
-            const sourceGit = await this.requireGitInfo(forkSource.session.cwd);
-            if (!sourceGit.ok) {
+        if (head) derivedName = slugForFork(head.label) || undefined;
+        if (creation.base === undefined) {
+          const sourceGit = await this.requireGitInfo(forkSource.session.cwd);
+          if (!sourceGit.ok) {
+            return Response.json(
+              { error: sourceGit.error },
+              { status: 400, headers },
+            );
+          }
+          if (sourceGit.info.mainRepoRoot === mainRepoRoot) {
+            if (!head) {
               return Response.json(
-                { error: sourceGit.error },
+                {
+                  error:
+                    `Cannot read the HEAD of the fork's source checkout ` +
+                    `(${forkSource.session.cwd}), so there is nothing to cut the fork from, ` +
+                    `and nothing was created. Pass '--base <ref>', or try again once git ` +
+                    `can read it.`,
+                },
                 { status: 400, headers },
               );
             }
-            if (sourceGit.info.mainRepoRoot === mainRepoRoot) {
-              creation.base = head.ref;
-            }
+            creation.base = head.ref;
           }
         }
         // Refused here rather than left to `resolveWorktreeName`, whose
