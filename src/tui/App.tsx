@@ -81,6 +81,7 @@ import { Footer } from "./components/Footer";
 import { type RowAnchor, SessionList } from "./components/SessionList";
 import { SearchInput } from "./components/SearchInput";
 import { Preview } from "./components/Preview";
+import { LostPreview } from "./components/PreviewFrame";
 import { Toast } from "./components/Toast";
 import { GroupPreview } from "./components/GroupPreview";
 import { ConfirmationDialog } from "./components/ConfirmationDialog";
@@ -1619,7 +1620,7 @@ export function App(props: AppProps) {
     // Only with something to scroll: a repo header in Worktrees draws a
     // summary with no body.
     if (key === "tab" && previewBox()) {
-      store.actions.enterPreviewFocus();
+      store.actions.enterScrollFocus();
       return true;
     }
     return false;
@@ -3777,6 +3778,11 @@ export function App(props: AppProps) {
    * keys read the live box of the view on screen, or none.
    */
   const previewBoxes: Partial<Record<View, ScrollBoxRenderable>> = {};
+  /** A Lost pin's own label, or null while the preview is anything else. */
+  const lostPinLabel = () => {
+    const focus = store.previewFocus();
+    return focus.kind === "lost" ? focus.label : null;
+  };
   function previewBox(): ScrollBoxRenderable | undefined {
     const box = previewBoxes[view()];
     return store.state.showPreview && box && !box.isDestroyed ? box : undefined;
@@ -4353,22 +4359,23 @@ export function App(props: AppProps) {
       return;
     }
 
-    // Preview focus mode: forward keys to tmux pane
+    // Preview focus: every key stops here. Only a Bound pin forwards, and
+    // to its own pane, never the cursor's (see `previewFocus` in the store).
     if (store.state.previewFocused) {
+      const focus = store.previewFocus();
       if (key === "tab" || key === "escape") {
         store.actions.exitPreviewFocus();
       } else if (event.ctrl && (key === "n" || key === "p")) {
-        store.actions.moveSelection(key === "n" ? 1 : -1);
+        store.actions.retargetPreviewFocus(key === "n" ? 1 : -1);
+      } else if (focus.kind === "scroll") {
+        handleFocusedPanelPreviewKey(event);
       } else if (event.meta && (key === "h" || key === "l")) {
         store.actions.resizePreview(key === "h" ? 5 : -5);
       } else if (event.ctrl && (key === "d" || key === "u")) {
         pagePreview(key === "d" ? 1 : -1);
-      } else {
-        const session = store.selectedSession();
-        if (session?.tmuxPane && ensureSameServer()) {
-          sendKeys(session.tmuxPane, event);
-          setPreviewRefreshKey((k) => k + 1);
-        }
+      } else if (focus.kind === "bound" && ensureSameServer()) {
+        sendKeys(focus.pane, event);
+        setPreviewRefreshKey((k) => k + 1);
       }
       event.preventDefault();
       return;
@@ -4679,10 +4686,13 @@ export function App(props: AppProps) {
         break;
 
       case "tab":
+        // A row with a pane pins at once; a header or paneless row gets a
+        // scroll focus, which needs a preview with a body to scroll.
         if (
           store.state.showPreview &&
-          !store.selectedGroupHeader() &&
-          store.selectedSession()?.tmuxPane
+          ((!store.selectedGroupHeader() &&
+            store.selectedSession()?.tmuxPane) ||
+            previewBox())
         ) {
           store.actions.enterPreviewFocus();
           event.preventDefault();
@@ -4906,35 +4916,53 @@ export function App(props: AppProps) {
               view() === "sessions"
             }
           >
+            {/* A pinned focus shows its own session, drawn or not; only
+                an unpinned preview follows the cursor (and its headers).
+                A Lost pin captures nothing (see LostPreview). */}
             <Show
-              when={store.selectedGroupHeader()}
+              when={lostPinLabel() === null}
               fallback={
-                <Preview
-                  session={store.selectedSession()}
-                  facts={repoFacts.data().repos}
-                  headerPR={repoFacts.data().headerPR}
-                  onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
-                  iconStyle={store.state.iconStyle}
+                <LostPreview
+                  label={lostPinLabel() ?? ""}
                   width={store.state.previewWidth}
-                  focused={store.state.previewFocused}
-                  refreshKey={previewRefreshKey()}
-                  searchQuery={
-                    store.state.searchMode ? store.state.searchQuery : undefined
-                  }
                 />
               }
             >
-              {(header: () => Extract<FlatItem, { type: "header" }>) => (
-                <GroupPreview
-                  header={header()}
-                  facts={repoFacts.data().repos}
-                  headerPR={repoFacts.data().headerPR}
-                  sessions={store.selectedGroupSessions()}
-                  onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
-                  iconStyle={store.state.iconStyle}
-                  width={store.state.previewWidth}
-                />
-              )}
+              <Show
+                when={!store.focusedSession() && store.selectedGroupHeader()}
+                fallback={
+                  <Preview
+                    session={store.focusedSession() ?? store.selectedSession()}
+                    facts={repoFacts.data().repos}
+                    headerPR={repoFacts.data().headerPR}
+                    onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
+                    iconStyle={store.state.iconStyle}
+                    width={store.state.previewWidth}
+                    focused={
+                      store.previewFocus().kind === "bound" ||
+                      store.previewFocus().kind === "scroll"
+                    }
+                    refreshKey={previewRefreshKey()}
+                    searchQuery={
+                      store.state.searchMode
+                        ? store.state.searchQuery
+                        : undefined
+                    }
+                  />
+                }
+              >
+                {(header: () => Extract<FlatItem, { type: "header" }>) => (
+                  <GroupPreview
+                    header={header()}
+                    facts={repoFacts.data().repos}
+                    headerPR={repoFacts.data().headerPR}
+                    sessions={store.selectedGroupSessions()}
+                    onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
+                    iconStyle={store.state.iconStyle}
+                    width={store.state.previewWidth}
+                  />
+                )}
+              </Show>
             </Show>
           </Show>
         </box>
@@ -4945,6 +4973,8 @@ export function App(props: AppProps) {
             confirmMode={store.state.confirmMode}
             helpMode={store.state.showHelp}
             previewFocused={store.state.previewFocused}
+            previewFocusKind={store.previewFocus().kind}
+            previewFocusName={store.focusedSession()?.project}
             groupBy={store.state.groupBy}
             newSessionMode={store.state.newSession !== null}
             newSessionOption={newSessionOptionMode()}
