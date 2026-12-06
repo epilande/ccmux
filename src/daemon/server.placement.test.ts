@@ -251,6 +251,17 @@ async function within<T>(
   ]);
 }
 
+/** Whether `ready()` turned true within `ms`, checked every 10ms: waits
+ *  for a condition, never stands in for one. */
+async function until(ready: () => boolean, ms: number): Promise<boolean> {
+  const by = Date.now() + ms;
+  while (!ready()) {
+    if (Date.now() > by) return false;
+    await Bun.sleep(10);
+  }
+  return true;
+}
+
 function candidatePaths(result: Scan): string[] {
   return result.candidates.map((c) => c.path);
 }
@@ -772,14 +783,39 @@ describe("fork base: a source that cannot be read", () => {
   /** The daemon's request handler behind a real listener, so a timeout or
    *  a client hanging up happens on a real socket. */
   function listen(internals: Internals) {
+    let last: Request | null = null;
+    let handling: Promise<unknown> = Promise.resolve();
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: (req) => internals.handleRequest(req),
+      fetch: (req) => {
+        last = req;
+        const answer = internals.handleRequest(req);
+        handling = answer.catch(() => {});
+        return answer;
+      },
     });
     return {
       url: `http://127.0.0.1:${server.port}/spawn`,
       stop: () => server.stop(true),
+      /** Settles once the handler has finished with the last request,
+       *  whatever it answered, and whether or not anyone was listening. */
+      handled: () => handling,
+      /** Whether the server has seen the last request's caller hang up,
+       *  waiting up to `ms` for it to notice. */
+      sawHangUp: async (ms: number): Promise<boolean> => {
+        const signal = (last as Request | null)?.signal;
+        if (!signal) return false;
+        if (signal.aborted) return true;
+        return Promise.race([
+          new Promise<boolean>((resolve) =>
+            signal.addEventListener("abort", () => resolve(true), {
+              once: true,
+            }),
+          ),
+          Bun.sleep(ms).then(() => false),
+        ]);
+      },
     };
   }
 
@@ -845,13 +881,20 @@ describe("fork base: a source that cannot be read", () => {
   // created on its behalf after it left.
   it("creates nothing once the caller has hung up", async () => {
     const { repo, linked, internals, source } = forkSource();
-    const slow = gitIn(linked, 'sleep 0.5; exec git "$@"');
+    // The source's git waits for `go` before answering, and says when it
+    // has been asked, so the order is the test's to set: the caller leaves
+    // while the read is pending, the server sees that, then git answers.
+    const started = join(root, "source-read-started");
+    const go = join(root, "source-read-go");
+    const gated = gitIn(
+      linked,
+      `touch '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done; exec git "$@"`,
+    );
     const { argv, restore } = withTmuxOnly();
     const daemon = listen(internals);
     try {
       const caller = new AbortController();
-      setTimeout(() => caller.abort(), 150);
-      await fetch(daemon.url, {
+      const sent = fetch(daemon.url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -862,7 +905,12 @@ describe("fork base: a source that cannot be read", () => {
         }),
         signal: caller.signal,
       }).catch(() => null);
-      await Bun.sleep(2_000);
+      expect(await until(() => existsSync(started), 5_000)).toBe(true);
+      caller.abort();
+      await sent;
+      expect(await daemon.sawHangUp(3_000)).toBe(true);
+      writeFileSync(go, "");
+      await daemon.handled();
 
       expect(existsSync(join(repo, ".claude", "worktrees", "named-fork"))).toBe(
         false,
@@ -870,9 +918,10 @@ describe("fork base: a source that cannot be read", () => {
       expect(gitOut(repo, ["branch", "--list", "named-fork"])).toBe("");
       expect(argv).toHaveLength(0);
     } finally {
+      writeFileSync(go, "");
       daemon.stop();
       restore();
-      slow();
+      gated();
     }
   });
 
@@ -1091,9 +1140,14 @@ describe("fork base: a source that cannot be read", () => {
         400,
       );
       expect(res).toBe("timed out");
+      // Released only once the server knows the caller is gone: a socket's
+      // close reaches it a moment after the client's abort (later on macOS
+      // than on Linux), and a lock that frees inside that moment is a race
+      // no handler can see, not the queued wait this is about.
+      expect(await daemon.sawHangUp(3_000)).toBe(true);
       release();
       await held;
-      await Bun.sleep(1_000);
+      await daemon.handled();
 
       expect(gitOut(repo, ["branch", "--list", "named-fork"])).toBe("");
       expect(existsSync(join(repo, ".claude", "worktrees", "named-fork"))).toBe(
