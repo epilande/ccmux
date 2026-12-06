@@ -3,9 +3,11 @@ import type { SessionStatus } from "../types/session";
 import {
   correctAmbiguousPermissionMarker,
   evaluateCascade,
+  genericMarkerSource,
   type CascadeSource,
   type CascadeState,
 } from "./cascade-evaluator";
+import type { SessionPidMarker } from "./session-markers";
 
 function markerSource(opts: {
   ts: number;
@@ -781,5 +783,48 @@ describe("correctAmbiguousPermissionMarker", () => {
     });
     correctAmbiguousPermissionMarker([marker, terminal], true);
     expect(marker.state.attentionType).toBeNull();
+  });
+});
+
+describe("marker stamps through genericMarkerSource", () => {
+  const working: CascadeState = {
+    status: "working",
+    attentionType: null,
+    pendingTool: null,
+  };
+
+  function marker(stateTimestamp: number): SessionPidMarker {
+    return {
+      agent_type: "claude",
+      pid: 1234,
+      session_id: "sid",
+      timestamp: stateTimestamp,
+      state: "waiting_permission",
+      state_timestamp: stateTimestamp,
+    };
+  }
+
+  it("orders a permission marker after a log entry from earlier in the same second", () => {
+    // Log says working at .500; the permission prompt came at .900. A
+    // whole-second stamp (…000.000) would rank the log fresher and hide it.
+    const { source } = genericMarkerSource(marker(1_700_000_000.9));
+    expect(source.timestamp).toBe(1_700_000_000_900);
+    const result = evaluateCascade([
+      source,
+      logSource({ ts: 1_700_000_000_500, state: working }),
+    ]);
+    expect(result.status).toBe("waiting");
+    expect(result.lastActivityAt).toBe("2023-11-14T22:13:20.900Z");
+  });
+
+  it("still reads an old whole-second marker as epoch seconds", () => {
+    const { source } = genericMarkerSource(marker(1_700_000_000));
+    expect(source.timestamp).toBe(1_700_000_000_000);
+    expect(source.state.lastActivityAt).toBe("2023-11-14T22:13:20.000Z");
+    const result = evaluateCascade([
+      source,
+      logSource({ ts: 1_699_999_999_500, state: working }),
+    ]);
+    expect(result.status).toBe("waiting");
   });
 });

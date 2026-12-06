@@ -128,15 +128,17 @@ if [ -n "$SESSION_ID" ]; then
   if [ -f "$MARKER_FILE" ]; then
     # Update state; backfill PID/TTY if the marker was created without them
     # (e.g. state-notify fires before session-start on a racy session).
-    jq --arg state "$STATE" --arg ts "$(date +%s)" \\
+    # Stamps use jq's fractional "now", never whole-second "date +%s", so a
+    # state written in the same second as a log entry still orders after it.
+    jq --arg state "$STATE" \\
       --arg pid "$CLAUDE_PID" --arg tty "$CLAUDE_TTY" --arg tool "$PENDING_TOOL" \\
-      '. + {state: $state, state_timestamp: ($ts|tonumber), pending_tool: (if $tool == "" then null else $tool end)} | if .pid == null then .pid = ($pid|tonumber) else . end | if .tty == null or .tty == "" then .tty = $tty else . end' \\
+      '. + {state: $state, state_timestamp: now, pending_tool: (if $tool == "" then null else $tool end)} | if .pid == null then .pid = ($pid|tonumber) else . end | if .tty == null or .tty == "" then .tty = $tty else . end' \\
       "$MARKER_FILE" > "$MARKER_FILE.tmp" && mv "$MARKER_FILE.tmp" "$MARKER_FILE"
   else
     # Create new marker with full info
-    jq -nc --arg state "$STATE" --arg ts "$(date +%s)" --arg sid "$SESSION_ID" \\
+    jq -nc --arg state "$STATE" --arg sid "$SESSION_ID" \\
       --arg pid "$CLAUDE_PID" --arg tty "$CLAUDE_TTY" --arg tool "$PENDING_TOOL" \\
-      '{agent_type: "claude", pid: ($pid|tonumber), tty: $tty, session_id: $sid, state: $state, state_timestamp: ($ts|tonumber), timestamp: ($ts|tonumber), pending_tool: (if $tool == "" then null else $tool end)}' \\
+      '{agent_type: "claude", pid: ($pid|tonumber), tty: $tty, session_id: $sid, state: $state, state_timestamp: now, timestamp: now, pending_tool: (if $tool == "" then null else $tool end)}' \\
       > "$MARKER_FILE.tmp" && mv "$MARKER_FILE.tmp" "$MARKER_FILE"
   fi
 fi
