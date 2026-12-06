@@ -12,7 +12,13 @@
  * ghost row.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonServer } from "./server";
@@ -471,7 +477,9 @@ describe("GET /events init ordering across a daemon restart", () => {
       expect(Date.now() - started).toBeLessThan(2_000);
     } finally {
       process.env.PATH = path;
-      for (const pid of readFileSync(pids, "utf8").split("\n")) {
+      // Absent if the stub never ran, which must not mask the real failure.
+      const children = existsSync(pids) ? readFileSync(pids, "utf8") : "";
+      for (const pid of children.split("\n")) {
         if (!pid) continue;
         try {
           process.kill(Number(pid));
