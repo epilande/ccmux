@@ -700,6 +700,14 @@ export class DaemonServer {
    * what the cache held before (`projectRenamed`).
    */
   private lastProject = new Map<string, string>();
+  /**
+   * Visible sessions whose clients may not agree on the project: an `init`
+   * carried one other than `lastProject`, so the record no longer speaks for
+   * every client. `projectRenamed` treats such a row as renamed whatever the
+   * record says, and the next broadcast of the row, which every client gets,
+   * settles it (`recordBroadcast`).
+   */
+  private projectUnsettled = new Set<string>();
   /** Rotating start index for `sweepBranchPRs`, see its docstring. */
   private sweepOffset = 0;
   private gitInfoCache = new Map<string, GitInfoCacheEntry>();
@@ -1493,9 +1501,11 @@ export class DaemonServer {
     }
   }
 
-  /** Whether `project` differs from the one last sent for a row. A row
-   *  nothing has been sent for has nothing to correct. */
+  /** Whether `project` differs from the one last sent for a row, or its
+   *  clients may disagree about it (`projectUnsettled`). A row nothing has
+   *  been sent for has nothing to correct. */
   private projectRenamed(session: Readonly<Session>, project: string): boolean {
+    if (this.projectUnsettled.has(session.id)) return true;
     const sent = this.lastProject.get(session.id);
     return sent !== undefined && sent !== project;
   }
@@ -1527,6 +1537,7 @@ export class DaemonServer {
   private recordBroadcast(projected: EnrichedSession): void {
     this.lastPaneSummary.set(projected.id, projected.summary);
     this.lastProject.set(projected.id, projected.project);
+    this.projectUnsettled.delete(projected.id);
   }
 
   /**
@@ -4615,12 +4626,13 @@ export class DaemonServer {
         const sessions = matched.map((s) => this.projectSession(s));
         // A row nothing has been broadcast for is known to clients through
         // `init` alone, so a later rename is measured against what this one
-        // carried. A row with a record keeps it: clients that saw its last
-        // broadcast never get this `init`.
+        // carried. A row with a record keeps it, since clients that saw its
+        // last broadcast never get this `init`; if this `init` carried
+        // something else, the clients now disagree until the next broadcast.
         for (const row of sessions) {
-          if (!this.lastProject.has(row.id)) {
-            this.lastProject.set(row.id, row.project);
-          }
+          const sent = this.lastProject.get(row.id);
+          if (sent === undefined) this.lastProject.set(row.id, row.project);
+          else if (sent !== row.project) this.projectUnsettled.add(row.id);
         }
         const initEvent: SSEEvent = {
           type: "init",
@@ -4726,6 +4738,7 @@ export class DaemonServer {
           this.visibleSessions.delete(session.id);
           this.lastPaneSummary.delete(session.id);
           this.lastProject.delete(session.id);
+          this.projectUnsettled.delete(session.id);
           return {
             type: "session_removed",
             timestamp,
@@ -4742,6 +4755,7 @@ export class DaemonServer {
           this.visibleSessions.delete(sessionId);
           this.lastPaneSummary.delete(sessionId);
           this.lastProject.delete(sessionId);
+          this.projectUnsettled.delete(sessionId);
           return {
             type: "session_removed",
             timestamp,

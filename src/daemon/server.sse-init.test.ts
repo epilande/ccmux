@@ -781,6 +781,45 @@ describe("GET /events init ordering across a daemon restart", () => {
     expect(shownProject(client.events, "row")).toBe("pane-cwd");
   });
 
+  // Two directories can resolve to the same project name. A client that saw
+  // the row under that name and a client whose `init` carried the row's
+  // fallback disagree, while the record of what was last broadcast agrees
+  // with the walk's answer: the second client must still be corrected.
+  it("corrects a second client whose init carried a fallback the first client never saw", async () => {
+    const daemon = startDaemon();
+    const internals = daemon.internals as Internals & SourceInternals;
+    const oldCwd = "/tmp/ccmux-sse-same/old/shared";
+    const newCwd = "/tmp/ccmux-sse-same/new/shared";
+    const pane = { paneId: "%9", currentPath: oldCwd, target: "work:9.0" };
+    internals.getPaneCache = () => new Map([["%9", pane]]);
+    internals.readGitInfo = async () => NOT_A_REPO;
+    projectCache.delete(oldCwd);
+    projectCache.delete(newCwd);
+    addRow(daemon.manager, "row", "/tmp/ccmux-sse-same/log-cwd");
+    daemon.manager.setTmuxPane("row", "%9");
+    const first = await connect(daemon.internals);
+    cleanups.push(first.close);
+    await first.waitFor(1);
+    await settle();
+    expect(shownProject(first.events, "row")).toBe("shared");
+
+    // git answers for the new directory while no row lives there, so
+    // nothing walks it; then the pane itself moves there, with no session
+    // event, and a second client connects.
+    await internals.getGitInfo(newCwd);
+    await settle();
+    expect(projectCache.has(newCwd)).toBe(false);
+    pane.currentPath = newCwd;
+    const second = await connect(daemon.internals);
+    cleanups.push(second.close);
+    await second.waitFor(1);
+    await settle();
+
+    expect(shownProject(second.events.slice(0, 1), "row")).toBe("log-cwd");
+    expect(shownProject(second.events, "row")).toBe("shared");
+    expect(shownProject(first.events, "row")).toBe("shared");
+  });
+
   // `GET /worktrees` reads git for every session but shows no PRs, so the
   // git lookups it starts must not start PR lookups either. A row the daemon
   // sends is what asks for PRs, once git answers it.
