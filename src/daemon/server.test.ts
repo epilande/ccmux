@@ -97,6 +97,11 @@ type ServerInternals = {
   sweepOffset: number;
   /** Exposed so a test can expire git facts the way the TTL does. */
   gitInfoCache: Map<string, unknown>;
+  /** The display read of a cwd's git facts (cached, timeout-tolerant). */
+  getGitInfo(cwd: string): Promise<{ mainRepoRoot: string | null }>;
+  /** The one git spawn behind both reads, so a test can hang it. */
+  readGitInfo(cwd: string, signal: AbortSignal): Promise<unknown>;
+  gitInfoTimeoutMs: number;
   /** Same, for the open-PR cache: its entries hold the in-flight promise as
    *  well as the settled answer, so a test can watch a concurrent miss join
    *  rather than start a second call. */
@@ -5812,6 +5817,162 @@ describe("POST /spawn", () => {
           restore();
           rmSync(repo, { recursive: true, force: true });
         }
+      });
+
+      // A git lookup that timed out is cached so the rows that show it stop
+      // waiting on it, but it is no answer about the checkout: a fork that
+      // read it as "not a repository" cut from the MAIN checkout's branch.
+      describe("after the source's git lookup timed out", () => {
+        function linkedSource() {
+          const repo = fixtureRepo();
+          const linked = join(repo, "trees", "feature");
+          fixtureGit(repo, "worktree", "add", "-q", "-b", "feature", linked);
+          fixtureGit(
+            linked,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "only-here",
+          );
+          const { manager, internals } = serverForAgents([forkAgent]);
+          const source = sourceIn(manager, linked);
+          const realRead = internals.readGitInfo.bind(internals);
+          return { repo, linked, internals, source, realRead };
+        }
+
+        /** Let the source's lookup time out once, as display enrichment
+         *  would, leaving that outcome in the cache. */
+        async function timeOutOnce(
+          internals: ServerInternals,
+          linked: string,
+          realRead: ServerInternals["readGitInfo"],
+        ) {
+          // Creating the source enriched it already: let that lookup land,
+          // then forget it, so the timeout is what the cache holds.
+          await internals.getGitInfo(linked);
+          internals.gitInfoCache.delete(linked);
+          const timeout = internals.gitInfoTimeoutMs;
+          internals.gitInfoTimeoutMs = 25;
+          internals.readGitInfo = (cwd, signal) =>
+            cwd === linked ? new Promise(() => {}) : realRead(cwd, signal);
+          expect((await internals.getGitInfo(linked)).mainRepoRoot).toBeNull();
+          internals.gitInfoTimeoutMs = timeout;
+          internals.readGitInfo = realRead;
+        }
+
+        it("asks git again once it answers, and cuts from the source checkout", async () => {
+          const { repo, linked, internals, source, realRead } = linkedSource();
+          const expected = gitOut(linked, ["rev-parse", "HEAD"]);
+          await timeOutOnce(internals, linked, realRead);
+          const { restore } = withTmuxOnly();
+          try {
+            const res = await internals.handleRequest(
+              spawnRequest({
+                fork: source.id,
+                cwd: repo,
+                worktree: {},
+                detach: true,
+              }),
+            );
+
+            expect(res.status).toBe(200);
+            const body = (await res.json()) as {
+              worktree: { path: string; base?: string };
+            };
+            expect(gitOut(body.worktree.path, ["rev-parse", "HEAD"])).toBe(
+              expected,
+            );
+          } finally {
+            restore();
+            rmSync(repo, { recursive: true, force: true });
+          }
+        });
+
+        // A `{path}` template skips the destination check above, so this is
+        // the base choice itself: the cached timeout read as "not this repo"
+        // and the fork was cut from the main checkout.
+        it("cuts a {path} fork from the source checkout once git answers", async () => {
+          const repo = fixtureRepo();
+          const linked = join(repo, "trees", "feature");
+          fixtureGit(repo, "worktree", "add", "-q", "-b", "feature", linked);
+          fixtureGit(
+            linked,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "only-here",
+          );
+          const expected = gitOut(linked, ["rev-parse", "HEAD"]);
+          const { manager, internals } = serverForAgents([pathForkAgent]);
+          const source = manager.createPaneTrackedSession({
+            agentType: "pathy",
+            paneId: "%3",
+            cwd: linked,
+            pid: 4242,
+            nativeSessionId: "src-sid",
+          });
+          const { cleanup } = transcriptFor(manager, source.id);
+          await timeOutOnce(
+            internals,
+            linked,
+            internals.readGitInfo.bind(internals),
+          );
+          const { restore } = withTmuxOnly();
+          try {
+            const res = await internals.handleRequest(
+              spawnRequest({
+                fork: source.id,
+                cwd: repo,
+                worktree: {},
+                detach: true,
+              }),
+            );
+
+            expect(res.status).toBe(200);
+            const body = (await res.json()) as {
+              worktree: { path: string; base?: string };
+            };
+            expect(body.worktree.base).toBe("feature");
+            expect(gitOut(body.worktree.path, ["rev-parse", "HEAD"])).toBe(
+              expected,
+            );
+          } finally {
+            restore();
+            cleanup();
+            rmSync(repo, { recursive: true, force: true });
+          }
+        });
+
+        it("refuses while git still does not answer, creating nothing", async () => {
+          const { repo, linked, internals, source, realRead } = linkedSource();
+          await timeOutOnce(internals, linked, realRead);
+          internals.gitInfoTimeoutMs = 25;
+          internals.readGitInfo = (cwd, signal) =>
+            cwd === linked ? new Promise(() => {}) : realRead(cwd, signal);
+          const { argv, restore } = withTmuxOnly();
+          try {
+            const res = await internals.handleRequest(
+              spawnRequest({
+                fork: source.id,
+                cwd: repo,
+                worktree: {},
+                detach: true,
+              }),
+            );
+
+            expect(res.status).toBe(400);
+            const { error } = (await res.json()) as { error: string };
+            expect(error).toContain("git did not answer");
+            expect(error).toContain(linked);
+            expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+            expect(argv).toHaveLength(0);
+          } finally {
+            restore();
+            rmSync(repo, { recursive: true, force: true });
+          }
+        });
       });
 
       it("still lets an explicit base win", async () => {

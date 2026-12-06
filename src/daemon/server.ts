@@ -407,6 +407,15 @@ interface GitInfo {
 interface GitInfoCacheEntry {
   info: GitInfo;
   expiresAt: number;
+  /** The entry is a timeout's fallback, not git's answer: fine to show, no
+   *  basis for a decision (see `requireGitInfo`). */
+  timedOut?: boolean;
+}
+
+/** One git lookup's outcome, timeout kept apart from "not a repository". */
+interface GitLookup {
+  info: GitInfo;
+  timedOut: boolean;
 }
 
 /** A cwd git can't answer for: not a repo, unborn HEAD, deleted dir. */
@@ -718,7 +727,7 @@ export class DaemonServer {
    *  each test's server isolated. */
   private warnedAboutGitFlags = false;
   /** Coalesces concurrent lookups for one cwd onto a single git spawn. */
-  private gitInfoInflight = new Map<string, Promise<GitInfo>>();
+  private gitInfoInflight = new Map<string, Promise<GitLookup>>();
   /** {@link GIT_INFO_TIMEOUT_MS}; an instance field so tests can shorten it. */
   private gitInfoTimeoutMs = GIT_INFO_TIMEOUT_MS;
   /** {@link INIT_BACKLOG_LIMIT}; an instance field so tests can shrink it. */
@@ -1051,8 +1060,46 @@ export class DaemonServer {
    * fires one git spawn per session instead of one per distinct cwd.
    */
   private async getGitInfo(cwd: string): Promise<GitInfo> {
+    return (await this.lookupGitInfo(cwd, false)).info;
+  }
+
+  /**
+   * Git facts a DECISION rests on (where a worktree goes, which ref a fork
+   * is cut from, whether two checkouts share a repository), or the reason
+   * there are none. Unlike {@link getGitInfo} it never takes a cached
+   * timeout for an answer: it asks git again, under the same deadline, and a
+   * second timeout is reported as one rather than read as "not a repository",
+   * which would fork from the main checkout's branch or refuse a directory
+   * that is a repo.
+   */
+  private async requireGitInfo(
+    cwd: string,
+  ): Promise<{ ok: true; info: GitInfo } | { ok: false; error: string }> {
+    const { info, timedOut } = await this.lookupGitInfo(cwd, true);
+    if (!timedOut) return { ok: true, info };
+    return {
+      ok: false,
+      error:
+        `git did not answer for ${cwd} within ${this.gitInfoTimeoutMs / 1000}s, ` +
+        `so nothing was created. Try again once git responds there.`,
+    };
+  }
+
+  /** The cache, then any lookup already running, then a new one. A
+   *  `verified` caller skips a cached timeout; joining a running lookup is
+   *  fine either way, since its outcome says whether it timed out. */
+  private lookupGitInfo(cwd: string, verified: boolean): Promise<GitLookup> {
     const cached = this.gitInfoCache.get(cwd);
-    if (cached && cached.expiresAt > Date.now()) return cached.info;
+    if (
+      cached &&
+      cached.expiresAt > Date.now() &&
+      !(verified && cached.timedOut)
+    ) {
+      return Promise.resolve({
+        info: cached.info,
+        timedOut: cached.timedOut === true,
+      });
+    }
 
     const inflight = this.gitInfoInflight.get(cwd);
     if (inflight) return inflight;
@@ -1077,9 +1124,10 @@ export class DaemonServer {
    * that pipe. The fallback IS cached: unlike a failed spawn, a hang is likely
    * to repeat for this cwd, and every later event for the row would otherwise
    * wait out the timeout again. The row shows no branch until the entry
-   * expires and git is asked again.
+   * expires and git is asked again. It is cached AS a timeout, though, which
+   * `requireGitInfo` will not take for an answer.
    */
-  private async resolveGitInfo(cwd: string): Promise<GitInfo> {
+  private async resolveGitInfo(cwd: string): Promise<GitLookup> {
     const abort = new AbortController();
     let timer: Timer | undefined;
     const timedOut = new Promise<null>((resolve) => {
@@ -1089,18 +1137,23 @@ export class DaemonServer {
       }, this.gitInfoTimeoutMs);
     });
     try {
-      const info =
-        (await Promise.race([this.readGitInfo(cwd, abort.signal), timedOut])) ??
-        UNKNOWN_GIT_INFO;
+      const answer = await Promise.race([
+        this.readGitInfo(cwd, abort.signal),
+        timedOut,
+      ]);
+      const lookup: GitLookup = {
+        info: answer ?? UNKNOWN_GIT_INFO,
+        timedOut: answer === null,
+      };
       // Stamped after the spawn, so a slow git can't hand back an entry that
       // is already most of the way through its TTL.
       this.gitInfoCache.set(cwd, {
-        info,
+        ...lookup,
         expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS,
       });
-      return info;
+      return lookup;
     } catch {
-      return UNKNOWN_GIT_INFO;
+      return { info: UNKNOWN_GIT_INFO, timedOut: false };
     } finally {
       clearTimeout(timer);
       this.gitInfoInflight.delete(cwd);
@@ -4811,10 +4864,15 @@ export class DaemonServer {
     cwd: string,
   ): Promise<string | null> {
     if (resolve(cwd) === resolve(session.cwd)) return null;
-    const [destination, source] = await Promise.all([
-      this.getGitInfo(cwd),
-      this.getGitInfo(session.cwd),
+    const [destinationRead, sourceRead] = await Promise.all([
+      this.requireGitInfo(cwd),
+      this.requireGitInfo(session.cwd),
     ]);
+    // Timed out is not "another repository": say which, not the advice below.
+    if (!destinationRead.ok) return destinationRead.error;
+    if (!sourceRead.ok) return sourceRead.error;
+    const destination = destinationRead.info;
+    const source = sourceRead.info;
     if (
       destination.mainRepoRoot !== null &&
       destination.mainRepoRoot === source.mainRepoRoot
@@ -5338,7 +5396,14 @@ export class DaemonServer {
           { status: 400, headers },
         );
       }
-      const gitInfo = await this.getGitInfo(cwd);
+      const gitRead = await this.requireGitInfo(cwd);
+      if (!gitRead.ok) {
+        return Response.json(
+          { error: gitRead.error },
+          { status: 400, headers },
+        );
+      }
+      const gitInfo = gitRead.info;
       if (!gitInfo.mainRepoRoot) {
         return Response.json(
           { error: `Not inside a git repository: ${cwd}` },
@@ -5374,8 +5439,14 @@ export class DaemonServer {
         if (head) {
           derivedName = slugForFork(head.label) || undefined;
           if (creation.base === undefined) {
-            const sourceGit = await this.getGitInfo(forkSource.session.cwd);
-            if (sourceGit.mainRepoRoot === mainRepoRoot) {
+            const sourceGit = await this.requireGitInfo(forkSource.session.cwd);
+            if (!sourceGit.ok) {
+              return Response.json(
+                { error: sourceGit.error },
+                { status: 400, headers },
+              );
+            }
+            if (sourceGit.info.mainRepoRoot === mainRepoRoot) {
               creation.base = head.ref;
             }
           }
