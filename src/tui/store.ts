@@ -3284,22 +3284,24 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       setFocus({ kind: "scroll" });
     },
 
-    /** Ctrl+N/P while focused: pin the next row with a pane, stepping from
-     *  the pinned row when it is drawn. Otherwise (a hidden, Suspended or
-     *  Lost pin, or a Scroll focus) the scan starts AT the cursor row, so
-     *  the row the user is looking at can be bound. Headers and paneless
-     *  rows are skipped; with none left, nothing changes. */
+    /** Ctrl+N/P while focused: pin the next row with a pane. A Bound pin
+     *  that is drawn steps from its own row. Otherwise (a hidden Bound pin,
+     *  a Suspended or Lost one, or a Scroll focus) the scan starts AT the
+     *  cursor row, so the row the user is looking at can be bound, even
+     *  when it still carries the Lost pin's id. Headers and paneless rows
+     *  are skipped; with none left, nothing changes. */
     retargetPreviewFocus(delta: number) {
       if (!state.previewFocused) return;
       const items = flatItems();
       const pin = pinnedTarget();
-      const from = pin
-        ? items.findIndex(
-            (i) =>
-              i.type === "session" &&
-              i.filteredSession.session.id === pin.sessionId,
-          )
-        : -1;
+      const from =
+        pin?.kind === "bound"
+          ? items.findIndex(
+              (i) =>
+                i.type === "session" &&
+                i.filteredSession.session.id === pin.sessionId,
+            )
+          : -1;
       for (
         let i = from === -1 ? selectedIndex() : from + delta;
         i >= 0 && i < items.length;
