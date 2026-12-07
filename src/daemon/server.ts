@@ -372,6 +372,11 @@ function subagentWorktreeSessions(
   return entries;
 }
 
+/** A fork's shared deadline: each `group` is one set of reads under it. */
+interface ForkBudget {
+  group: () => ForkReads;
+}
+
 /** One set of a fork's reads under its shared deadline (`forkBudget`). */
 interface ForkReads {
   git: GitRun;
@@ -2424,7 +2429,7 @@ export class DaemonServer {
    * a read the fork turns out not to need must not refuse it: a slow HEAD is
    * no reason to refuse a fork whose base is the destination's default.
    */
-  private forkBudget(): { group: () => ForkReads } {
+  private forkBudget(): ForkBudget {
     const deadline = Date.now() + this.forkSourceBudgetMs;
     const left = () => deadline - Date.now();
     const group = (): ForkReads => {
@@ -5295,39 +5300,43 @@ export class DaemonServer {
   private async forkDestinationProblem(
     session: Session,
     cwd: string,
-    // The fork's budget: both lookups are git reads a hung checkout could
-    // hold, and on a cold cache the display lookup would wait unbounded.
-    reads: ForkReads,
-  ): Promise<string | null> {
-    if (resolve(cwd) === resolve(session.cwd)) return null;
+    // The fork's budget, started only when the repositories have to be
+    // looked up: both lookups are git reads a hung checkout could hold, and
+    // on a cold cache the display lookup would wait unbounded.
+    budgetedReads: () => ForkReads,
+  ): Promise<{ problem: string | null; destination?: GitInfo }> {
+    if (resolve(cwd) === resolve(session.cwd)) return { problem: null };
+    const reads = budgetedReads();
     const [destination, source] = await Promise.all([
       this.forkGitInfo(cwd, reads),
       this.forkGitInfo(session.cwd, reads),
     ]);
     if (!destination || !source) {
       const silent = !source ? session.cwd : cwd;
-      return (
-        `git did not answer for ${silent} within ${this.forkSourceBudgetMs}ms, so ` +
-        `whether ${cwd} is in the source session's repository cannot be checked, and ` +
-        `'agents.${session.agentType}.forkCommand' resumes by session id, which only ` +
-        `works there. Fork into the source's own directory (${session.cwd}), or try ` +
-        `again once ${silent} answers.`
-      );
+      return {
+        problem:
+          `git did not answer for ${silent} within ${this.forkSourceBudgetMs}ms, so ` +
+          `whether ${cwd} is in the source session's repository cannot be checked, and ` +
+          `'agents.${session.agentType}.forkCommand' resumes by session id, which only ` +
+          `works there. Fork into the source's own directory (${session.cwd}), or try ` +
+          `again once ${silent} answers.`,
+      };
     }
     if (
       destination.mainRepoRoot !== null &&
       destination.mainRepoRoot === source.mainRepoRoot
     ) {
-      return null;
+      return { problem: null, destination };
     }
-    return (
-      `Cannot fork ${session.agentType} into ${cwd}: ` +
-      `'agents.${session.agentType}.forkCommand' resumes by session id, which the agent ` +
-      `resolves against the source session's repository (${session.cwd}), so the fork would ` +
-      `come up in a pane with no conversation. Fork into a directory in that repository, or ` +
-      `set that template to the transcript-path form ("{bin} --resume '{path}' --fork-session"), ` +
-      `which resumes from anywhere.`
-    );
+    return {
+      problem:
+        `Cannot fork ${session.agentType} into ${cwd}: ` +
+        `'agents.${session.agentType}.forkCommand' resumes by session id, which the agent ` +
+        `resolves against the source session's repository (${session.cwd}), so the fork would ` +
+        `come up in a pane with no conversation. Fork into a directory in that repository, or ` +
+        `set that template to the transcript-path form ("{bin} --resume '{path}' --fork-session"), ` +
+        `which resumes from anywhere.`,
+    };
   }
 
   /**
@@ -5641,19 +5650,29 @@ export class DaemonServer {
     // after the agent whose template decides whether the question applies at
     // all. A `{path}` fork is destination-independent and skips this.
     //
-    // A fork's budget starts here, before the first repository read it may
-    // need: this check's own lookups, then the destination's and the
-    // source's in the worktree block below.
-    const forkBudget = forkSource ? this.forkBudget() : null;
-    if (forkSource && forkBudget && forkResumesByIdAlone(agent)) {
-      const problem = await this.forkDestinationProblem(
+    // A fork's budget starts at its FIRST git lookup, whichever that is:
+    // this check's, when it has to look the repositories up, else the
+    // destination's in the worktree block below. Started lazily, so the
+    // tmux placement probe and anything else in between spends none of it.
+    let forkBudget: ForkBudget | null = null;
+    const startForkBudget = (): ForkBudget =>
+      (forkBudget ??= this.forkBudget());
+    /** The destination git answer this check read, so the worktree block
+     *  reads it once for the request rather than twice. */
+    let checkedDestination: GitInfo | undefined;
+    if (forkSource && forkResumesByIdAlone(agent)) {
+      const checked = await this.forkDestinationProblem(
         forkSource.session,
         cwd,
-        forkBudget.group(),
+        () => startForkBudget().group(),
       );
-      if (problem) {
-        return Response.json({ error: problem }, { status: 400, headers });
+      if (checked.problem) {
+        return Response.json(
+          { error: checked.problem },
+          { status: 400, headers },
+        );
       }
+      checkedDestination = checked.destination;
     }
 
     // Resolving the PR or issue HERE, before the command is built, is what
@@ -5847,9 +5866,11 @@ export class DaemonServer {
       // the picker sends no cwd, so this lookup is the SOURCE's checkout,
       // and a hung one must still get its refusal to the caller in time.
       let gitInfo: GitInfo;
-      if (forkBudget) {
-        const preflight = forkBudget.group();
-        const answer = await this.forkGitInfo(cwd, preflight);
+      if (forkSource) {
+        // Already read, inside the budget, by the id-form check above.
+        const answer =
+          checkedDestination ??
+          (await this.forkGitInfo(cwd, startForkBudget().group()));
         if (!answer) return this.forkTimedOut(cwd, headers);
         gitInfo = answer;
       } else {
@@ -5903,18 +5924,20 @@ export class DaemonServer {
         const needsName =
           creation.name === undefined || creation.name.trim() === "";
         const needsBase = creation.base === undefined;
-        if (forkBudget && (needsName || needsBase)) {
+        if (needsName || needsBase) {
+          // Started by the destination lookup above at the latest.
+          const budget = startForkBudget();
           // Placement decides whether HEAD is needed at all: a source git
           // places in ANOTHER repository starts from the destination's
           // default, so with a name given, its HEAD is never waited for.
           // HEAD is still read alongside, to save a round trip when it IS
           // needed; its own group's timeout only counts if it is awaited.
-          const headReads = forkBudget.group();
+          const headReads = budget.group();
           const headRead = readCheckoutHead(sourceCwd, headReads.git);
           headRead.catch(() => {});
           let sameRepo = false;
           if (needsBase) {
-            const placeReads = forkBudget.group();
+            const placeReads = budget.group();
             const canonical = (path: string) =>
               placeReads.within(normalizePathAsync(path));
             const placements = await Promise.all([

@@ -1261,6 +1261,81 @@ describe("fork base: a source that cannot be read", () => {
     }
   });
 
+  // The id-form check reads the destination to compare repositories, and
+  // the worktree block needs the same answer: one read for the request, not
+  // a second one paid for out of what is left of the budget.
+  it("reads an id-form fork's cold destination once, not again for the worktree", async () => {
+    const { repo, internals, source } = forkSource(undefined, "forky");
+    const original = Bun.spawn;
+    let destinationReads = 0;
+    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+      if (
+        spawned[0] === "git" &&
+        spawned[1] === "-C" &&
+        spawned[2] === repo &&
+        spawned.includes("--show-toplevel")
+      ) {
+        destinationReads++;
+      }
+      return (original as (a: string[], b?: unknown) => unknown)(spawned, opts);
+    }) as unknown as typeof Bun.spawn;
+    const { restore } = withTmuxOnly();
+    try {
+      const res = await internals.handleRequest(
+        namedFork(source.id, repo, "main"),
+      );
+
+      expect(res.status).toBe(200);
+      expect(destinationReads).toBe(1);
+    } finally {
+      restore();
+      Bun.spawn = original;
+    }
+  });
+
+  // The budget is for the fork's git reads. A path-form fork has no
+  // same-repo check, so its first is the destination lookup, and a slow
+  // tmux placement probe in front of it must not spend the budget.
+  it("starts a path-form fork's budget after the tmux placement probe, at its first git read", async () => {
+    const { repo, internals, source } = forkSource();
+    const { argv, restore } = withTmuxOnly();
+    const budgeted = internals as unknown as {
+      forkBudget: () => unknown;
+    };
+    const realBudget = budgeted.forkBudget.bind(internals);
+    budgeted.forkBudget = () => {
+      argv.push(["budget"]);
+      return realBudget();
+    };
+    try {
+      const res = await internals.handleRequest(
+        new Request("http://localhost/spawn", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fork: source.id,
+            cwd: repo,
+            worktree: { name: "named-fork", base: "main" },
+            split: "h",
+            target: "%3",
+            detach: true,
+          }),
+        }),
+      );
+
+      expect(res.status).toBe(200);
+      const order = argv.map((call) =>
+        call[0] === "budget" ? "budget" : call[1],
+      );
+      expect(order.indexOf("display-message")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("budget")).toBeGreaterThan(
+        order.indexOf("display-message"),
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it("cuts a named fork from the source's HEAD when it can be read", async () => {
     const { repo, linked, internals, source } = forkSource();
     const expected = gitOut(linked, ["rev-parse", "HEAD"]);
