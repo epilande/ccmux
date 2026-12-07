@@ -4089,14 +4089,19 @@ describe("scanRepos with a git that does not answer", () => {
     }
   });
 
-  /** A `gh` first on PATH that records its pid and then hangs. */
+  /**
+   * A `gh` first on PATH that records its pid and then hangs. The pid is
+   * published atomically (written aside, then renamed into place), so the
+   * file never exists without a whole pid in it.
+   */
   function hangingGh(): { pidFile: string; restore: () => void } {
     const bin = join(root, "hung-gh-bin");
     mkdirSync(bin, { recursive: true });
     const pidFile = join(root, "gh.pid");
+    const pending = JSON.stringify(`${pidFile}.tmp`);
     writeFileSync(
       join(bin, "gh"),
-      `#!/bin/bash\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 30\n`,
+      `#!/bin/bash\necho $$ > ${pending}\nmv -f ${pending} ${JSON.stringify(pidFile)}\nexec sleep 30\n`,
       { mode: 0o755 },
     );
     const originalPath = process.env.PATH;
@@ -4107,6 +4112,17 @@ describe("scanRepos with a git that does not answer", () => {
         process.env.PATH = originalPath;
       },
     };
+  }
+
+  /**
+   * The pid in `file`, or null for anything that is not one: missing,
+   * empty, or not an integer above 1. Signalling 0 or 1 would reach the
+   * whole process group or init, so nothing else is ever signalled.
+   */
+  function readPid(file: string): number | null {
+    if (!existsSync(file)) return null;
+    const pid = Number(readFileSync(file, "utf-8").trim());
+    return Number.isInteger(pid) && pid > 1 ? pid : null;
   }
 
   /** Whether `ready()` turned true within `ms`, checked every 10ms. */
@@ -4140,16 +4156,18 @@ describe("scanRepos with a git that does not answer", () => {
         skipFetch: true,
         repoDeadlineMs: 3_000,
       });
-      expect(await until(() => existsSync(pidFile), 3_000)).toBe(true);
-      pid = Number(readFileSync(pidFile, "utf-8").trim());
+      expect(await until(() => readPid(pidFile) !== null, 3_000)).toBe(true);
+      const hung = readPid(pidFile);
+      if (hung === null) throw new Error("gh published no usable pid");
+      pid = hung;
       const scan = await scanning;
 
       expect(scan.candidates).toEqual([]);
       // Killed at the deadline; reaped a moment later.
-      expect(await until(() => !alive(pid as number), 2_000)).toBe(true);
+      expect(await until(() => !alive(hung), 2_000)).toBe(true);
     } finally {
       restore();
-      if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+      if (pid !== null && pid > 1 && alive(pid)) process.kill(pid, "SIGKILL");
     }
   });
 
