@@ -731,7 +731,11 @@ export async function scanRepo(
   const repoName = basename(repoRoot);
   if (deps.signal?.aborted) return { candidates, skipped, open };
   // Read once per repo, not per worktree: it is the same file for all of them.
-  const setupSymlinks = await readSymlinkDirectoriesAsync(repoRoot);
+  const setupSymlinks = await readSymlinkDirectoriesAsync(
+    repoRoot,
+    undefined,
+    deps.signal,
+  );
   // Same reasoning, one step lazier: the remote classification is repo-level
   // too, but only the PR-lookup failure path reads it, so it is resolved on
   // first use and then shared instead of being probed per worktree.
@@ -883,7 +887,12 @@ async function classifyOne(
   if (deps.unlocated) return skip(deps.unlocated);
 
   if (deps.signal?.aborted) return {};
-  const sessions = deps.sessionsFor?.(await normalizePathAsync(path)) ?? [];
+  const canonical = await normalizePathAsync(path);
+  // Asked again once the path resolves: everything past here can reach the
+  // daemon's PR cache (`openPR`), whose miss starts a `gh` lookup the scan's
+  // deadline does not cover.
+  if (deps.signal?.aborted) return {};
+  const sessions = deps.sessionsFor?.(canonical) ?? [];
   // A session that HOLDS the worktree whatever the refs or GitHub say, and
   // the three shapes it comes in:
   //

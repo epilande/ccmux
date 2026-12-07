@@ -50,6 +50,7 @@ import {
   readAdminDir,
   readDirtyState,
   readSymlinkDirectories,
+  readSymlinkDirectoriesAsync,
   resolveBaseRefs,
   runGit,
   type GitRun,
@@ -4128,6 +4129,64 @@ describe("scanRepos with a git that does not answer", () => {
     } finally {
       restore();
     }
+  });
+
+  // The settings helper falls back through three files across awaits. A
+  // scan abandoned during the first read starts neither of the others.
+  it("reads no fallback settings file once the scan is abandoned during the first", async () => {
+    const repo = join(root, "settings-repo");
+    mkdirSync(repo, { recursive: true });
+    const home = join(root, "settings-home");
+    const abandon = new AbortController();
+    const read: string[] = [];
+    const real = fsp.readFile as (...args: unknown[]) => Promise<unknown>;
+    const spy = spyOn(fsp, "readFile").mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      read.push(String(args[0]));
+      // The scan is abandoned while the first file is being read.
+      if (read.length === 1) abandon.abort();
+      return real(...args);
+    }) as never);
+    try {
+      await readSymlinkDirectoriesAsync(repo, home, abandon.signal);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(read).toEqual([join(repo, ".claude", "settings.local.json")]);
+  });
+
+  // Canonicalizing a worktree's path is an await; a scan abandoned during it
+  // must not go on to the daemon's PR cache, whose miss starts a `gh` lookup
+  // the scan's deadline does not cover.
+  it("asks the PR cache nothing once the scan is abandoned while a worktree is canonicalized", async () => {
+    const { repo, wt } = await mergedRepo("canonical");
+    const abandon = new AbortController();
+    const asked: string[] = [];
+    const real = fsp.realpath as (...args: unknown[]) => Promise<unknown>;
+    const spy = spyOn(fsp, "realpath").mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      if (String(args[0]) === normalizePath(wt)) abandon.abort();
+      return real(...args);
+    }) as never);
+    try {
+      await scanRepo(repo, {
+        skipFetch: true,
+        lookupPR: noPR,
+        signal: abandon.signal,
+        sessionsFor: () => [],
+        openPR: (dir) => {
+          asked.push(dir);
+          return null;
+        },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(asked).toEqual([]);
   });
 
   /** A `gh` first on PATH that leaves a child holding its stdout, then

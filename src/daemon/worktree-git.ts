@@ -520,8 +520,12 @@ export function readSymlinkDirectories(
 export async function readSymlinkDirectoriesAsync(
   mainRepoRoot: string,
   homeDir: string = homedir(),
+  /** A scan that was abandoned: no further scope is read past it. */
+  signal?: AbortSignal,
 ): Promise<string[]> {
   for (const path of symlinkSettingsScopes(mainRepoRoot, homeDir)) {
+    // Each scope is its own read after an await, so each is asked first.
+    if (signal?.aborted) return [];
     let text: string;
     try {
       text = await readFile(path, "utf-8");
