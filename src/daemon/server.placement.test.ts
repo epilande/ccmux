@@ -173,7 +173,61 @@ beforeEach(() => {
   root = mkdtempSync(join(realpathSync(tmpdir()), "ccmux-placement-"));
 });
 
+/**
+ * Undo for everything a test patched (`Bun.spawn`, `fs` spies) and the hung
+ * processes it started, drained after every test whatever it threw, so a
+ * patch can never leak into the next test. Each undo runs once: a test's own
+ * `finally` may run it first.
+ */
+const cleanups: Array<() => void> = [];
+
+function onCleanup(undo: () => void): () => void {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    undo();
+  };
+  cleanups.push(once);
+  return once;
+}
+
+/**
+ * Patch `Bun.spawn` so `rewrite` can replace a call's argv (a hang, a delay,
+ * a gate) or return null to leave it alone. Every process started from a
+ * rewritten argv is killed by the returned undo, which also puts `Bun.spawn`
+ * back; the undo is registered with `onCleanup` as well.
+ */
+function patchSpawn(
+  rewrite: (spawned: string[]) => string[] | null,
+): () => void {
+  const original = Bun.spawn;
+  const started: Array<{ kill: (signal?: NodeJS.Signals) => void }> = [];
+  Bun.spawn = ((spawned: string[], opts?: unknown) => {
+    const replaced = rewrite(spawned);
+    const proc = (original as (a: string[], b?: unknown) => unknown)(
+      replaced ?? spawned,
+      opts,
+    );
+    if (replaced) {
+      started.push(proc as { kill: (signal?: NodeJS.Signals) => void });
+    }
+    return proc;
+  }) as unknown as typeof Bun.spawn;
+  return onCleanup(() => {
+    Bun.spawn = original;
+    for (const proc of started) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  });
+}
+
 afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -384,8 +438,7 @@ describe("prune occupancy: where an agent is", () => {
  * the process started with.
  */
 function hangGitUnder(dir: string, subcommands: string[] = []): () => void {
-  const original = Bun.spawn;
-  Bun.spawn = ((spawned: string[], opts?: unknown) => {
+  return patchSpawn((spawned) => {
     const [bin, flag, cwd, subcommand] = spawned;
     const hangs =
       bin === "git" &&
@@ -393,14 +446,8 @@ function hangGitUnder(dir: string, subcommands: string[] = []): () => void {
       typeof cwd === "string" &&
       (cwd === dir || cwd.startsWith(`${dir}/`)) &&
       (subcommands.length === 0 || subcommands.includes(subcommand ?? ""));
-    return (original as (a: string[], b?: unknown) => unknown)(
-      hangs ? ["sleep", "20"] : spawned,
-      opts,
-    );
-  }) as unknown as typeof Bun.spawn;
-  return () => {
-    Bun.spawn = original;
-  };
+    return hangs ? ["sleep", "20"] : null;
+  });
 }
 
 /** Shorten only the deadline a test exercises: the rest keep their real
@@ -545,9 +592,9 @@ function stallMountUnder(dir: string, blockMs: number): () => void {
         under(args[0]) ? never : real(...args)) as never),
     );
   }
-  return () => {
+  return onCleanup(() => {
     for (const spy of spies) spy.mockRestore();
-  };
+  });
 }
 
 describe("prune: a mount that stops answering", () => {
@@ -612,17 +659,14 @@ describe("prune: a fetch that does not finish", () => {
     const { manager, internals } = createServer();
     shortDeadline(internals, { fetch: 1_500 });
     workingBackgroundAgent(manager, repo);
-    const original = Bun.spawn;
     let fetches = 0;
-    Bun.spawn = ((spawned: string[], opts?: unknown) => {
-      const fetching = spawned[0] === "git" && spawned[3] === "fetch";
-      if (fetching) fetches++;
-      return (original as (a: string[], b?: unknown) => unknown)(
-        fetching ? ["sleep", "20"] : spawned,
-        opts,
-      );
-    }) as unknown as typeof Bun.spawn;
+    let unpatch = () => {};
     try {
+      unpatch = patchSpawn((spawned) => {
+        const fetching = spawned[0] === "git" && spawned[3] === "fetch";
+        if (fetching) fetches++;
+        return fetching ? ["sleep", "20"] : null;
+      });
       await scan(internals);
       // The freshness window has passed; the first fetch has not.
       internals.worktreeFetchedAt.clear();
@@ -634,7 +678,7 @@ describe("prune: a fetch that does not finish", () => {
       expect(fetches).toBe(1);
       expect(Date.now() - started).toBeLessThan(1_200);
     } finally {
-      Bun.spawn = original;
+      unpatch();
     }
   });
 });
@@ -683,7 +727,12 @@ describe("fork base: a source that cannot be read", () => {
         stderr: new Blob([""]).stream(),
       };
     }) as unknown as typeof Bun.spawn;
-    return { argv, restore: () => (Bun.spawn = original) };
+    return {
+      argv,
+      restore: onCleanup(() => {
+        Bun.spawn = original;
+      }),
+    };
   }
 
   function namedFork(sourceId: string, repo: string, base?: string) {
@@ -777,18 +826,11 @@ describe("fork base: a source that cannot be read", () => {
   /** Every git call the daemon makes in `dir` runs `bash -c <script>`
    *  instead: a hang (`exec sleep 20`) or a delay before the real git. */
   function gitIn(dir: string, script: string): () => void {
-    const original = Bun.spawn;
-    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+    return patchSpawn((spawned) => {
       const [bin, flag, cwd] = spawned;
       const hit = bin === "git" && flag === "-C" && cwd === dir;
-      return (original as (a: string[], b?: unknown) => unknown)(
-        hit ? ["bash", "-c", script, "git", ...spawned.slice(1)] : spawned,
-        opts,
-      );
-    }) as unknown as typeof Bun.spawn;
-    return () => {
-      Bun.spawn = original;
-    };
+      return hit ? ["bash", "-c", script, "git", ...spawned.slice(1)] : null;
+    });
   }
 
   /** The daemon's request handler behind a real listener, so a timeout or
@@ -962,19 +1004,12 @@ describe("fork base: a source that cannot be read", () => {
     when: (args: string[]) => boolean,
     script: string,
   ): () => void {
-    const original = Bun.spawn;
-    Bun.spawn = ((spawned: string[], opts?: unknown) => {
+    return patchSpawn((spawned) => {
       const [bin, flag, cwd] = spawned;
       const hit =
         bin === "git" && flag === "-C" && cwd === dir && when(spawned.slice(3));
-      return (original as (a: string[], b?: unknown) => unknown)(
-        hit ? ["bash", "-c", script, "git", ...spawned.slice(1)] : spawned,
-        opts,
-      );
-    }) as unknown as typeof Bun.spawn;
-    return () => {
-      Bun.spawn = original;
-    };
+      return hit ? ["bash", "-c", script, "git", ...spawned.slice(1)] : null;
+    });
   }
 
   function setBudget(internals: Internals, ms: number): void {
@@ -1094,15 +1129,18 @@ describe("fork base: a source that cannot be read", () => {
     setBudget(internals, 600);
     const commonDir = join(repo, ".git");
     const realRealpath = fsp.realpath;
-    const stall = spyOn(fsp, "realpath").mockImplementation(((
-      ...args: Parameters<typeof fsp.realpath>
-    ) =>
-      args[0] === commonDir
-        ? new Promise(() => {})
-        : realRealpath(...args)) as typeof fsp.realpath);
     const { argv, restore } = withTmuxOnly();
     const daemon = listen(internals);
+    let stall: { mockRestore(): void } = { mockRestore: () => {} };
     try {
+      const spy = spyOn(fsp, "realpath").mockImplementation(((
+        ...args: Parameters<typeof fsp.realpath>
+      ) =>
+        args[0] === commonDir
+          ? new Promise(() => {})
+          : realRealpath(...args)) as typeof fsp.realpath);
+      stall = spy;
+      onCleanup(() => spy.mockRestore());
       const res = await postFork(
         daemon.url,
         {
@@ -1266,21 +1304,22 @@ describe("fork base: a source that cannot be read", () => {
   // a second one paid for out of what is left of the budget.
   it("reads an id-form fork's cold destination once, not again for the worktree", async () => {
     const { repo, internals, source } = forkSource(undefined, "forky");
-    const original = Bun.spawn;
     let destinationReads = 0;
-    Bun.spawn = ((spawned: string[], opts?: unknown) => {
-      if (
-        spawned[0] === "git" &&
-        spawned[1] === "-C" &&
-        spawned[2] === repo &&
-        spawned.includes("--show-toplevel")
-      ) {
-        destinationReads++;
-      }
-      return (original as (a: string[], b?: unknown) => unknown)(spawned, opts);
-    }) as unknown as typeof Bun.spawn;
-    const { restore } = withTmuxOnly();
+    let uncount = () => {};
+    let restore = () => {};
     try {
+      uncount = patchSpawn((spawned) => {
+        if (
+          spawned[0] === "git" &&
+          spawned[1] === "-C" &&
+          spawned[2] === repo &&
+          spawned.includes("--show-toplevel")
+        ) {
+          destinationReads++;
+        }
+        return null;
+      });
+      ({ restore } = withTmuxOnly());
       const res = await internals.handleRequest(
         namedFork(source.id, repo, "main"),
       );
@@ -1289,7 +1328,7 @@ describe("fork base: a source that cannot be read", () => {
       expect(destinationReads).toBe(1);
     } finally {
       restore();
-      Bun.spawn = original;
+      uncount();
     }
   });
 

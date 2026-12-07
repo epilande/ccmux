@@ -4054,33 +4054,39 @@ describe("scanRepos with a git that does not answer", () => {
       return runGit(cwd, args);
     };
     // Filesystem reads count too: the settings files, existence checks and
-    // the like that classification starts after an await.
-    const fsSpies = (["readFile", "stat", "lstat", "realpath"] as const).map(
-      (name) => {
+    // the like that classification starts after an await. Restored, and the
+    // held listing released, whatever the test throws.
+    const fsSpies: Array<{ mockRestore(): void }> = [];
+    try {
+      for (const name of ["readFile", "stat", "lstat", "realpath"] as const) {
         const real = fsp[name] as (...args: unknown[]) => Promise<unknown>;
-        return spyOn(fsp, name).mockImplementation(((...args: unknown[]) => {
-          if (expired) startedLate.push(`${name} ${String(args[0])}`);
-          return real(...args);
-        }) as never);
-      },
-    );
+        fsSpies.push(
+          spyOn(fsp, name).mockImplementation(((...args: unknown[]) => {
+            if (expired) startedLate.push(`${name} ${String(args[0])}`);
+            return real(...args);
+          }) as never),
+        );
+      }
 
-    const scan = await scanRepos([repo], {
-      skipFetch: true,
-      git,
-      lookupPR: async () => {
-        if (expired) startedLate.push("lookupPR");
-        return { ok: true, pr: null };
-      },
-      repoDeadlineMs: 200,
-    });
-    expired = true;
-    release();
-    await Bun.sleep(300);
-    for (const spy of fsSpies) spy.mockRestore();
+      const scan = await scanRepos([repo], {
+        skipFetch: true,
+        git,
+        lookupPR: async () => {
+          if (expired) startedLate.push("lookupPR");
+          return { ok: true, pr: null };
+        },
+        repoDeadlineMs: 200,
+      });
+      expired = true;
+      release();
+      await Bun.sleep(300);
 
-    expect(scan.candidates).toEqual([]);
-    expect(startedLate).toEqual([]);
+      expect(scan.candidates).toEqual([]);
+      expect(startedLate).toEqual([]);
+    } finally {
+      release();
+      for (const spy of fsSpies) spy.mockRestore();
+    }
   });
 
   /** A `gh` first on PATH that records its pid and then hangs. */
@@ -4103,6 +4109,16 @@ describe("scanRepos with a git that does not answer", () => {
     };
   }
 
+  /** Whether `ready()` turned true within `ms`, checked every 10ms. */
+  async function until(ready: () => boolean, ms: number): Promise<boolean> {
+    const by = Date.now() + ms;
+    while (!ready()) {
+      if (Date.now() > by) return false;
+      await Bun.sleep(10);
+    }
+    return true;
+  }
+
   function alive(pid: number): boolean {
     try {
       process.kill(pid, 0);
@@ -4116,18 +4132,24 @@ describe("scanRepos with a git that does not answer", () => {
   it("does not leave a hung gh running after the repo deadline", async () => {
     const { repo } = await mergedRepo("hung-gh");
     const { pidFile, restore } = hangingGh();
+    let pid: number | null = null;
     try {
-      const scan = await scanRepos([repo], {
+      // Long enough for a slow runner to reach the lookup: the point is what
+      // happens to a `gh` the scan DID start, so it has to start.
+      const scanning = scanRepos([repo], {
         skipFetch: true,
-        repoDeadlineMs: 1_000,
+        repoDeadlineMs: 3_000,
       });
-      await Bun.sleep(300);
+      expect(await until(() => existsSync(pidFile), 3_000)).toBe(true);
+      pid = Number(readFileSync(pidFile, "utf-8").trim());
+      const scan = await scanning;
 
       expect(scan.candidates).toEqual([]);
-      const pid = Number(readFileSync(pidFile, "utf-8").trim());
-      expect(alive(pid)).toBe(false);
+      // Killed at the deadline; reaped a moment later.
+      expect(await until(() => !alive(pid as number), 2_000)).toBe(true);
     } finally {
       restore();
+      if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
     }
   });
 
