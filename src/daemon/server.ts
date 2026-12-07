@@ -5295,12 +5295,25 @@ export class DaemonServer {
   private async forkDestinationProblem(
     session: Session,
     cwd: string,
+    // The fork's budget: both lookups are git reads a hung checkout could
+    // hold, and on a cold cache the display lookup would wait unbounded.
+    reads: ForkReads,
   ): Promise<string | null> {
     if (resolve(cwd) === resolve(session.cwd)) return null;
     const [destination, source] = await Promise.all([
-      this.getGitInfo(cwd),
-      this.getGitInfo(session.cwd),
+      this.forkGitInfo(cwd, reads),
+      this.forkGitInfo(session.cwd, reads),
     ]);
+    if (!destination || !source) {
+      const silent = !source ? session.cwd : cwd;
+      return (
+        `git did not answer for ${silent} within ${this.forkSourceBudgetMs}ms, so ` +
+        `whether ${cwd} is in the source session's repository cannot be checked, and ` +
+        `'agents.${session.agentType}.forkCommand' resumes by session id, which only ` +
+        `works there. Fork into the source's own directory (${session.cwd}), or try ` +
+        `again once ${silent} answers.`
+      );
+    }
     if (
       destination.mainRepoRoot !== null &&
       destination.mainRepoRoot === source.mainRepoRoot
@@ -5627,10 +5640,16 @@ export class DaemonServer {
     // its destination is checked here: before the worktree and the pane, and
     // after the agent whose template decides whether the question applies at
     // all. A `{path}` fork is destination-independent and skips this.
-    if (forkSource && forkResumesByIdAlone(agent)) {
+    //
+    // A fork's budget starts here, before the first repository read it may
+    // need: this check's own lookups, then the destination's and the
+    // source's in the worktree block below.
+    const forkBudget = forkSource ? this.forkBudget() : null;
+    if (forkSource && forkBudget && forkResumesByIdAlone(agent)) {
       const problem = await this.forkDestinationProblem(
         forkSource.session,
         cwd,
+        forkBudget.group(),
       );
       if (problem) {
         return Response.json({ error: problem }, { status: 400, headers });
@@ -5824,10 +5843,9 @@ export class DaemonServer {
           { status: 400, headers },
         );
       }
-      // A fork's budget starts here, before the destination's own lookup:
-      // the picker sends no cwd, so that lookup is the SOURCE's checkout,
+      // Inside the fork's budget (started above, before the id-form check):
+      // the picker sends no cwd, so this lookup is the SOURCE's checkout,
       // and a hung one must still get its refusal to the caller in time.
-      const forkBudget = forkSource ? this.forkBudget() : null;
       let gitInfo: GitInfo;
       if (forkBudget) {
         const preflight = forkBudget.group();
@@ -6311,9 +6329,13 @@ export class DaemonServer {
       });
     }
 
-    // Without a worktree, the pane is the first side effect; with one, the
-    // checkout exists by now and the agent it was made for still starts.
-    if (!worktreeInfo && req.signal.aborted) return callerGone(headers);
+    // Without a worktree, or with one that was only REOPENED (nothing was
+    // written for it), the pane is the first side effect, so a caller that
+    // has left gets none. A worktree this request created exists by now,
+    // and the agent it was made for still starts in it.
+    if ((!worktreeInfo || !worktreeInfo.created) && req.signal.aborted) {
+      return callerGone(headers);
+    }
 
     // Create tmux pane
     // A new window is named after the worktree when the spawn has one (the

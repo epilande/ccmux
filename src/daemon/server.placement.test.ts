@@ -93,6 +93,15 @@ const pathForkAgent: AgentDef = {
   forkCommand: "{bin} --resume '{path}' --fork-session",
 };
 
+/** Claude's id form: resumes by session id, which only resolves inside the
+ *  source's repository, so its destination is checked first. */
+const idForkAgent: AgentDef = {
+  ...pathForkAgent,
+  name: "forky",
+  executable: "forky",
+  forkCommand: "{bin} --resume {id} --fork-session",
+};
+
 function createServer() {
   const manager = new SessionManager();
   const paneCache = new Map<string, TmuxPane>();
@@ -102,7 +111,9 @@ function createServer() {
     (name: string) =>
       name === pathForkAgent.name
         ? pathForkAgent
-        : BUILTIN_AGENTS.find((a) => a.name === name),
+        : name === idForkAgent.name
+          ? idForkAgent
+          : BUILTIN_AGENTS.find((a) => a.name === name),
     new AttentionTracker(5_000),
     new InvocationManager(
       manager,
@@ -631,7 +642,7 @@ describe("prune: a fetch that does not finish", () => {
 describe("fork base: a source that cannot be read", () => {
   /** A linked worktree with a commit main does not have, and a `{path}`-form
    *  fork source sitting in it. */
-  function forkSource(sourceCwd?: string) {
+  function forkSource(sourceCwd?: string, agentType = "pathy") {
     const repo = join(root, "repo");
     mkdirSync(repo);
     fixtureGit(root, "init", "-q", "--initial-branch=main", repo);
@@ -641,7 +652,7 @@ describe("fork base: a source that cannot be read", () => {
     fixtureGit(linked, "commit", "-q", "--allow-empty", "-m", "source only");
     const { manager, internals } = createServer();
     const source = manager.createPaneTrackedSession({
-      agentType: "pathy",
+      agentType,
       paneId: "%3",
       cwd: sourceCwd ?? linked,
       pid: 4242,
@@ -1158,6 +1169,95 @@ describe("fork base: a source that cannot be read", () => {
       release();
       daemon.stop();
       restore();
+    }
+  });
+
+  // An id-form fork into a sibling checkout first asks git whether the two
+  // are one repository. With nothing cached for the source, that is a git
+  // read the fork's budget has to cover, even with a name and base given.
+  it("answers an id-form fork in time when the same-repo check's lookup hangs", async () => {
+    const { repo, linked, internals, source } = forkSource(undefined, "forky");
+    setBudget(internals, 600);
+    await internals.getGitInfo(linked);
+    (
+      internals as unknown as { gitInfoCache: Map<string, unknown> }
+    ).gitInfoCache.delete(linked);
+    const hang = gitWhen(
+      linked,
+      (args) => args.includes("--show-toplevel"),
+      "exec sleep 20",
+    );
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const res = await postFork(
+        daemon.url,
+        {
+          fork: source.id,
+          cwd: repo,
+          worktree: { name: "named-fork", base: "main" },
+          detach: true,
+        },
+        3_000,
+      );
+
+      expect(res).not.toBe("timed out");
+      expect((res as { status: number }).status).toBe(400);
+      expect((res as { body: { error?: string } }).body.error).toContain(
+        linked,
+      );
+      expect(argv).toHaveLength(0);
+    } finally {
+      daemon.stop();
+      restore();
+      hang();
+    }
+  });
+
+  // An explicit name can REOPEN a checkout instead of creating one. Nothing
+  // is written then, so a caller that left while it was being opened gets no
+  // pane either.
+  it("starts no pane for a reopened worktree whose caller left while it was opened", async () => {
+    const { repo, internals, source } = forkSource();
+    const existing = join(repo, ".claude", "worktrees", "named-fork");
+    fixtureGit(repo, "worktree", "add", "-q", "-b", "named-fork", existing);
+    // The reopen reads the checkout's branch; that read waits for `go`, and
+    // says when it has been asked.
+    const started = join(root, "reopen-started");
+    const go = join(root, "reopen-go");
+    const gated = gitWhen(
+      existing,
+      () => true,
+      `touch '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done; exec git "$@"`,
+    );
+    const { argv, restore } = withTmuxOnly();
+    const daemon = listen(internals);
+    try {
+      const caller = new AbortController();
+      const sent = fetch(daemon.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fork: source.id,
+          cwd: repo,
+          worktree: { name: "named-fork", base: "main" },
+          detach: true,
+        }),
+        signal: caller.signal,
+      }).catch(() => null);
+      expect(await until(() => existsSync(started), 5_000)).toBe(true);
+      caller.abort();
+      await sent;
+      expect(await daemon.sawHangUp(3_000)).toBe(true);
+      writeFileSync(go, "");
+      await daemon.handled();
+
+      expect(argv).toHaveLength(0);
+    } finally {
+      writeFileSync(go, "");
+      daemon.stop();
+      restore();
+      gated();
     }
   });
 
