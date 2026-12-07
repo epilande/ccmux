@@ -490,6 +490,36 @@ describe("prune: a git that does not answer", () => {
     }
   });
 
+  // A scope names its repo outright, so the session lookups that bring
+  // repos into an UNSCOPED scan have nothing to add, and a scoped scan must
+  // not wait on them at all, however long their own deadline is.
+  it("does not wait on the session repo lookups for a scoped scan", async () => {
+    const hung = prunableRepo("hung");
+    const healthy = prunableRepo("healthy");
+    const { manager, internals } = createServer();
+    // Far past this test's own guard: waiting on it at all is the failure.
+    shortDeadline(internals, { repoLookup: 60_000 });
+    let restore = () => {};
+    try {
+      restore = hangGitUnder(hung.repo);
+      workingBackgroundAgent(manager, hung.repo);
+
+      const result = await within(scan(internals, scoped(healthy.repo)), 5_000);
+      expect(result).not.toBe(PENDING);
+      expect(candidatePaths(result as Scan)).toContain(
+        realpathSync(healthy.worktree),
+      );
+      const res = await within(
+        dryRun(internals, { paths: [healthy.worktree], repo: healthy.repo }),
+        5_000,
+      );
+      expect(res).not.toBe(PENDING);
+      expect((res as Response).status).toBe(200);
+    } finally {
+      restore();
+    }
+  });
+
   // Both repos are in scope (an agent sits in each main checkout), and git
   // hangs only on the hung repo's dirty check, deep in classification. That
   // repo answers nothing, and the other answers as if it were alone.

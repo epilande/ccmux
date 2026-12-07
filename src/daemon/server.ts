@@ -2594,7 +2594,14 @@ export class DaemonServer {
   ): Promise<PruneScan> {
     const [occupancy, repoRoots] = await Promise.all([
       this.locateOccupants(),
-      this.boundedSessionRepoRoots().then((sessionRoots) =>
+      // A scoped scan names its repo, and `worktreeRepoRoots` ignores the
+      // session roots when it does, so they are not looked up: a session
+      // whose git hangs would only make the scope wait for nothing. Where
+      // every session IS still gates the scope (`locateOccupants`).
+      (filter
+        ? Promise.resolve<string[]>([])
+        : this.boundedSessionRepoRoots()
+      ).then((sessionRoots) =>
         this.worktreeRepoRoots(sessionRoots, filter, cwd, this.pruneGit),
       ),
     ]);
