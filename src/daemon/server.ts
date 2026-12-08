@@ -143,6 +143,7 @@ import {
   type SessionMatches,
 } from "./transcript-search";
 import {
+  pathIsWithin,
   runPrune,
   scanRepos,
   type PRState,
@@ -154,8 +155,13 @@ import {
   fetchPrune,
   listWorktrees,
   normalizePath,
+  normalizePathAsync,
+  readRepoPlacement,
+  resolvePhysicalPath,
+  runGit,
   runMetadataGit,
   type GitRun,
+  type RepoPlacement,
 } from "./worktree-git";
 import { readWorktreeDetail } from "./worktree-detail";
 import {
@@ -291,26 +297,58 @@ function worktreeSessionsByRoot(
 
   for (const session of sessions) {
     if (session.worktreeRoot) {
-      push(session.worktreeRoot, {
-        id: session.id,
-        agentType: session.agentType,
-        status: session.status,
-        tmuxPane: session.tmuxPane,
-        tmuxTarget: session.tmuxTarget,
-        pid: session.pid ?? null,
-        // Carried, not filtered out: a background agent still has to GATE a
-        // removal when it is working. What it must never get is the SIGTERM —
-        // its pid belongs to Claude's supervisor, not to ccmux, exactly as
-        // `handleKillSession` says.
-        background: isBackgroundSession(session),
-      });
+      push(
+        session.worktreeRoot,
+        worktreeSessionOf(session, session.tmuxTarget),
+      );
     }
+    for (const { path, entry } of subagentWorktreeSessions(
+      session,
+      session.tmuxTarget,
+    )) {
+      push(path, entry);
+    }
+  }
+  return byWorktree;
+}
 
-    // `session.subagents` only ever holds live ones — `updateSubagent` drops
-    // an entry the moment it goes idle — so no status filter is needed here.
-    for (const subagent of session.subagents) {
-      if (!subagent.worktreePath) continue;
-      push(subagent.worktreePath, {
+/** A session as the worktree scans count it. */
+function worktreeSessionOf(
+  session: Readonly<Session>,
+  tmuxTarget: string | null,
+): WorktreeSession {
+  return {
+    id: session.id,
+    agentType: session.agentType,
+    status: session.status,
+    tmuxPane: session.tmuxPane,
+    tmuxTarget,
+    pid: session.pid ?? null,
+    // Carried, not filtered out: a background agent still has to GATE a
+    // removal when it is working. What it must never get is the SIGTERM —
+    // its pid belongs to Claude's supervisor, not to ccmux, exactly as
+    // `handleKillSession` says.
+    background: isBackgroundSession(session),
+  };
+}
+
+/**
+ * A session's live subagents that work in a worktree of their own, each as
+ * a SYNTHETIC entry under its parent (see {@link worktreeSessionsByRoot}),
+ * with the worktree it is in.
+ */
+function subagentWorktreeSessions(
+  session: Readonly<Session>,
+  tmuxTarget: string | null,
+): Array<{ path: string; entry: WorktreeSession }> {
+  const entries: Array<{ path: string; entry: WorktreeSession }> = [];
+  // `session.subagents` only ever holds live ones — `updateSubagent` drops
+  // an entry the moment it goes idle — so no status filter is needed here.
+  for (const subagent of session.subagents) {
+    if (!subagent.worktreePath) continue;
+    entries.push({
+      path: subagent.worktreePath,
+      entry: {
         // Namespaced under the parent so it can never collide with a real
         // session id, and so the row says which orchestrator owns it.
         id: `${session.id}:${subagent.agentId}`,
@@ -320,7 +358,7 @@ function worktreeSessionsByRoot(
         // orchestrator is the only thing at that keyboard a human can talk
         // to. Jumping to a teammate's worktree row should land there.
         tmuxPane: session.tmuxPane,
-        tmuxTarget: session.tmuxTarget,
+        tmuxTarget,
         // No pid, and `background` for the same reason the Claude
         // background rows carry it: this must GATE a removal while it works,
         // and must never be signalled. The pid it would be signalled by
@@ -328,10 +366,59 @@ function worktreeSessionsByRoot(
         // orchestrator to clean up a worktree.
         pid: null,
         background: true,
-      });
-    }
+      },
+    });
   }
-  return byWorktree;
+  return entries;
+}
+
+/** A fork's shared deadline: each `group` is one set of reads under it. */
+interface ForkBudget {
+  group: () => ForkReads;
+}
+
+/** One set of a fork's reads under its shared deadline (`forkBudget`). */
+interface ForkReads {
+  git: GitRun;
+  /** `promise`, or null (and timed out) once the deadline passes. */
+  within: <T>(promise: Promise<T>) => Promise<T | null>;
+  timedOut: () => boolean;
+}
+
+const FORK_BASE_ADVICE =
+  `Pass '--base <ref>' to choose the start point yourself, or fork again ` +
+  `once the source checkout can be read.`;
+
+/** What `readGitInfo` asks `git -C <cwd>`: one line per argument. */
+const GIT_INFO_ARGS = [
+  "rev-parse",
+  "--path-format=absolute",
+  "--abbrev-ref",
+  "HEAD",
+  "--show-toplevel",
+  "--git-dir",
+  "--git-common-dir",
+];
+
+/** The answer to a request whose caller has hung up: nobody reads it. */
+function callerGone(headers: Record<string, string>): Response {
+  return new Response(null, { status: 499, headers });
+}
+
+/** `promise`'s value, or null if it has not settled within `ms`. */
+async function settleWithin<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -454,6 +541,15 @@ const PR_SWEEP_INTERVAL_MS = 2 * 60_000;
  * remote in the last minute is not a case the list needs to catch instantly.
  */
 const WORKTREE_FETCH_TTL_MS = 60_000;
+
+/**
+ * Seconds a prune request may take before the server drops its connection,
+ * in place of the server-wide `idleTimeout` (30s), which Bun applies to a
+ * handler that has not answered yet as well as to an idle socket. A scan's
+ * worst case under `pruneDeadlines` is just past that, and a removal stops
+ * agents and waits for them to exit on top of its own scan.
+ */
+const PRUNE_REQUEST_TIMEOUT_S = 90;
 
 /**
  * How long one repo's open-PR or open-issue list is served from cache.
@@ -785,6 +881,41 @@ export class DaemonServer {
   }
 
   private worktreeFetchedAt = new Map<string, number>();
+  /** Each repo's `git fetch --prune` while it runs, keyed like
+   *  `worktreeFetchedAt`. Never killed, so never started twice. */
+  private worktreeFetchInflight = new Map<string, Promise<boolean>>();
+  /**
+   * How long each step of a prune scan waits before it fails closed. Fields
+   * rather than constants so a test can watch a hang in milliseconds.
+   */
+  //
+  // The steps run as locate/repoLookup (side by side), then fetch, then the
+  // repo roots, then the repos (side by side), so the worst case is about
+  // 3 + 8 + 2 + 20 = 33s. That has to fit the request's own timeout
+  // (`PRUNE_REQUEST_TIMEOUT_S`) and the Worktrees panel's 60s
+  // `SCAN_TIMEOUT_MS`, or a hang in one repo would cost the caller every
+  // other repo's answer too.
+  private pruneDeadlines = {
+    /** Resolving one session's directory on disk. */
+    locate: 2_000,
+    /** git naming the repo a session is in, to bring that repo into scope. */
+    repoLookup: 3_000,
+    /** Any one read-only git call of the scan itself, killed past it. */
+    git: 10_000,
+    /** Waiting on `git fetch --prune`, which writes refs and is never killed. */
+    fetch: 8_000,
+    /** One repo's whole classification, abandoned past it. */
+    repo: 20_000,
+  };
+  /** Every git read the prune scan makes, each bounded. */
+  private readonly pruneGit: GitRun = (cwd, args) =>
+    runGit(cwd, args, this.pruneDeadlines.git);
+  /**
+   * One budget for every git read a fork makes of its source checkout. The
+   * picker waits 15s for a fork, so this leaves it time to receive the
+   * refusal and the creation that follows. A field so tests can shorten it.
+   */
+  private forkSourceBudgetMs = 8_000;
   /** Share overlapping header reads; completed counts are not cached. */
   private worktreeCountsInflight = new Map<
     string,
@@ -1111,18 +1242,7 @@ export class DaemonServer {
    */
   private async readGitInfo(cwd: string): Promise<GitInfo> {
     const proc = Bun.spawn(
-      [
-        "git",
-        "-C",
-        cwd,
-        "rev-parse",
-        "--path-format=absolute",
-        "--abbrev-ref",
-        "HEAD",
-        "--show-toplevel",
-        "--git-dir",
-        "--git-common-dir",
-      ],
+      ["git", "-C", cwd, ...GIT_INFO_ARGS],
       // stderr is never read, so don't pay for a pipe on this path.
       { stdout: "pipe", stderr: "ignore" },
     );
@@ -1130,6 +1250,12 @@ export class DaemonServer {
       new Response(proc.stdout).text(),
       proc.exited,
     ]);
+    return this.parseGitInfo(cwd, exitCode, stdout);
+  }
+
+  /** `readGitInfo`'s reading of git's answer, shared with the fork's bounded
+   *  lookup (`forkGitInfo`) so the two can never disagree about a cwd. */
+  private parseGitInfo(cwd: string, exitCode: number, stdout: string): GitInfo {
     const lines = stdout
       .trim()
       .split("\n")
@@ -1830,10 +1956,12 @@ export class DaemonServer {
     }
 
     if (path === "/worktrees/prune-candidates" && req.method === "GET") {
+      this.server?.timeout(req, PRUNE_REQUEST_TIMEOUT_S);
       return await this.handlePruneCandidates(url, corsHeaders);
     }
 
     if (path === "/worktrees/prune" && req.method === "POST") {
+      this.server?.timeout(req, PRUNE_REQUEST_TIMEOUT_S);
       return await this.handlePruneWorktrees(req, corsHeaders);
     }
 
@@ -2111,8 +2239,11 @@ export class DaemonServer {
    * no working tree to inspect), so what surfaces is a repo group named after
    * the bare directory holding its worktrees.
    */
-  private async resolveMainRepoRoot(dir: string): Promise<string | null> {
-    const entries = await listWorktrees(dir);
+  private async resolveMainRepoRoot(
+    dir: string,
+    git?: GitRun,
+  ): Promise<string | null> {
+    const entries = await listWorktrees(dir, git);
     const main = entries.find((entry) => entry.isMain);
     if (!main) return null;
     // A repo whose root IS `$HOME` is refused, the same carve-out
@@ -2128,9 +2259,25 @@ export class DaemonServer {
     // repo rather than the swallow-everything collapse above. It is also
     // barely reachable, since that layout leaves no `.git` at `$HOME` for git
     // to discover from a plain cwd.
-    return normalizePath(main.path) === normalizePath(this.homeDir)
-      ? null
-      : main.path;
+    const [root, home] = await Promise.all([
+      this.boundedNormalize(main.path),
+      this.boundedNormalize(this.homeDir),
+    ]);
+    return root === home ? null : main.path;
+  }
+
+  /**
+   * `normalizePath` for the worktree surfaces, without blocking the thread:
+   * a path on a mount that stopped answering keeps its own spelling once
+   * `pruneDeadlines.locate` passes, rather than freezing the daemon.
+   */
+  private async boundedNormalize(path: string): Promise<string> {
+    return (
+      (await settleWithin(
+        normalizePathAsync(path),
+        this.pruneDeadlines.locate,
+      )) ?? path
+    );
   }
 
   /**
@@ -2210,29 +2357,221 @@ export class DaemonServer {
    * makes a repo whose agents have all exited visible at all.
    */
   private async worktreeRepoRoots(
-    sessions: EnrichedSession[],
+    sessionRoots: string[],
     filter: string | null,
     cwd: string | null,
+    git?: GitRun,
   ): Promise<string[]> {
     if (filter) {
-      const resolved = await this.resolveMainRepoRoot(filter);
+      const resolved = await this.resolveMainRepoRoot(filter, git);
       return resolved ? [resolved] : [];
     }
-    const roots = this.sessionRepoRoots(sessions);
+    const roots = [...sessionRoots];
     if (cwd) {
       // A cwd outside a repo is not an error here — the caller sends whatever
       // directory it was launched from — so it silently contributes nothing.
-      const resolved = await this.resolveMainRepoRoot(cwd);
+      const resolved = await this.resolveMainRepoRoot(cwd, git);
       // De-duplicated against the session roots by realpath, not by string.
       // The same repo reached under two spellings (a symlinked home, a `/tmp`
       // that git records as `/private/tmp`) survives `scanRepos`'s own dedupe
       // as one scan, but not before each spelling has taken its own turn
       // through the fetch-TTL map here — which is a second `git fetch` per
       // window against the repo the user is standing in.
-      const seen = new Set(roots.map(normalizePath));
-      if (resolved && !seen.has(normalizePath(resolved))) roots.push(resolved);
+      if (resolved) {
+        const [seen, key] = await Promise.all([
+          Promise.all(roots.map((root) => this.boundedNormalize(root))),
+          this.boundedNormalize(resolved),
+        ]);
+        if (!seen.includes(key)) roots.push(resolved);
+      }
     }
     return roots;
+  }
+
+  /**
+   * Whether a fork with no explicit base starts from the source's own HEAD
+   * (`sameRepo`: the source is in the destination's repository) or from the
+   * destination's default (git positively places the source in another
+   * repository, or in none), or a refusal when git cannot tell.
+   */
+  private forkPlacement(
+    sourceCwd: string,
+    [source, destination]: [RepoPlacement, RepoPlacement],
+  ): { ok: true; sameRepo: boolean } | { ok: false; error: string } {
+    if (source.kind === "unknown" || destination.kind === "unknown") {
+      const reason =
+        source.kind === "unknown"
+          ? source.reason
+          : destination.kind === "unknown"
+            ? destination.reason
+            : "";
+      return {
+        ok: false,
+        error:
+          `Cannot tell which repository the fork's source checkout ` +
+          `(${sourceCwd}) is in: ${reason}. Forking would start from this ` +
+          `repository's default branch and leave out the commits the ` +
+          `conversation was written against. ${FORK_BASE_ADVICE}`,
+      };
+    }
+    // Another repository's branch is not a ref this one can cut from.
+    const sameRepo =
+      source.kind === "repo" &&
+      destination.kind === "repo" &&
+      source.commonDir === destination.commonDir;
+    return { ok: true, sameRepo };
+  }
+
+  /**
+   * The deadline every read a fork needs runs under, from the destination's
+   * own lookup to the source's HEAD, started when the fork is. Each `group`
+   * is one set of reads with its own record of whether it ran out, because
+   * a read the fork turns out not to need must not refuse it: a slow HEAD is
+   * no reason to refuse a fork whose base is the destination's default.
+   */
+  private forkBudget(): ForkBudget {
+    const deadline = Date.now() + this.forkSourceBudgetMs;
+    const left = () => deadline - Date.now();
+    const group = (): ForkReads => {
+      let timedOut = false;
+      const git: GitRun = async (cwd, args) => {
+        const ms = left();
+        if (ms <= 0) {
+          timedOut = true;
+          return {
+            exitCode: 124,
+            stdout: "",
+            stderr: "the fork's budget ran out",
+            timedOut: true,
+          };
+        }
+        const res = await runGit(cwd, args, ms);
+        if (res.timedOut) timedOut = true;
+        return res;
+      };
+      const within = async <T>(promise: Promise<T>): Promise<T | null> => {
+        const ms = left();
+        const answer = ms > 0 ? await settleWithin(promise, ms) : null;
+        if (answer === null) timedOut = true;
+        return answer;
+      };
+      return { git, within, timedOut: () => timedOut };
+    };
+    return { group };
+  }
+
+  /**
+   * Git's answer for a fork's destination, inside the fork's budget: the
+   * cached one while it is fresh, else a bounded read of its own. The
+   * picker sends no cwd, so this is the SOURCE's checkout, and the unbounded
+   * display lookup a cold or expired cache would start is exactly what a
+   * hung source would hold the fork behind.
+   */
+  private async forkGitInfo(
+    cwd: string,
+    reads: ForkReads,
+  ): Promise<GitInfo | null> {
+    const cached = this.gitInfoCache.get(cwd);
+    if (cached && cached.expiresAt > Date.now()) return cached.info;
+    const res = await reads.git(cwd, GIT_INFO_ARGS);
+    if (res.timedOut) return null;
+    return this.parseGitInfo(cwd, res.exitCode, res.stdout);
+  }
+
+  /** The timeout refusal every fork read shares, naming the checkout. */
+  private forkTimedOut(
+    checkout: string,
+    headers: Record<string, string>,
+  ): Response {
+    return Response.json(
+      {
+        error:
+          `git did not answer for the fork's source checkout (${checkout}) ` +
+          `within ${this.forkSourceBudgetMs}ms. Pass a name ('--worktree <name>') ` +
+          `and '--base <ref>' to fork without reading it, or try again once ` +
+          `the source checkout answers.`,
+      },
+      { status: 400, headers },
+    );
+  }
+
+  /**
+   * The repos the live sessions are in, as far as git says within
+   * `pruneDeadlines.repoLookup`. A session whose git has not answered by then
+   * brings no repo into scope, which only narrows what can be offered: where
+   * it IS still gates every repo that is scanned (`locateOccupants`).
+   */
+  private async boundedSessionRepoRoots(): Promise<string[]> {
+    const paneCache = this.getPaneCache();
+    const cwds = new Set(
+      this.sessionManager
+        .getSessions()
+        .map((session) => this.effectiveCwd(session, paneCache)),
+    );
+    const answers = await Promise.all(
+      [...cwds].map((cwd) =>
+        settleWithin(this.getGitInfo(cwd), this.pruneDeadlines.repoLookup),
+      ),
+    );
+    return [...new Set(answers.flatMap((info) => info?.mainRepoRoot ?? []))];
+  }
+
+  /**
+   * Where every live session, and every subagent in a worktree of its own,
+   * physically is: the prune gate's occupancy, by the directories themselves
+   * and never by git's answer for them.
+   *
+   * git's answer is not evidence of where a session is NOT. It is null for a
+   * directory that has been deleted, though the session is still inside the
+   * worktree that held it, and a git that hangs gives none at all. A path is
+   * evidence: an agent whose `build/` was deleted from under a symlink to a
+   * worktree is placed in that worktree by `resolvePhysicalPath`, and held
+   * there.
+   *
+   * A session that cannot be placed at all (a loop, a mount that does not
+   * answer, a path that is not absolute) is `unlocated`, and holds every
+   * worktree in every repo: nothing can be proved free of it.
+   */
+  private async locateOccupants(): Promise<{
+    sessionsFor: (worktree: string) => WorktreeSession[];
+    unlocated: string | null;
+  }> {
+    const paneCache = this.getPaneCache();
+    const occupants = this.sessionManager.getSessions().flatMap((session) => {
+      const pane = session.tmuxPane ? paneCache.get(session.tmuxPane) : null;
+      const target = pane?.target ?? null;
+      return [
+        {
+          dir: this.effectiveCwd(session, paneCache),
+          entry: worktreeSessionOf(session, target),
+        },
+        ...subagentWorktreeSessions(session, target).map(({ path, entry }) => ({
+          dir: path,
+          entry,
+        })),
+      ];
+    });
+    const located = await Promise.all(
+      occupants.map(async (occupant) => ({
+        ...occupant,
+        at: await resolvePhysicalPath(occupant.dir, this.pruneDeadlines.locate),
+      })),
+    );
+    let unlocated: string | null = null;
+    for (const { entry, at } of located) {
+      if (at.known) continue;
+      unlocated =
+        `cannot tell where ${entry.agentType} ${entry.id} is (${at.reason}), ` +
+        `so nothing is offered for removal until it can be placed`;
+      break;
+    }
+    return {
+      sessionsFor: (worktree) =>
+        located.flatMap(({ entry, at }) =>
+          at.known && pathIsWithin(worktree, at.path) ? [entry] : [],
+        ),
+      unlocated,
+    };
   }
 
   /**
@@ -2242,35 +2581,68 @@ export class DaemonServer {
    * into a locally visible `[gone]`) is run here rather than inside the scan
    * so it can be rate-limited: opening the prune surface twice in a row
    * should not pay for the network twice.
+   *
+   * Nothing here waits on git without a bound (`pruneDeadlines`), and a
+   * bound that passes only ever takes something OFF the list: a repo whose
+   * git hangs offers nothing, and holds up no other repo. Which worktrees a
+   * session holds is decided by where it physically is, not by git
+   * (`locateOccupants`).
    */
   private async scanPruneCandidates(
     filter: string | null,
     cwd: string | null,
   ): Promise<PruneScan> {
-    // Enriched ONCE and shared. Enrichment spawns git per distinct cwd, so
-    // doing it separately for the repo list and the session map paid for the
-    // whole thing twice on every scan.
-    const sessions = await this.enrichSessions(
-      this.sessionManager.getSessions(),
-    );
-    const repoRoots = await this.worktreeRepoRoots(sessions, filter, cwd);
-    const byWorktree = worktreeSessionsByRoot(sessions);
+    const [occupancy, repoRoots] = await Promise.all([
+      this.locateOccupants(),
+      // A scoped scan names its repo, and `worktreeRepoRoots` ignores the
+      // session roots when it does, so they are not looked up: a session
+      // whose git hangs would only make the scope wait for nothing. Where
+      // every session IS still gates the scope (`locateOccupants`).
+      (filter
+        ? Promise.resolve<string[]>([])
+        : this.boundedSessionRepoRoots()
+      ).then((sessionRoots) =>
+        this.worktreeRepoRoots(sessionRoots, filter, cwd, this.pruneGit),
+      ),
+    ]);
 
     // Fetches run together: they are independent network calls against
     // different repos, and serializing them made the scan's fixed cost the
-    // SUM of every repo's round-trip.
+    // SUM of every repo's round-trip. Waited on for a while and no longer:
+    // a fetch writes refs, so one that hangs is left to finish rather than
+    // killed, and the scan goes ahead on the refs the repo already has.
+    //
+    // One fetch per repo at a time: a fetch still running when the freshness
+    // window ends is waited on again, never joined by a second writer. The
+    // window still gates the WAIT as it gates a start, so a hung fetch costs
+    // at most one scan per window that wait, not every scan.
     const now = Date.now();
-    const toFetch = repoRoots.filter((root) => {
+    const fetches: Promise<boolean>[] = [];
+    for (const root of repoRoots) {
       const last = this.worktreeFetchedAt.get(root) ?? 0;
-      if (now - last < WORKTREE_FETCH_TTL_MS) return false;
+      if (now - last < WORKTREE_FETCH_TTL_MS) continue;
       this.worktreeFetchedAt.set(root, now);
-      return true;
-    });
-    await Promise.all(toFetch.map((root) => fetchPrune(root)));
+      const running = this.worktreeFetchInflight.get(root);
+      if (running) {
+        fetches.push(running);
+        continue;
+      }
+      const started = fetchPrune(root).finally(() => {
+        this.worktreeFetchInflight.delete(root);
+      });
+      this.worktreeFetchInflight.set(root, started);
+      fetches.push(started);
+    }
+    await settleWithin(Promise.all(fetches), this.pruneDeadlines.fetch);
 
     return scanRepos(repoRoots, {
       skipFetch: true,
-      sessionsFor: (path) => byWorktree.get(path) ?? [],
+      git: this.pruneGit,
+      repoDeadlineMs: this.pruneDeadlines.repo,
+      pathDeadlineMs: this.pruneDeadlines.locate,
+      lookupTimeoutMs: this.pruneDeadlines.git,
+      sessionsFor: occupancy.sessionsFor,
+      unlocated: occupancy.unlocated,
       openPR: (dir, branch) => cachedOpenPR(this.prResolver.get(dir, branch)),
     });
   }
@@ -2336,7 +2708,7 @@ export class DaemonServer {
         true,
       );
       const repoRoots = await this.worktreeRepoRoots(
-        sessions,
+        this.sessionRepoRoots(sessions),
         url.searchParams.get("repo"),
         url.searchParams.get("cwd"),
       );
@@ -2375,7 +2747,7 @@ export class DaemonServer {
         this.sessionManager.getSessions(),
       );
       const repoRoots = await this.worktreeRepoRoots(
-        sessions,
+        this.sessionRepoRoots(sessions),
         url.searchParams.get("repo"),
         url.searchParams.get("cwd"),
       );
@@ -2444,7 +2816,7 @@ export class DaemonServer {
         this.sessionManager.getSessions(),
       );
       const repoRoots = await this.worktreeRepoRoots(
-        sessions,
+        this.sessionRepoRoots(sessions),
         url.searchParams.get("repo"),
         url.searchParams.get("cwd"),
       );
@@ -2644,14 +3016,18 @@ export class DaemonServer {
     // resolves an outcome by path it always found the FIRST one — so the
     // later "already gone" failures overwrote a successful run's result and
     // rendered it as a wall of errors.
-    const asPaths = (value: unknown): string[] => {
+    //
+    // Resolved without blocking the thread (`boundedNormalize`): these are
+    // the caller's paths, and one on a mount that stopped answering must not
+    // freeze the daemon. A path that does not resolve in time keeps its own
+    // spelling, which at worst matches no candidate and answers 409.
+    const asPaths = async (value: unknown): Promise<string[]> => {
       if (!Array.isArray(value)) return [];
-      const seen = new Set<string>();
-      for (const v of value) {
-        if (typeof v !== "string") continue;
-        seen.add(normalizePath(v));
-      }
-      return [...seen];
+      const spelled = value.filter((v): v is string => typeof v === "string");
+      const resolved = await Promise.all(
+        spelled.map((v) => this.boundedNormalize(v)),
+      );
+      return [...new Set(resolved)];
     };
     // O7: reject an over-cap list outright rather than silently truncating.
     // Checked on the RAW array length, before `asPaths` dedupes or
@@ -2682,9 +3058,11 @@ export class DaemonServer {
     );
     if (allowEndIdleCapError) return allowEndIdleCapError;
 
-    const paths = asPaths(body.paths);
-    const allowDirty = asPaths(body.allowDirty);
-    const allowEndIdle = asPaths(body.allowEndIdle);
+    const [paths, allowDirty, allowEndIdle] = await Promise.all([
+      asPaths(body.paths),
+      asPaths(body.allowDirty),
+      asPaths(body.allowEndIdle),
+    ]);
     const cleanState = body.cleanState === true;
 
     // Validated the same way the spawn endpoint validates its own pane ids: a
@@ -2715,14 +3093,20 @@ export class DaemonServer {
         typeof body.cwd === "string" ? body.cwd : null,
       );
       const byPath = new Map<string, PruneCandidate>();
-      for (const candidate of scan.candidates) {
-        byPath.set(normalizePath(candidate.path), candidate);
-      }
+      const candidateKeys = await Promise.all(
+        scan.candidates.map((candidate) =>
+          this.boundedNormalize(candidate.path),
+        ),
+      );
+      scan.candidates.forEach((candidate, i) => {
+        byPath.set(candidateKeys[i], candidate);
+      });
 
       const selected: PruneCandidate[] = [];
       const unknown: string[] = [];
       for (const path of paths) {
-        const candidate = byPath.get(normalizePath(path));
+        // Already resolved by `asPaths`.
+        const candidate = byPath.get(path);
         if (candidate) selected.push(candidate);
         else unknown.push(path);
       }
@@ -2740,13 +3124,14 @@ export class DaemonServer {
       const result = await runPrune(selected, {
         dryRun: body.dryRun === true,
         cleanOrphanState: cleanState,
-        // Normalized on both sides: a candidate's path comes from git already
-        // resolved through symlinks, so an opt-in echoed back through a client
-        // still matches the candidate it was granted for.
-        allowDirtyPaths: allowDirty.map(normalizePath),
+        // Normalized on both sides (`asPaths` resolved these): a candidate's
+        // path comes from git already resolved through symlinks, so an
+        // opt-in echoed back through a client still matches the candidate it
+        // was granted for.
+        allowDirtyPaths: allowDirty,
         // The second opt-in, on its own axis: the paths whose idle agent
         // sessions the caller agreed to end. Normalized like the dirty list.
-        allowEndIdlePaths: allowEndIdle.map(normalizePath),
+        allowEndIdlePaths: allowEndIdle,
         // Read at the moment of removal, not from the scan. The candidate's
         // sessions were idle when they were listed, and the confirmation that
         // followed took as long as a user takes; an agent that went back to
@@ -2772,7 +3157,9 @@ export class DaemonServer {
                 status: session.status,
                 pid: session.pid,
                 tmuxPane: session.tmuxPane,
-                cwd: session.cwd,
+                // Where its pane is now, else its own cwd: the same place
+                // the scan placed it by, so the two judge one location.
+                cwd: this.effectiveCwd(session, this.getPaneCache()),
               }
             : undefined;
         },
@@ -4920,26 +5307,43 @@ export class DaemonServer {
   private async forkDestinationProblem(
     session: Session,
     cwd: string,
-  ): Promise<string | null> {
-    if (resolve(cwd) === resolve(session.cwd)) return null;
+    // The fork's budget, started only when the repositories have to be
+    // looked up: both lookups are git reads a hung checkout could hold, and
+    // on a cold cache the display lookup would wait unbounded.
+    budgetedReads: () => ForkReads,
+  ): Promise<{ problem: string | null; destination?: GitInfo }> {
+    if (resolve(cwd) === resolve(session.cwd)) return { problem: null };
+    const reads = budgetedReads();
     const [destination, source] = await Promise.all([
-      this.getGitInfo(cwd),
-      this.getGitInfo(session.cwd),
+      this.forkGitInfo(cwd, reads),
+      this.forkGitInfo(session.cwd, reads),
     ]);
+    if (!destination || !source) {
+      const silent = !source ? session.cwd : cwd;
+      return {
+        problem:
+          `git did not answer for ${silent} within ${this.forkSourceBudgetMs}ms, so ` +
+          `whether ${cwd} is in the source session's repository cannot be checked, and ` +
+          `'agents.${session.agentType}.forkCommand' resumes by session id, which only ` +
+          `works there. Fork into the source's own directory (${session.cwd}), or try ` +
+          `again once ${silent} answers.`,
+      };
+    }
     if (
       destination.mainRepoRoot !== null &&
       destination.mainRepoRoot === source.mainRepoRoot
     ) {
-      return null;
+      return { problem: null, destination };
     }
-    return (
-      `Cannot fork ${session.agentType} into ${cwd}: ` +
-      `'agents.${session.agentType}.forkCommand' resumes by session id, which the agent ` +
-      `resolves against the source session's repository (${session.cwd}), so the fork would ` +
-      `come up in a pane with no conversation. Fork into a directory in that repository, or ` +
-      `set that template to the transcript-path form ("{bin} --resume '{path}' --fork-session"), ` +
-      `which resumes from anywhere.`
-    );
+    return {
+      problem:
+        `Cannot fork ${session.agentType} into ${cwd}: ` +
+        `'agents.${session.agentType}.forkCommand' resumes by session id, which the agent ` +
+        `resolves against the source session's repository (${session.cwd}), so the fork would ` +
+        `come up in a pane with no conversation. Fork into a directory in that repository, or ` +
+        `set that template to the transcript-path form ("{bin} --resume '{path}' --fork-session"), ` +
+        `which resumes from anywhere.`,
+    };
   }
 
   /**
@@ -5252,14 +5656,30 @@ export class DaemonServer {
     // its destination is checked here: before the worktree and the pane, and
     // after the agent whose template decides whether the question applies at
     // all. A `{path}` fork is destination-independent and skips this.
+    //
+    // A fork's budget starts at its FIRST git lookup, whichever that is:
+    // this check's, when it has to look the repositories up, else the
+    // destination's in the worktree block below. Started lazily, so the
+    // tmux placement probe and anything else in between spends none of it.
+    let forkBudget: ForkBudget | null = null;
+    const startForkBudget = (): ForkBudget =>
+      (forkBudget ??= this.forkBudget());
+    /** The destination git answer this check read, so the worktree block
+     *  reads it once for the request rather than twice. */
+    let checkedDestination: GitInfo | undefined;
     if (forkSource && forkResumesByIdAlone(agent)) {
-      const problem = await this.forkDestinationProblem(
+      const checked = await this.forkDestinationProblem(
         forkSource.session,
         cwd,
+        () => startForkBudget().group(),
       );
-      if (problem) {
-        return Response.json({ error: problem }, { status: 400, headers });
+      if (checked.problem) {
+        return Response.json(
+          { error: checked.problem },
+          { status: 400, headers },
+        );
       }
+      checkedDestination = checked.destination;
     }
 
     // Resolving the PR or issue HERE, before the command is built, is what
@@ -5449,7 +5869,20 @@ export class DaemonServer {
           { status: 400, headers },
         );
       }
-      const gitInfo = await this.getGitInfo(cwd);
+      // Inside the fork's budget (started above, before the id-form check):
+      // the picker sends no cwd, so this lookup is the SOURCE's checkout,
+      // and a hung one must still get its refusal to the caller in time.
+      let gitInfo: GitInfo;
+      if (forkSource) {
+        // Already read, inside the budget, by the id-form check above.
+        const answer =
+          checkedDestination ??
+          (await this.forkGitInfo(cwd, startForkBudget().group()));
+        if (!answer) return this.forkTimedOut(cwd, headers);
+        gitInfo = answer;
+      } else {
+        gitInfo = await this.getGitInfo(cwd);
+      }
       if (!gitInfo.mainRepoRoot) {
         return Response.json(
           { error: `Not inside a git repository: ${cwd}` },
@@ -5479,14 +5912,77 @@ export class DaemonServer {
       // `{path}` fork accepts any destination, and another repo's branch is
       // not a ref this one can cut from. The NAME is a label, so it travels
       // either way.
+      //
+      // Which repository the source is in is read fresh from git, never from
+      // the display cache, and an answer git cannot give is a refusal: a
+      // fork whose source could not be read would otherwise pass for one
+      // from another repository and quietly start from the destination's
+      // default branch, without every commit it was written against.
+      //
+      // Nothing is read from the source that the request already supplies:
+      // with a name and a base both given, the source's git is never asked,
+      // so one that hangs costs the fork nothing. What IS read shares one
+      // budget (`forkSourceBudgetMs`), sized to leave time to answer inside
+      // the picker's 15s, so a source whose git hangs gets its refusal to
+      // the caller rather than a dropped connection.
       let derivedName: string | undefined;
       if (forkSource) {
-        const head = await readCheckoutHead(forkSource.session.cwd);
-        if (head) {
-          derivedName = slugForFork(head.label) || undefined;
-          if (creation.base === undefined) {
-            const sourceGit = await this.getGitInfo(forkSource.session.cwd);
-            if (sourceGit.mainRepoRoot === mainRepoRoot) {
+        const sourceCwd = forkSource.session.cwd;
+        const needsName =
+          creation.name === undefined || creation.name.trim() === "";
+        const needsBase = creation.base === undefined;
+        if (needsName || needsBase) {
+          // Started by the destination lookup above at the latest.
+          const budget = startForkBudget();
+          // Placement decides whether HEAD is needed at all: a source git
+          // places in ANOTHER repository starts from the destination's
+          // default, so with a name given, its HEAD is never waited for.
+          // HEAD is still read alongside, to save a round trip when it IS
+          // needed; its own group's timeout only counts if it is awaited.
+          const headReads = budget.group();
+          const headRead = readCheckoutHead(sourceCwd, headReads.git);
+          headRead.catch(() => {});
+          let sameRepo = false;
+          if (needsBase) {
+            const placeReads = budget.group();
+            const canonical = (path: string) =>
+              placeReads.within(normalizePathAsync(path));
+            const placements = await Promise.all([
+              readRepoPlacement(sourceCwd, placeReads.git, canonical),
+              readRepoPlacement(mainRepoRoot, placeReads.git, canonical),
+            ]);
+            if (placeReads.timedOut()) {
+              return this.forkTimedOut(sourceCwd, headers);
+            }
+            const placed = this.forkPlacement(sourceCwd, placements);
+            if (!placed.ok) {
+              return Response.json(
+                { error: placed.error },
+                { status: 400, headers },
+              );
+            }
+            sameRepo = placed.sameRepo;
+          }
+          if (needsName || sameRepo) {
+            const head = await headRead;
+            // Before anything reads a null HEAD as "no commits yet": a
+            // source that did not answer is a different refusal, with its
+            // own cure.
+            if (headReads.timedOut()) {
+              return this.forkTimedOut(sourceCwd, headers);
+            }
+            if (head) derivedName = slugForFork(head.label) || undefined;
+            if (sameRepo) {
+              if (!head) {
+                return Response.json(
+                  {
+                    error:
+                      `Cannot read the HEAD of the fork's source checkout (${sourceCwd}), ` +
+                      `so the fork cannot start from it. ${FORK_BASE_ADVICE}`,
+                  },
+                  { status: 400, headers },
+                );
+              }
               creation.base = head.ref;
             }
           }
@@ -5668,6 +6164,11 @@ export class DaemonServer {
         };
       };
 
+      // The first side effect is next. A caller that hung up while the
+      // source was being read (or anything above was waiting) gets nothing
+      // made on its behalf.
+      if (req.signal.aborted) return callerGone(headers);
+
       if (withChanges) {
         // The preflight above refuses known occupied names before setup. The
         // move repeats the guard after creation because another spawn may
@@ -5754,9 +6255,12 @@ export class DaemonServer {
                 }
               : {}),
           },
-          { layout },
+          // The request's own signal: it may wait for the repo lock behind
+          // another spawn, and a caller that leaves meanwhile gets nothing.
+          { layout, signal: req.signal },
         );
         if (!created.ok) {
+          if (req.signal.aborted) return callerGone(headers);
           return Response.json(
             { error: created.error },
             { status: 400, headers },
@@ -5853,6 +6357,14 @@ export class DaemonServer {
         status: 500,
         headers,
       });
+    }
+
+    // Without a worktree, or with one that was only REOPENED (nothing was
+    // written for it), the pane is the first side effect, so a caller that
+    // has left gets none. A worktree this request created exists by now,
+    // and the agent it was made for still starts in it.
+    if ((!worktreeInfo || !worktreeInfo.created) && req.signal.aborted) {
+      return callerGone(headers);
     }
 
     // Create tmux pane

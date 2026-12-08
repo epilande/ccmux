@@ -40,11 +40,16 @@ import {
   isMergedInto,
   listWorktrees,
   normalizePath,
+  normalizePathAsync,
+  pathExists,
   readAdminDir,
   readSymlinkDirectories,
+  readSymlinkDirectoriesAsync,
   readDirtyState,
+  readPipe,
   readUpstreamStates,
   resolveBaseRefs,
+  resolvePhysicalPath,
   runGit,
   type GitRun,
   type RemoteHosting,
@@ -117,7 +122,18 @@ export type PRStateLookup = (
   cwd: string,
   branch: string,
   hosting?: RemoteHostingLookup,
+  options?: PRLookupOptions,
 ) => Promise<PRLookupResult>;
+
+/** How a scan bounds the subprocesses one PR lookup starts. */
+export interface PRLookupOptions {
+  /** The scan's own git runner, for the branch-tip read. */
+  git?: GitRun;
+  /** Aborted when the scan is abandoned: a `gh` still running is killed. */
+  signal?: AbortSignal;
+  /** How long `gh` may run before it is killed. */
+  timeoutMs?: number;
+}
 
 /** A session living in a worktree, as the prune surfaces need to see it. */
 export interface WorktreeSession {
@@ -380,7 +396,12 @@ export const ghPRStateLookup: PRStateLookup = async (
   cwd,
   branch,
   hostingLookup,
+  options = {},
 ) => {
+  const { signal, timeoutMs } = options;
+  if (signal?.aborted) {
+    return { ok: false, error: "the scan was abandoned before gh was asked" };
+  }
   /**
    * A gh failure in a repo with NO remotes is not a missing answer: a PR has
    * nowhere to live there, so the worktree stays classifiable. Every other
@@ -430,12 +451,54 @@ export const ghPRStateLookup: PRStateLookup = async (
       // a stub `gh` on PATH and this function stays untestable.
       { cwd, stdout: "pipe", stderr: "ignore", env: { ...process.env } },
     );
-    const exitCode = await proc.exited;
+    // Killed rather than left behind: a scan that has given up on this repo
+    // (the signal) or a `gh` past its own bound must not outlive the answer
+    // it was started for. Read-only, so a kill loses nothing.
+    //
+    // The bound covers the OUTPUT as well as the exit, read together: a
+    // `gh` can exit while a child it left behind still holds stdout open,
+    // and a read awaited after the exit would then outlive both bounds.
+    // Stopping cancels the reader as well as killing the process, as the
+    // bounded git runner does (`readPipe`).
+    let stopped: string | null = null;
+    const reading = new AbortController();
+    const stop = (why: string) => () => {
+      stopped ??= why;
+      reading.abort();
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    };
+    const onAbort = stop("the scan was abandoned while gh was running");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(
+            stop(`gh did not answer within ${timeoutMs}ms`),
+            timeoutMs,
+          );
+    let exitCode: number;
+    let output: string;
+    try {
+      [exitCode, output] = await Promise.all([
+        proc.exited,
+        readPipe(proc.stdout, reading.signal),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    // Not `failed()`: that asks git about the remotes, which an abandoned
+    // scan must not start either.
+    if (stopped) return { ok: false, error: stopped };
     if (exitCode !== 0) return failed(`gh pr list exited ${exitCode}`);
 
     let rows: GhPRRow[];
     try {
-      rows = (await new Response(proc.stdout).json()) as GhPRRow[];
+      rows = JSON.parse(output) as GhPRRow[];
     } catch (err) {
       return failed(
         `gh pr list did not return valid JSON: ${errorMessage(err)}`,
@@ -448,7 +511,7 @@ export const ghPRStateLookup: PRStateLookup = async (
     // `refs/heads/` qualified for the same reason as `isMergedInto`: a tag
     // sharing the branch name outranks the branch in git's disambiguation,
     // and this SHA is what proves the PR belongs to this branch.
-    const tip = await runGit(cwd, [
+    const tip = await (options.git ?? runGit)(cwd, [
       "rev-parse",
       "--verify",
       `refs/heads/${branch}^{commit}`,
@@ -472,6 +535,31 @@ export interface ScanDeps {
    * Supplied by the daemon, which is the only thing that knows.
    */
   sessionsFor?: (worktreePath: string) => WorktreeSession[];
+  /**
+   * Set when some live session could not be placed anywhere: the reason, which
+   * then holds EVERY worktree. A session that cannot be located cannot be
+   * ruled out of any directory, so nothing is offered while it lasts, in
+   * whatever repo the scan covers.
+   */
+  unlocated?: string | null;
+  /**
+   * How long one repo's scan may run before it is abandoned. An abandoned
+   * repo contributes nothing, which fails closed for it alone: the repos are
+   * scanned side by side, so a git hung in one never holds up another.
+   */
+  repoDeadlineMs?: number;
+  /**
+   * How long resolving one repo root on disk may take before that repo is
+   * withheld. Unbounded when unset.
+   */
+  pathDeadlineMs?: number;
+  /** How long one `gh` PR lookup may run before it is killed. */
+  lookupTimeoutMs?: number;
+  /**
+   * Aborted when the scan is abandoned. Set by {@link scanRepos} for each
+   * repo it scans; nothing new starts in that repo once it fires.
+   */
+  signal?: AbortSignal;
   /**
    * The already-known OPEN pull request for a branch, read off the daemon's
    * existing `branchPRs` cache. Lets the common busy-branch case skip the gh
@@ -627,6 +715,10 @@ export async function scanRepo(
   const entries = await listWorktrees(repoRoot, git);
   const linked = entries.filter((e) => !e.isMain && !e.bare);
   if (linked.length === 0) return { candidates, skipped, open };
+  // An abandoned scan starts nothing new, filesystem reads included, and
+  // every await is a point it may have been abandoned at. Its result is not
+  // used, so stopping here is all it takes.
+  if (deps.signal?.aborted) return { candidates, skipped, open };
 
   // One network call per repo, not per worktree: this is what turns a branch
   // deleted on GitHub into a locally visible `[gone]`.
@@ -637,8 +729,13 @@ export async function scanRepo(
     readUpstreamStates(repoRoot, git),
   ]);
   const repoName = basename(repoRoot);
+  if (deps.signal?.aborted) return { candidates, skipped, open };
   // Read once per repo, not per worktree: it is the same file for all of them.
-  const setupSymlinks = readSymlinkDirectories(repoRoot);
+  const setupSymlinks = await readSymlinkDirectoriesAsync(
+    repoRoot,
+    undefined,
+    deps.signal,
+  );
   // Same reasoning, one step lazier: the remote classification is repo-level
   // too, but only the PR-lookup failure path reads it, so it is resolved on
   // first use and then shared instead of being probed per worktree.
@@ -652,16 +749,19 @@ export async function scanRepo(
     linked,
     CLASSIFY_CONCURRENCY,
     (entry) =>
-      classifyOne(entry, {
-        repoRoot,
-        repoName,
-        baseRefs,
-        upstreams,
-        setupSymlinks,
-        hosting,
-        git,
-        deps,
-      }),
+      // Not dispatched once the scan is abandoned.
+      deps.signal?.aborted
+        ? Promise.resolve<Classification>({})
+        : classifyOne(entry, {
+            repoRoot,
+            repoName,
+            baseRefs,
+            upstreams,
+            setupSymlinks,
+            hosting,
+            git,
+            deps,
+          }),
   );
   for (const result of results) {
     if (result.candidate) candidates.push(result.candidate);
@@ -671,6 +771,37 @@ export async function scanRepo(
 
   return { candidates, skipped, open };
 }
+
+/** Whether two readings of a live row describe the same idle agent in the
+ *  same place. A row that appeared or vanished between them has changed. */
+function sameLiveSession(
+  a: LiveWorktreeSession | undefined,
+  b: LiveWorktreeSession | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.status === b.status &&
+    a.pid === b.pid &&
+    a.tmuxPane === b.tmuxPane &&
+    a.cwd === b.cwd
+  );
+}
+
+function describeLiveChange(
+  was: LiveWorktreeSession | undefined,
+  now: LiveWorktreeSession | undefined,
+): string {
+  if (!now) return "disappeared";
+  if (!was) return "appeared";
+  if (now.status !== was.status) return `went ${now.status}`;
+  if (now.pid !== was.pid) return `moved to pid ${now.pid ?? "none"}`;
+  if (now.tmuxPane !== was.tmuxPane)
+    return `moved to pane ${now.tmuxPane ?? "none"}`;
+  return `moved to ${now.cwd}`;
+}
+
+/** How long `runPrune` waits to place one live session's cwd on disk. */
+const LIVE_LOCATE_TIMEOUT_MS = 2_000;
 
 /** Concurrent `gh pr list` calls per repo during classification. */
 const CLASSIFY_CONCURRENCY = 6;
@@ -740,7 +871,7 @@ async function classifyOne(
 
   // An entry git already considers stale has no working tree left to remove;
   // `git worktree prune` reclaims it, and the prune run does that anyway.
-  if (entry.prunable || !existsSync(path)) return {};
+  if (entry.prunable || !(await pathExists(path))) return {};
 
   // A lock on a LIVE worktree is a user decision ("don't touch this"), and
   // outranks every removal reason. Stale locks — the ones an interrupted
@@ -751,7 +882,17 @@ async function classifyOne(
   // Detached HEAD: no branch means no PR, no upstream and no merge to prove.
   if (!branch) return {};
 
-  const sessions = deps.sessionsFor?.(normalizePath(path)) ?? [];
+  // Ahead of the sessions found here: a session nobody can place could be
+  // in this worktree as easily as in any other.
+  if (deps.unlocated) return skip(deps.unlocated);
+
+  if (deps.signal?.aborted) return {};
+  const canonical = await normalizePathAsync(path);
+  // Asked again once the path resolves: everything past here can reach the
+  // daemon's PR cache (`openPR`), whose miss starts a `gh` lookup the scan's
+  // deadline does not cover.
+  if (deps.signal?.aborted) return {};
+  const sessions = deps.sessionsFor?.(canonical) ?? [];
   // A session that HOLDS the worktree whatever the refs or GitHub say, and
   // the three shapes it comes in:
   //
@@ -840,7 +981,12 @@ async function classifyOne(
   // either was never a candidate, gh or no gh, so it stays silent rather than
   // turning every in-flight worktree into a skip line on a broken machine.
   const lookupPR = deps.lookupPR ?? ghPRStateLookup;
-  const lookup = await lookupPR(path, branch, ctx.hosting);
+  if (deps.signal?.aborted) return {};
+  const lookup = await lookupPR(path, branch, ctx.hosting, {
+    git,
+    signal: deps.signal,
+    timeoutMs: deps.lookupTimeoutMs,
+  });
   if (!lookup.ok) {
     if (mergedLocally || upstream.gone) {
       return skip(`PR state could not be determined: ${lookup.error}`);
@@ -917,7 +1063,12 @@ async function classifyEndIdle(
   // open PR. An occupied worktree that is NOT offerable still pays nothing,
   // because it returned at the holding gate above.
   const lookupPR = deps.lookupPR ?? ghPRStateLookup;
-  const lookup = await lookupPR(path, branch, ctx.hosting);
+  if (deps.signal?.aborted) return held;
+  const lookup = await lookupPR(path, branch, ctx.hosting, {
+    git: ctx.git,
+    signal: deps.signal,
+    timeoutMs: deps.lookupTimeoutMs,
+  });
   if (!lookup.ok) return held;
 
   const pr = lookup.pr;
@@ -960,6 +1111,7 @@ async function buildCandidate(
 ): Promise<PruneCandidate> {
   const dirtyState = await readDirtyState(path, ctx.git, {
     setupSymlinks: ctx.setupSymlinks,
+    signal: ctx.deps.signal,
   });
   return {
     path,
@@ -976,25 +1128,52 @@ async function buildCandidate(
     ignoredFiles: dirtyState.ignoredFiles,
     ignoredDirs: dirtyState.ignoredDirs,
     branchDeletion: branchDeletionFor(args.reason),
-    adminDir: readAdminDir(path),
+    // Not read for a scan already abandoned: its answer is discarded.
+    adminDir: ctx.deps.signal?.aborted ? null : await readAdminDir(path),
     sessions: args.sessions,
   };
 }
 
-/** Scan several repos, de-duplicating repeated roots. */
+/**
+ * Scan several repos, de-duplicating repeated roots.
+ *
+ * Side by side rather than one after another, each under
+ * {@link ScanDeps.repoDeadlineMs} when one is given, so a repo whose git
+ * stops answering costs the others nothing. Results are still collected in
+ * `repoRoots` order.
+ */
 export async function scanRepos(
   repoRoots: string[],
   deps: ScanDeps = {},
 ): Promise<PruneScan> {
+  // Resolved without blocking the thread and under their own bound: a root
+  // on a mount that stopped answering is withheld here, before its repo's
+  // scan begins, instead of freezing every other repo's.
+  const keys = await Promise.all(
+    repoRoots.map((root) =>
+      settleWithin(normalizePathAsync(root), deps.pathDeadlineMs),
+    ),
+  );
   const seen = new Set<string>();
+  const unique = repoRoots.filter((root, i) => {
+    const key = keys[i];
+    if (key === null) {
+      console.warn(
+        `ccmux: ${root} did not resolve in time, so none of its worktrees is offered this time`,
+      );
+      return false;
+    }
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const scans = await Promise.all(
+    unique.map((root) => scanRepoWithin(root, deps)),
+  );
   const candidates: PruneCandidate[] = [];
   const skipped: PruneSkip[] = [];
   const open: PruneOpen[] = [];
-  for (const root of repoRoots) {
-    const key = normalizePath(root);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const scan = await scanRepo(root, deps);
+  for (const scan of scans) {
     candidates.push(...scan.candidates);
     skipped.push(...scan.skipped);
     open.push(...scan.open);
@@ -1005,6 +1184,89 @@ export async function scanRepos(
   );
   open.sort((a, b) => a.path.localeCompare(b.path));
   return { candidates, skipped, open };
+}
+
+/** `promise`'s value, or null once `ms` passes; unbounded without `ms`. */
+async function settleWithin<T>(
+  promise: Promise<T>,
+  ms: number | undefined,
+): Promise<T | null> {
+  if (ms === undefined) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * {@link scanRepo}, answering nothing for the repo once its git stops
+ * answering: past the repo deadline, or after ANY of its git calls timed out.
+ * A timed-out call is not an answer, and the classifiers read a failed call
+ * the safe way for their own question only (an unreadable status is dirty,
+ * a missing upstream is not gone); a whole repo whose git is hanging is not
+ * one to offer removals from at all.
+ */
+async function scanRepoWithin(
+  root: string,
+  deps: ScanDeps,
+): Promise<PruneScan> {
+  let timedOut = false;
+  // Abandons the scan: tripped at the deadline, or by the first git call
+  // that timed out, after which the scan's answer is not used anyway. From
+  // then on nothing new starts in this repo (`watched` spawns nothing,
+  // classification dispatches nothing, a running `gh` is killed); calls
+  // already running end at their own bound.
+  const abandon = new AbortController();
+  const git = deps.git ?? runGit;
+  const watched: GitRun = async (cwd, args) => {
+    if (abandon.signal.aborted) {
+      return {
+        exitCode: 124,
+        stdout: "",
+        stderr: "the scan was abandoned",
+        timedOut: true,
+      };
+    }
+    const res = await git(cwd, args);
+    if (res.timedOut) {
+      timedOut = true;
+      abandon.abort();
+    }
+    return res;
+  };
+  const scan = scanRepo(root, {
+    ...deps,
+    git: watched,
+    signal: abandon.signal,
+  });
+  // An abandoned scan still settles later; a failure then has nobody left
+  // to tell, and must not surface as an unhandled rejection.
+  scan.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    if (deps.repoDeadlineMs !== undefined) {
+      timer = setTimeout(() => {
+        abandon.abort();
+        resolve(null);
+      }, deps.repoDeadlineMs);
+    }
+  });
+  try {
+    const answer = await Promise.race([scan, late]);
+    if (answer && !timedOut) return answer;
+    console.warn(
+      `ccmux: git did not answer in time while scanning ${root} for ` +
+        `removable worktrees, so none of its worktrees is offered this time`,
+    );
+    return { candidates: [], skipped: [], open: [] };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -1027,7 +1289,7 @@ export interface OccupantPane {
  * there, never left. Both arguments must already be `normalizePath`ed — a
  * prefix test on mixed separators or a trailing slash is silently wrong.
  */
-function pathIsWithin(root: string, path: string): boolean {
+export function pathIsWithin(root: string, path: string): boolean {
   if (path === root) return true;
   return path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
@@ -1238,6 +1500,8 @@ export interface PruneOptions extends PruneDeps {
    * check alike, for callers with nothing live to ask.
    */
   liveSession?: (sessionId: string) => LiveWorktreeSession | undefined;
+  /** How long placing one live session's cwd may take. Tests only. */
+  locateTimeoutMs?: number;
 }
 
 const PROCESS_EXIT_TIMEOUT_MS = 3000;
@@ -1398,7 +1662,13 @@ async function stopSessions(
   sessions: WorktreeSession[],
   deps: PruneDeps,
   steps: PruneStep[],
-): Promise<{ closedPanes: string[]; allExited: boolean }> {
+  /**
+   * Asked right before each agent is signalled or its pane closed: a reason
+   * to stop instead, or null. Stopping one agent takes seconds, and the
+   * next one is not obliged to stay idle while it does.
+   */
+  confirm?: (session: WorktreeSession) => string | null,
+): Promise<{ closedPanes: string[]; allExited: boolean; vetoed?: string }> {
   const kill = deps.killProcess ?? defaultKill;
   const closePane = deps.closePane ?? defaultClosePane;
   const sleep = deps.sleep ?? defaultSleep;
@@ -1415,6 +1685,16 @@ async function stopSessions(
         detail: `${session.agentType} ${session.id} is supervisor-owned; not signalled`,
       });
       continue;
+    }
+    const veto =
+      confirm && (session.pid || session.tmuxPane) ? confirm(session) : null;
+    if (veto) {
+      steps.push({
+        step: "refused",
+        ok: false,
+        detail: `${veto}; it was not signalled`,
+      });
+      return { closedPanes: closed, allExited: false, vetoed: veto };
     }
     if (session.pid) {
       let alive = true;
@@ -1560,6 +1840,8 @@ export async function runPrune(
     // starts as the scan's snapshot and is replaced below by whatever the
     // live lookup says, when there is one.
     let sessionsToStop = candidate.sessions;
+    /** Re-asks the live row right before each signal, when there is one. */
+    let confirm: ((session: WorktreeSession) => string | null) | undefined;
 
     // The other consent gate, and an INDEPENDENT one: a candidate carrying
     // sessions is a worktree whose idle agents this run would end, which the
@@ -1596,8 +1878,31 @@ export async function runPrune(
       const lookup = options.liveSession;
       if (lookup) {
         const root = normalizePath(candidate.path);
-        const resolved = candidate.sessions.map((session) => {
+        const resolved: Array<{
+          session: WorktreeSession;
+          live: LiveWorktreeSession | undefined;
+        }> = [];
+        let unplaced: string | null = null;
+        /** What each row said before the placement awaits below. */
+        const before = new Map<string, LiveWorktreeSession | undefined>();
+        for (const session of candidate.sessions) {
           const live = session.background ? undefined : lookup(session.id);
+          if (!session.background) before.set(session.id, live);
+          if (!live) {
+            resolved.push({ session, live });
+            continue;
+          }
+          // Placed the way the scan placed it, by where the cwd physically
+          // is: a deleted directory spelled through a symlink into this
+          // worktree is still in it, though its string is inside nothing.
+          const at = await resolvePhysicalPath(
+            live.cwd,
+            options.locateTimeoutMs ?? LIVE_LOCATE_TIMEOUT_MS,
+          );
+          if (!at.known) {
+            unplaced = `${session.agentType} ${session.id} (${at.reason})`;
+            break;
+          }
           // A row that has MOVED OUT of this worktree is not this removal's
           // to end, whatever it is doing: its pid and its pane now describe
           // an agent somewhere else, and killing it is the exact accident the
@@ -1605,16 +1910,56 @@ export async function runPrune(
           // rather than made a refusal, because it does not hold this
           // directory any more either — and the pane the scan recorded, now
           // somebody else's or nobody's, is left for occupancy to judge.
-          if (live && !pathIsWithin(root, normalizePath(live.cwd))) {
+          if (!pathIsWithin(root, at.path)) {
             steps.push({
               step: "session moved",
               ok: true,
               detail: `${session.agentType} ${session.id} is in ${live.cwd} now, not this worktree; it is not signalled`,
             });
-            return { session, live: undefined };
+            resolved.push({ session, live: undefined });
+            continue;
           }
-          return { session, live };
-        });
+          resolved.push({ session, live });
+        }
+        // Nowhere it can be placed is not "somewhere else": it could be in
+        // this worktree, doing anything.
+        if (unplaced) {
+          outcome.error = `cannot tell where its agent is now; nothing was deleted`;
+          steps.push({
+            step: "refused",
+            ok: false,
+            detail: `cannot tell where ${unplaced} is now`,
+          });
+          continue;
+        }
+        // The placement above awaited the filesystem once per session, and
+        // the daemon did not wait with it. Every row is read again: one that
+        // went working, took another process or pane, moved or vanished in
+        // the meantime was checked as something it no longer is.
+        const drifted = [...before].find(
+          ([id, was]) => !sameLiveSession(was, lookup(id)),
+        );
+        if (drifted) {
+          const [id, was] = drifted;
+          const now = lookup(id);
+          outcome.error =
+            now && now.status !== "idle"
+              ? `its agent is ${now.status} now, not idle; nothing was deleted`
+              : "its agent changed while the removal was being checked; nothing was deleted";
+          steps.push({
+            step: "refused",
+            ok: false,
+            detail: `${id} ${describeLiveChange(was, now)} while its directory was being placed`,
+          });
+          continue;
+        }
+        confirm = (stopping) => {
+          if (!before.has(stopping.id)) return null;
+          const was = before.get(stopping.id);
+          const now = lookup(stopping.id);
+          if (sameLiveSession(was, now)) return null;
+          return `${stopping.agentType} ${stopping.id} ${describeLiveChange(was, now)} before it was stopped`;
+        };
         const busy = resolved.find(
           (entry) => entry.live !== undefined && entry.live.status !== "idle",
         );
@@ -1735,8 +2080,17 @@ export async function runPrune(
     // the previous behavior renamed and deleted the directory unconditionally
     // after the wait, so a wedged agent kept writing into the trash directory
     // right up until it was removed.
-    const shutdown = await stopSessions(sessionsToStop, options, steps);
+    const shutdown = await stopSessions(
+      sessionsToStop,
+      options,
+      steps,
+      confirm,
+    );
     outcome.panesClosed = shutdown.closedPanes;
+    if (shutdown.vetoed) {
+      outcome.error = `${shutdown.vetoed}; nothing was deleted`;
+      continue;
+    }
     if (!shutdown.allExited) {
       outcome.error =
         "its agent could not be stopped even after SIGKILL; nothing was deleted";

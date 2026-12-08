@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PICKER_PANE_TITLE, SIDEBAR_PANE_TITLE } from "../lib/config";
@@ -31,6 +32,7 @@ import {
   paneOccupants,
   runPrune,
   scanRepo,
+  scanRepos,
   selectPRForBranch,
   trashPathFor,
   type GhPRRow,
@@ -48,6 +50,7 @@ import {
   readAdminDir,
   readDirtyState,
   readSymlinkDirectories,
+  readSymlinkDirectoriesAsync,
   resolveBaseRefs,
   runGit,
   type GitRun,
@@ -687,6 +690,27 @@ describe("session gate", () => {
     expect(scan.skipped[0].reason).toBe("an agent is working here");
   });
 
+  // A session nobody could place could be in any worktree, so it holds them
+  // all, including ones its own (unknown) directory has nothing to do with.
+  it("holds every worktree while some session cannot be located", async () => {
+    const { repo, wt } = await mergedWorktree("gate-unlocated");
+
+    const scan = await scanRepo(repo, {
+      skipFetch: true,
+      lookupPR: noPR,
+      sessionsFor: () => [],
+      unlocated: "cannot tell where claude s9 is (ELOOP)",
+    });
+
+    expect(scan.candidates).toEqual([]);
+    expect(scan.skipped).toEqual([
+      expect.objectContaining({
+        path: normalizePath(wt),
+        reason: "cannot tell where claude s9 is (ELOOP)",
+      }),
+    ]);
+  });
+
   it("still classifies a worktree with no session at all", async () => {
     const { repo } = await mergedWorktree("gate-none");
 
@@ -1208,6 +1232,135 @@ describe("end-idle gate", () => {
       // Nothing holds the directory any more, so the removal still proceeds.
       expect(result.outcomes[0].removed).toBe(true);
       expect(existsSync(wt)).toBe(false);
+    });
+
+    // Placed by where the live cwd physically is, as the scan placed it. Its
+    // `build/` is gone and it is spelled through a symlink to the worktree,
+    // so the string is inside nothing; read that way it "moved", the busy
+    // check never saw it, and the directory went while it worked.
+    it("refuses when a working agent's deleted cwd is inside the worktree through a symlink", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-alias");
+      const kill = killSpy();
+      const alias = join(root, "alias-to-wt");
+      symlinkSync(candidate.path, alias);
+
+      const result = await runPrune([candidate], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: () => ({
+          status: "working",
+          pid: 4242,
+          tmuxPane: "%9",
+          cwd: join(alias, "build"),
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+      });
+
+      expect(result.outcomes[0].error).toBe(
+        "its agent is working now, not idle; nothing was deleted",
+      );
+      expect(kill.signals).toEqual([]);
+      expect(existsSync(wt)).toBe(true);
+    });
+
+    // Nowhere it can be placed is not "somewhere else": it could be here.
+    it("refuses when an agent's live cwd cannot be placed at all", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-unplaced");
+      const kill = killSpy();
+      const loop = join(root, "loop");
+      symlinkSync(loop, loop);
+
+      const result = await runPrune([candidate], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: () => ({
+          status: "idle",
+          pid: 4242,
+          tmuxPane: "%9",
+          cwd: join(loop, "inside"),
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+      });
+
+      expect(result.outcomes[0].error).toContain("cannot tell where");
+      expect(result.outcomes[0].removed).toBe(false);
+      expect(kill.signals).toEqual([]);
+      expect(existsSync(wt)).toBe(true);
+    });
+
+    // The live row is read, then placed on disk, which takes a moment. An
+    // agent that went back to work in that moment must not be stopped on
+    // the reading taken before it did.
+    it("refuses when the agent goes working while its cwd is being placed", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-flips-placing");
+      const kill = killSpy();
+      let reads = 0;
+
+      const result = await runPrune([candidate], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        dryRun: true,
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: () => ({
+          status: reads++ === 0 ? "idle" : "working",
+          pid: 4242,
+          tmuxPane: "%9",
+          cwd: candidate.path,
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+      });
+
+      expect(result.outcomes[0].removed).toBe(false);
+      expect(result.outcomes[0].error).toContain("working");
+      expect(
+        result.outcomes[0].steps.some((s) => s.step === "would stop agent"),
+      ).toBe(false);
+      expect(existsSync(wt)).toBe(true);
+    });
+
+    // Stopping one agent takes seconds. A second one that picked up work
+    // meanwhile is checked again right before its own signal.
+    it("does not signal an agent that went working while an earlier one was stopped", async () => {
+      const { wt, candidate } = await occupied("run-end-idle-flips-stopping");
+      const second = session({
+        id: "s2",
+        status: "idle",
+        pid: 5151,
+        tmuxPane: "%10",
+      });
+      const both = { ...candidate, sessions: [...candidate.sessions, second] };
+      const kill = killSpy();
+
+      const result = await runPrune([both], {
+        stateFiles: [],
+        log: () => {},
+        sleep: async () => {},
+        allowEndIdlePaths: [normalizePath(candidate.path)],
+        liveSession: (id) => ({
+          status:
+            id === "s2" && kill.signals.includes("SIGTERM:4242")
+              ? "working"
+              : "idle",
+          pid: id === "s2" ? 5151 : 4242,
+          tmuxPane: id === "s2" ? "%10" : "%9",
+          cwd: candidate.path,
+        }),
+        killProcess: kill.killProcess,
+        closePane: async () => "closed",
+        listPanes: async () => [],
+      });
+
+      expect(kill.signals).not.toContain("SIGTERM:5151");
+      expect(result.outcomes[0].removed).toBe(false);
+      expect(existsSync(wt)).toBe(true);
     });
 
     // Containment, not equality. An agent that cd'd within its own worktree
@@ -1739,7 +1892,7 @@ describe("runPrune", () => {
     const { repo } = await makeRepo("stale-lock");
     const wt = await addWorktree(repo, "feat/stale");
     await git(repo, ["merge", "--no-ff", "-m", "merge", "feat/stale"]);
-    const adminDir = readAdminDir(wt);
+    const adminDir = await readAdminDir(wt);
     expect(adminDir).not.toBeNull();
     const scan = await scanRepo(repo, { skipFetch: true, lookupPR: noPR });
     // Simulate the marker an interrupted `git worktree add` leaves behind.
@@ -3828,5 +3981,356 @@ describe("describeHttpFailure", () => {
 
   it("leaves other statuses as the status", () => {
     expect(describeHttpFailure(500)).toBe("HTTP 500");
+  });
+});
+
+/**
+ * A git that stops answering fails closed for its own repo, and only its own:
+ * the repos are scanned side by side, so the others answer as if it were not
+ * there.
+ */
+describe("scanRepos with a git that does not answer", () => {
+  async function mergedRepo(
+    name: string,
+  ): Promise<{ repo: string; wt: string }> {
+    const { repo } = await makeRepo(name);
+    const wt = join(root, "wt", name);
+    await git(repo, ["worktree", "add", "-b", `feat/${name}`, wt, "main"]);
+    writeFileSync(join(wt, "work.txt"), "work\n");
+    await git(wt, ["add", "-A"]);
+    await git(wt, ["commit", "-m", "work"]);
+    await git(repo, ["merge", "--no-ff", "-m", "merge", `feat/${name}`]);
+    return { repo, wt };
+  }
+
+  /** Real git, except that calls under `dir` never settle (or, with
+   *  `timedOut`, come back as a call killed at its deadline). */
+  function hangingUnder(dir: string, how: "hang" | "timedOut"): GitRun {
+    return (cwd, args) => {
+      if (!cwd.startsWith(dir) || args[0] !== "status") {
+        return runGit(cwd, args);
+      }
+      if (how === "hang") return new Promise(() => {});
+      return Promise.resolve({
+        exitCode: 124,
+        stdout: "",
+        stderr: "git timed out after 10ms",
+        timedOut: true,
+      });
+    };
+  }
+
+  it("abandons a repo past its deadline without holding up another", async () => {
+    const hung = await mergedRepo("hung");
+    const healthy = await mergedRepo("healthy");
+
+    const started = Date.now();
+    const scan = await scanRepos([hung.repo, healthy.repo], {
+      skipFetch: true,
+      lookupPR: noPR,
+      git: hangingUnder(normalizePath(hung.wt), "hang"),
+      repoDeadlineMs: 500,
+    });
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(scan.candidates.map((c) => c.path)).toEqual([
+      normalizePath(healthy.wt),
+    ]);
+  });
+
+  // An expired scan is abandoned, not merely ignored: once its deadline
+  // passes, nothing it had queued may start.
+  it("starts no more work in a repo once its deadline has passed", async () => {
+    const { repo } = await mergedRepo("late");
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let expired = false;
+    const startedLate: string[] = [];
+    const git: GitRun = async (cwd, args) => {
+      if (expired) startedLate.push(args[0]);
+      if (args[0] === "worktree" && args[1] === "list") await held;
+      return runGit(cwd, args);
+    };
+    // Filesystem reads count too: the settings files, existence checks and
+    // the like that classification starts after an await. Restored, and the
+    // held listing released, whatever the test throws.
+    const fsSpies: Array<{ mockRestore(): void }> = [];
+    try {
+      for (const name of ["readFile", "stat", "lstat", "realpath"] as const) {
+        const real = fsp[name] as (...args: unknown[]) => Promise<unknown>;
+        fsSpies.push(
+          spyOn(fsp, name).mockImplementation(((...args: unknown[]) => {
+            if (expired) startedLate.push(`${name} ${String(args[0])}`);
+            return real(...args);
+          }) as never),
+        );
+      }
+
+      const scan = await scanRepos([repo], {
+        skipFetch: true,
+        git,
+        lookupPR: async () => {
+          if (expired) startedLate.push("lookupPR");
+          return { ok: true, pr: null };
+        },
+        repoDeadlineMs: 200,
+      });
+      expired = true;
+      release();
+      await Bun.sleep(300);
+
+      expect(scan.candidates).toEqual([]);
+      expect(startedLate).toEqual([]);
+    } finally {
+      release();
+      for (const spy of fsSpies) spy.mockRestore();
+    }
+  });
+
+  /**
+   * A `gh` first on PATH that records its pid and then hangs. The pid is
+   * published atomically (written aside, then renamed into place), so the
+   * file never exists without a whole pid in it.
+   */
+  function hangingGh(): { pidFile: string; restore: () => void } {
+    const bin = join(root, "hung-gh-bin");
+    mkdirSync(bin, { recursive: true });
+    const pidFile = join(root, "gh.pid");
+    const pending = JSON.stringify(`${pidFile}.tmp`);
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/bash\necho $$ > ${pending}\nmv -f ${pending} ${JSON.stringify(pidFile)}\nexec sleep 30\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    return {
+      pidFile,
+      restore: () => {
+        process.env.PATH = originalPath;
+      },
+    };
+  }
+
+  /**
+   * The pid in `file`, or null for anything that is not one: missing,
+   * empty, or not an integer above 1. Signalling 0 or 1 would reach the
+   * whole process group or init, so nothing else is ever signalled.
+   */
+  function readPid(file: string): number | null {
+    if (!existsSync(file)) return null;
+    const pid = Number(readFileSync(file, "utf-8").trim());
+    return Number.isInteger(pid) && pid > 1 ? pid : null;
+  }
+
+  /** Whether `ready()` turned true within `ms`, checked every 10ms. */
+  async function until(ready: () => boolean, ms: number): Promise<boolean> {
+    const by = Date.now() + ms;
+    while (!ready()) {
+      if (Date.now() > by) return false;
+      await Bun.sleep(10);
+    }
+    return true;
+  }
+
+  function alive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // The scan gives up on the repo; the `gh` it started must not outlive it.
+  it("does not leave a hung gh running after the repo deadline", async () => {
+    const { repo } = await mergedRepo("hung-gh");
+    const { pidFile, restore } = hangingGh();
+    let pid: number | null = null;
+    try {
+      // Long enough for a slow runner to reach the lookup: the point is what
+      // happens to a `gh` the scan DID start, so it has to start.
+      const scanning = scanRepos([repo], {
+        skipFetch: true,
+        repoDeadlineMs: 3_000,
+      });
+      expect(await until(() => readPid(pidFile) !== null, 3_000)).toBe(true);
+      const hung = readPid(pidFile);
+      if (hung === null) throw new Error("gh published no usable pid");
+      pid = hung;
+      const scan = await scanning;
+
+      expect(scan.candidates).toEqual([]);
+      // Killed at the deadline; reaped a moment later.
+      expect(await until(() => !alive(hung), 2_000)).toBe(true);
+    } finally {
+      restore();
+      if (pid !== null && pid > 1 && alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  // The settings helper falls back through three files across awaits. A
+  // scan abandoned during the first read starts neither of the others.
+  it("reads no fallback settings file once the scan is abandoned during the first", async () => {
+    const repo = join(root, "settings-repo");
+    mkdirSync(repo, { recursive: true });
+    const home = join(root, "settings-home");
+    const abandon = new AbortController();
+    const read: string[] = [];
+    const real = fsp.readFile as (...args: unknown[]) => Promise<unknown>;
+    const spy = spyOn(fsp, "readFile").mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      read.push(String(args[0]));
+      // The scan is abandoned while the first file is being read.
+      if (read.length === 1) abandon.abort();
+      return real(...args);
+    }) as never);
+    try {
+      await readSymlinkDirectoriesAsync(repo, home, abandon.signal);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(read).toEqual([join(repo, ".claude", "settings.local.json")]);
+  });
+
+  // Canonicalizing a worktree's path is an await; a scan abandoned during it
+  // must not go on to the daemon's PR cache, whose miss starts a `gh` lookup
+  // the scan's deadline does not cover.
+  it("asks the PR cache nothing once the scan is abandoned while a worktree is canonicalized", async () => {
+    const { repo, wt } = await mergedRepo("canonical");
+    const abandon = new AbortController();
+    const asked: string[] = [];
+    const real = fsp.realpath as (...args: unknown[]) => Promise<unknown>;
+    const spy = spyOn(fsp, "realpath").mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      if (String(args[0]) === normalizePath(wt)) abandon.abort();
+      return real(...args);
+    }) as never);
+    try {
+      await scanRepo(repo, {
+        skipFetch: true,
+        lookupPR: noPR,
+        signal: abandon.signal,
+        sessionsFor: () => [],
+        openPR: (dir) => {
+          asked.push(dir);
+          return null;
+        },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(asked).toEqual([]);
+  });
+
+  /** A `gh` first on PATH that leaves a child holding its stdout, then
+   *  exits 0: the exit says done, the pipe never closes until the child does. */
+  function ghLeavingStdoutOpen(): () => void {
+    const bin = join(root, "lingering-gh-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "gh"), "#!/bin/bash\n(sleep 3) &\nexit 0\n", {
+      mode: 0o755,
+    });
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    return () => {
+      process.env.PATH = originalPath;
+    };
+  }
+
+  // The bound covers reading gh's answer, not only waiting for it to exit.
+  it("bounds a gh whose output never ends, not just its exit", async () => {
+    const { wt } = await mergedRepo("open-stdout");
+    const restore = ghLeavingStdoutOpen();
+    try {
+      const started = Date.now();
+      const lookup = await ghPRStateLookup(wt, "feat/open-stdout", undefined, {
+        timeoutMs: 300,
+      });
+
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(lookup.ok).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stops reading gh's output once the scan is abandoned", async () => {
+    const { wt } = await mergedRepo("open-stdout-abort");
+    const restore = ghLeavingStdoutOpen();
+    const abandon = new AbortController();
+    setTimeout(() => abandon.abort(), 300);
+    try {
+      const started = Date.now();
+      const lookup = await ghPRStateLookup(
+        wt,
+        "feat/open-stdout-abort",
+        undefined,
+        { signal: abandon.signal },
+      );
+
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(lookup.ok).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  // The branch-tip read that proves a PR is this branch's goes through the
+  // scan's own runner, so the scan's bound applies to it too.
+  it("reads the PR's branch tip through the scan's own git runner", async () => {
+    const { repo, wt } = await mergedRepo("tip-runner");
+    const bin = join(root, "rows-gh-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/bash\necho '[{"number":1,"url":"u","state":"MERGED","isCrossRepository":false,"headRefOid":"x"}]'\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    const seen: string[] = [];
+    try {
+      await scanRepos([repo], {
+        skipFetch: true,
+        git: (cwd, args) => {
+          seen.push(`${cwd} ${args.join(" ")}`);
+          return runGit(cwd, args);
+        },
+      });
+    } finally {
+      process.env.PATH = originalPath;
+    }
+
+    // The worktree path as git records it: physical, so a temp dir reached
+    // through a symlink (`/var` -> `/private/var` on macOS) is spelled the
+    // way the runner receives it.
+    expect(seen).toContainEqual(
+      `${normalizePath(wt)} rev-parse --verify refs/heads/feat/tip-runner^{commit}`,
+    );
+  });
+
+  // A timed-out dirty check on its own would read as "dirty", which is still
+  // a candidate (removable with consent). A repo whose git is timing out
+  // offers nothing at all instead.
+  it("offers nothing from a repo where any git call timed out", async () => {
+    const hung = await mergedRepo("hung");
+    const healthy = await mergedRepo("healthy");
+
+    const scan = await scanRepos([hung.repo, healthy.repo], {
+      skipFetch: true,
+      lookupPR: noPR,
+      git: hangingUnder(normalizePath(hung.wt), "timedOut"),
+    });
+
+    expect(scan.candidates.map((c) => c.path)).toEqual([
+      normalizePath(healthy.wt),
+    ]);
   });
 });

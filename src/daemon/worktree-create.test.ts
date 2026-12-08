@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   existsSync,
+  statSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -1609,6 +1610,125 @@ describe("pickIssueWorktree", () => {
     expect(pickIssueWorktree(144, rows)?.path).toBe("/a");
     expect(isIssueWorktreeName("issue-1444-other", 144)).toBe(false);
     expect(pickIssueWorktree(14, rows)).toBeNull();
+  });
+});
+
+/**
+ * A request's caller can leave at any await between the engine taking the
+ * repo lock and its first write, not only while it queues for the lock.
+ * Each case aborts the request inside the lock, during the first read the
+ * engine makes there, and the engine must still make nothing.
+ */
+describe("createWorktree for a caller that leaves", () => {
+  for (const [label, request] of [
+    ["an explicit name", { name: "left", base: "main" }],
+    ["a derived name", { derivedName: "left" }],
+  ] as const) {
+    it(`makes nothing when the caller leaves inside the lock (${label})`, async () => {
+      const repo = await makeRepo();
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const held = withRepoLock(repo, () => gate);
+      const caller = new AbortController();
+      let inLock = false;
+      const pending = createWorktree(repo, request, {
+        signal: caller.signal,
+        git: (cwd, args) => {
+          // The first git call once the lock is ours: the caller leaves now.
+          if (inLock) caller.abort();
+          return runGit(cwd, args);
+        },
+      });
+      inLock = true;
+      release();
+      await held;
+      const result = await pending;
+
+      expect(result.ok).toBe(false);
+      expect(await git(repo, ["branch", "--list", "left"])).toBe("");
+      expect(existsSync(join(repo, ".claude", "worktrees", "left"))).toBe(
+        false,
+      );
+    });
+  }
+});
+
+/**
+ * The writes that come before the creation are the caller's too: a caller
+ * that leaves during the reads in front of one must find nothing changed,
+ * not the repo's shared exclude rules and not a directory of its own.
+ */
+describe("createWorktree's early writes for a caller that leaves", () => {
+  // The exclude helper reads twice (`check-ignore`, `--git-path`) before it
+  // appends, and `info/exclude` is shared by every checkout of the repo.
+  it("leaves info/exclude alone when the caller leaves while it is being checked", async () => {
+    const repo = await makeRepo();
+    const exclude = join(repo, ".git", "info", "exclude");
+    const before = existsSync(exclude) ? readFileSync(exclude, "utf-8") : "";
+    const caller = new AbortController();
+
+    const result = await createWorktree(
+      repo,
+      { name: "left", base: "main" },
+      {
+        layout: { path: "sandboxes/{name}" },
+        signal: caller.signal,
+        git: (cwd, args) => {
+          if (args[0] === "check-ignore") caller.abort();
+          return runGit(cwd, args);
+        },
+      },
+    );
+
+    expect(result.ok).toBe(false);
+    const after = existsSync(exclude) ? readFileSync(exclude, "utf-8") : "";
+    expect(after).toBe(before);
+  });
+
+  // An empty directory already at the target is the user's. git can check
+  // out into it in place, so nothing needs to delete it first, and a caller
+  // that leaves must find it as it was.
+  it("keeps an empty target directory that was already there when the caller leaves", async () => {
+    const repo = await makeRepo();
+    const target = join(repo, ".claude", "worktrees", "left");
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    const caller = new AbortController();
+
+    const result = await createWorktree(
+      repo,
+      { name: "left", base: "main" },
+      {
+        signal: caller.signal,
+        git: (cwd, args) => {
+          // Base resolution, after the target has been checked.
+          if (args[0] === "rev-parse" && args.includes("--verify")) {
+            caller.abort();
+          }
+          return runGit(cwd, args);
+        },
+      },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(existsSync(target)).toBe(true);
+    expect(statSync(target).mode & 0o777).toBe(0o700);
+    expect(await git(repo, ["branch", "--list", "left"])).toBe("");
+  });
+
+  // The control: with the caller still there, git uses the empty directory
+  // in place, and it keeps its mode.
+  it("checks out into an empty target directory in place", async () => {
+    const repo = await makeRepo();
+    const target = join(repo, ".claude", "worktrees", "kept");
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+
+    const result = await createWorktree(repo, { name: "kept", base: "main" });
+
+    expect(result.ok).toBe(true);
+    expect(existsSync(join(target, "README.md"))).toBe(true);
+    expect(statSync(target).mode & 0o777).toBe(0o700);
   });
 });
 

@@ -7,13 +7,25 @@ import {
   mock,
   spyOn,
 } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  isMergedInto,
   parseUpstreamTrack,
+  readRepoPlacement,
   readUpstreamStates,
+  resolvePhysicalPath,
   runGit,
   type GitResult,
   type GitRun,
@@ -85,6 +97,7 @@ describe("runGit deadlines", () => {
           exitCode: 124,
           stdout: "",
           stderr: "git timed out after 10ms",
+          timedOut: true,
         });
         expect(kill).toHaveBeenCalledWith("SIGKILL");
       } finally {
@@ -94,6 +107,39 @@ describe("runGit deadlines", () => {
       expect((await runGit(root, ["--version"])).exitCode).toBe(0);
     },
   );
+});
+
+/**
+ * A bounded read may be killed at its deadline, so it must not take git's
+ * optional locks: `git status` refreshes and rewrites the index by default,
+ * and a kill in the middle of that leaves `index.lock` behind, blocking the
+ * user's next commit.
+ */
+describe("bounded git reads", () => {
+  it("do not rewrite the index", async () => {
+    const repo = join(root, "repo");
+    await git(root, ["init", "-q", repo]);
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    await git(repo, ["add", "a.txt"]);
+    await git(repo, [
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-qm",
+      "a",
+    ]);
+    // Same content, different stat: status has an index entry to refresh.
+    utimesSync(join(repo, "a.txt"), new Date(2020, 0, 1), new Date(2020, 0, 1));
+    const index = join(repo, ".git", "index");
+    const before = statSync(index).ino;
+
+    const res = await runGit(repo, ["status", "--porcelain"], 10_000);
+
+    expect(res.exitCode).toBe(0);
+    expect(statSync(index).ino).toBe(before);
+  });
 });
 
 describe("parseUpstreamTrack", () => {
@@ -229,5 +275,192 @@ describe("readUpstreamStates", () => {
       ahead: 1,
       behind: 2,
     });
+  });
+});
+
+/**
+ * Where a directory physically is, which is what the prune gate places a
+ * session by. These run against the real filesystem, since the cases are
+ * about what `realpath` can and cannot see.
+ */
+describe("resolvePhysicalPath", () => {
+  it("resolves an existing path through its symlinks", async () => {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "alias"));
+
+    expect(await resolvePhysicalPath(join(root, "alias"), 1_000)).toEqual({
+      known: true,
+      path: realpathSync(real),
+    });
+  });
+
+  it("places a deleted directory by the part of it that still exists", async () => {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "alias"));
+
+    expect(
+      await resolvePhysicalPath(join(root, "alias", "build", "out"), 1_000),
+    ).toEqual({
+      known: true,
+      path: join(realpathSync(real), "build", "out"),
+    });
+  });
+
+  it("follows a dangling link to where its target was", async () => {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(join(real, "gone"), join(root, "dangling"));
+
+    expect(
+      await resolvePhysicalPath(join(root, "dangling", "deeper"), 1_000),
+    ).toEqual({
+      known: true,
+      path: join(realpathSync(real), "gone", "deeper"),
+    });
+  });
+
+  /**
+   * A relative link is read against the directory it physically sits in,
+   * never the spelling that led to it. Here the link is reached through
+   * `alias -> wt/subdir`, so its `..` is `wt`, not `alias`'s parent. Taken
+   * lexically, the agent lands outside the worktree it is still inside.
+   */
+  describe("a relative link reached through another link", () => {
+    function layout(): { wt: string; cwd: string } {
+      const wt = join(root, "wt");
+      mkdirSync(join(wt, "subdir"), { recursive: true });
+      mkdirSync(join(wt, "deleted"));
+      symlinkSync("../deleted", join(wt, "subdir", "link"));
+      symlinkSync(join(wt, "subdir"), join(root, "alias"));
+      return { wt, cwd: join(root, "alias", "link", "deeper") };
+    }
+
+    // A control: realpath answers this one whole.
+    it("places it inside the worktree while the target exists", async () => {
+      const { wt, cwd } = layout();
+
+      expect(await resolvePhysicalPath(cwd, 1_000)).toEqual({
+        known: true,
+        path: join(realpathSync(wt), "deleted", "deeper"),
+      });
+    });
+
+    it("still places it inside the worktree once the target is deleted", async () => {
+      const { wt, cwd } = layout();
+      rmSync(join(wt, "deleted"), { recursive: true });
+
+      expect(await resolvePhysicalPath(cwd, 1_000)).toEqual({
+        known: true,
+        path: join(realpathSync(wt), "deleted", "deeper"),
+      });
+    });
+  });
+
+  // `..` is only meaningful against a directory that exists: past a missing
+  // one, nothing says where it leads.
+  it("cannot place a path that climbs out of a missing directory", async () => {
+    const wt = join(root, "wt");
+    mkdirSync(wt);
+
+    // Spelled out: `join` would collapse the `..` before it got here.
+    const at = await resolvePhysicalPath(`${wt}/gone/../x`, 1_000);
+
+    expect(at.known).toBe(false);
+  });
+
+  // tmux's own spelling of a deleted cwd, a plain missing component.
+  it("places tmux's `(deleted)` spelling by the directory that holds it", async () => {
+    const wt = join(root, "wt");
+    mkdirSync(wt);
+
+    expect(
+      await resolvePhysicalPath(join(wt, "build (deleted)"), 1_000),
+    ).toEqual({ known: true, path: join(realpathSync(wt), "build (deleted)") });
+  });
+
+  it("cannot place a path through a symlink loop", async () => {
+    const loop = join(root, "loop");
+    symlinkSync(loop, loop);
+
+    const at = await resolvePhysicalPath(join(loop, "inside"), 1_000);
+
+    expect(at.known).toBe(false);
+  });
+
+  it("cannot place a relative path", async () => {
+    expect((await resolvePhysicalPath("some/dir", 1_000)).known).toBe(false);
+  });
+});
+
+/** Which repository a directory is in, as git says it, never guessed. */
+describe("readRepoPlacement", () => {
+  it("names the repository's common git dir", async () => {
+    const repo = join(root, "repo");
+    await git(root, ["init", "-q", repo]);
+
+    expect(await readRepoPlacement(repo, runGit)).toEqual({
+      kind: "repo",
+      commonDir: join(realpathSync(repo), ".git"),
+    });
+  });
+
+  it("is outside only on git's own word", async () => {
+    // Under the OS temp dir, which is in no repository.
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+
+    // Bounded, as the daemon runs it: that pins the C locale the match
+    // depends on.
+    expect(
+      await readRepoPlacement(plain, (cwd, args) => runGit(cwd, args, 10_000)),
+    ).toEqual({ kind: "outside" });
+  });
+
+  it("is unknown for a directory git cannot enter", async () => {
+    const placement = await readRepoPlacement(join(root, "missing"), runGit);
+
+    expect(placement.kind).toBe("unknown");
+  });
+
+  // git says "cannot change to '<path>'" for a directory it cannot enter,
+  // and the path is the caller's: one that happens to contain the phrase
+  // git uses for "outside any repository" must not read as that answer.
+  it("is unknown for a deleted directory whose path contains git's outside-repo phrase", async () => {
+    const parent = join(root, "not a git repository");
+    mkdirSync(parent);
+
+    const placement = await readRepoPlacement(join(parent, "gone"), runGit);
+
+    expect(placement.kind).toBe("unknown");
+  });
+
+  it("is unknown when git timed out, whatever it exited with", async () => {
+    const placement = await readRepoPlacement(root, async () => ({
+      exitCode: 124,
+      stdout: "",
+      stderr: "git timed out after 10ms",
+      timedOut: true,
+    }));
+
+    expect(placement).toEqual({
+      kind: "unknown",
+      reason: "git timed out after 10ms",
+    });
+  });
+});
+
+describe("isMergedInto", () => {
+  // The tips are what tell a brand-new worktree (its branch sitting on the
+  // base tip) from a merged one. Without them, ancestry alone says "merged"
+  // for both, so a failed read must not fall through to it.
+  it("says not merged when the branch tips cannot be read", async () => {
+    const git: GitRun = async (_cwd, args) =>
+      args[0] === "rev-parse"
+        ? { exitCode: 124, stdout: "", stderr: "timed out", timedOut: true }
+        : { exitCode: 0, stdout: "", stderr: "" };
+
+    expect(await isMergedInto(root, "feat", ["main"], git)).toBe(false);
   });
 });
