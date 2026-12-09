@@ -250,6 +250,7 @@ async function renderList(
   selectedIndex = 0,
   columns?: import("../../lib/preferences").ColumnsConfig,
   width = 80,
+  sidebar = false,
 ) {
   const [tick] = createSignal(0);
   setup = await testRender(
@@ -260,6 +261,7 @@ async function renderList(
           selectedIndex={selectedIndex}
           previewWidth={30}
           columns={columns}
+          sidebar={sidebar}
         />
       </TickContext.Provider>
     ),
@@ -424,6 +426,79 @@ describe("SessionList", () => {
     // Both rows keep their full path:branch (no clipped mid-word).
     expect(frame).toContain("app-one:main");
     expect(frame).toContain("app-two:main");
+  });
+
+  it("keeps the status column aligned across rows with and without a tmux target", async () => {
+    // The row with no target renders a blank window cell instead of
+    // dropping the column, so the status dot sits at the same offset on
+    // both rows.
+    const items: FlatItem[] = [
+      makeSessionItem("w1", "dev", { tmuxTarget: "dev:1.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: null }),
+    ];
+    const frame = await renderList(items, 0, undefined, 30, true);
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("renders a 3-digit window index in full through the list", async () => {
+    const items: FlatItem[] = [
+      makeSessionItem("w100", "dev", { tmuxTarget: "dev:100.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
+    ];
+    const frame = await renderList(items, 0, undefined, 30, true);
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    // The whole list widens the window column to 3, so 100 reads as 100,
+    // not clipped to 10, and the status dots still line up.
+    expect(rows[0]).toContain("100");
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("keeps the window column at 3 with a 3-digit window inside a collapsed group", async () => {
+    // The collapsed group's members are not visible rows, but they still
+    // count for the column width: otherwise the column would jump from 2
+    // to 3 when the group expands.
+    const items: FlatItem[] = [
+      {
+        type: "header",
+        groupKey: "dev",
+        label: "dev",
+        count: 2,
+        collapsed: true,
+        members: [
+          {
+            session: mockEnrichedSession({
+              id: "w100",
+              tmuxTarget: "dev:100.0",
+            }),
+            highlights: null,
+          },
+          {
+            session: mockEnrichedSession({
+              id: "w2",
+              tmuxTarget: "dev:2.0",
+            }),
+            highlights: null,
+          },
+        ],
+      },
+      makeSessionItem("w1", "other", {
+        tmuxTarget: "other:1.0",
+        cwd: "/code/solo",
+      }),
+    ];
+    const frame = await renderList(items, 0, undefined, 30, true);
+    // The collapsed header also draws a status dot, so pick out the
+    // visible session row by its project name.
+    const rows = frame
+      .split("\n")
+      .filter((l) => l.includes("●") && l.includes("solo"));
+    expect(rows).toHaveLength(1);
+    // The visible row's window column is 3 wide, so its status dot sits
+    // one column further right than with a 2-wide column.
+    expect(rows[0]!.indexOf("●")).toBe(7);
   });
 
   it("lets an unlabeled row's prompt extend into the label's space", async () => {

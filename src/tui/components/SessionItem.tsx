@@ -44,6 +44,7 @@ import {
 } from "./session-columns";
 import { theme } from "../theme";
 import type { MatchSource } from "../utils/grouping";
+import { tmuxWindowIndex } from "../utils/grouping";
 import {
   displayWidth,
   formatRelativeTime,
@@ -551,6 +552,16 @@ const FieldCell: Component<{
           </Text>
         </box>
       );
+    case "window": {
+      const index = tmuxWindowIndex(ctx.session);
+      return (
+        <box width={width}>
+          <Text fg={dimColor(ctx, theme.overlay)} wrapMode="none">
+            {index === null ? "" : `${index}`}
+          </Text>
+        </box>
+      );
+    }
     case "status": {
       const mode = (entry.mode as StatusMode) ?? "icon";
       // Read `originInvocationStatus` inside the <Show when> getter (not a
@@ -1338,6 +1349,10 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
  * Whether a field should be rendered when it has no data.
  * Row-1 fields like `status` always render (they have a state to display);
  * pure-text fields like `prompt` would render an empty cell, so we hide them.
+ * `window` is not hidden: its cell is a fixed-width column, and hiding it
+ * on rows with no tmux target would shift the cells after it left by the
+ * column width, so mixed lists would not line up. The cell renders blank
+ * instead (see the `window` case in `FieldCell`).
  */
 function visibleField(session: EnrichedSession, field: ColumnField): boolean {
   switch (field) {

@@ -367,7 +367,13 @@ describe("rows redesign", () => {
         );
         await setup.renderOnce();
         const frame = setup.captureCharFrame();
-        expect(frame).toContain("wt:fix+");
+        if (width > 30) {
+          expect(frame).toContain("wt:fix+");
+        } else {
+          // At 30 columns the sidebar window column takes 2 columns plus a
+          // gap, so the worktree branch truncates to its first letter.
+          expect(frame).toContain("alpha/wt:f");
+        }
         expect(frame).toContain("#25");
         if (width > 30) {
           expect(frame).toContain("Repair rendering");

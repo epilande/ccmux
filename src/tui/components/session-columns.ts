@@ -1,4 +1,4 @@
-import { isSyntheticGroupKey } from "../utils/grouping";
+import { isSyntheticGroupKey, tmuxWindowIndex } from "../utils/grouping";
 import type {
   Responsive,
   BreakpointConfig,
@@ -209,7 +209,7 @@ const DEFAULT_COLUMNS: ColumnsConfig = {
  */
 export const SIDEBAR_DEFAULT_COLUMNS: ColumnsConfig = {
   row1: {
-    left: ["index", "status", "project"],
+    left: ["index", "window", "status", "project"],
     right: ["pr:short", "agent:short"],
   },
   row2: {
@@ -398,6 +398,47 @@ export function prColumnWidth(
   for (const session of sessions)
     widest = Math.max(widest, displayWidth(prLabel(session, mode)));
   return Math.min(PR_COLUMN_MAX, widest);
+}
+
+/**
+ * The width a window column needs to fit every one of `sessions`' window
+ * indices: 2 columns up to window 99, 3 up to 999. A fixed 2 would clip a
+ * 3-digit index to its first two digits, so window 100 would read as 10.
+ */
+export function windowColumnWidth(sessions: EnrichedSession[]): number {
+  let widest = 2;
+  for (const session of sessions) {
+    const index = tmuxWindowIndex(session);
+    if (index !== null) widest = Math.max(widest, String(index).length);
+  }
+  return Math.min(3, widest);
+}
+
+/**
+ * Pin the window column to one width for the whole list (see
+ * {@link windowColumnWidth}), wherever the field is placed: the sidebar
+ * defaults put it on row 1 left, but `sidebar.columns` can move it.
+ */
+export function sizeWindowColumn(
+  cols: ResolvedColumns,
+  width: number,
+): ResolvedColumns {
+  if (width <= 0) return cols;
+  const hasWindow = (row: ResolvedRow): boolean =>
+    [...row.left, ...row.right].some((e) => e.field === "window");
+  if (!hasWindow(cols.row1) && !hasWindow(cols.row2)) return cols;
+  // A width already set on the entry wins: the list only fills in the
+  // width when the entry has none, so a configured width is never lost.
+  const size = (row: ResolvedRow): ResolvedRow => ({
+    ...row,
+    left: row.left.map((e) =>
+      e.field === "window" ? { ...e, width: e.width ?? width } : e,
+    ),
+    right: row.right.map((e) =>
+      e.field === "window" ? { ...e, width: e.width ?? width } : e,
+    ),
+  });
+  return { ...cols, row1: size(cols.row1), row2: size(cols.row2) };
 }
 
 /**
@@ -591,6 +632,8 @@ export function hasFieldData(
       return !!session.version;
     case "pane":
       return !!session.tmuxTarget;
+    case "window":
+      return tmuxWindowIndex(session) !== null;
     case "time":
       return !!(session.lastUserInputAt ?? session.lastActivityAt);
     case "prompt":
@@ -1108,6 +1151,8 @@ export function entryRightWidth(
       return 10;
     case "pane":
       return 12;
+    case "window":
+      return 2;
     case "time":
       return 4;
     case "index":
@@ -1131,6 +1176,7 @@ export const COLUMN_LABELS: Record<ColumnField, string> = {
   agent: "agent",
   version: "version",
   pane: "pane",
+  window: "window",
   time: "age",
   prompt: "prompt",
   cwd: "cwd",

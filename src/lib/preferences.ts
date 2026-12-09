@@ -165,6 +165,7 @@ export const COLUMN_FIELDS = [
   "agent",
   "version",
   "pane",
+  "window",
   "time",
   "prompt",
   "cwd",

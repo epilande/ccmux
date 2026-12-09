@@ -600,6 +600,39 @@ describe("SessionItem sidebar mode", () => {
     expect(frame).not.toContain("dev:1.0");
   });
 
+  it("renders the tmux window index in its own column in sidebar mode", async () => {
+    const frame = await renderItem(
+      {
+        session: mockEnrichedSession({ tmuxTarget: "dev:12.0" }),
+        index: 0,
+        sidebar: true,
+      },
+      30,
+    );
+    const lines = frame.split("\n");
+    // Row 1 is `index, window, status, project`: quick-jump 1, then 12.
+    expect(lines[0]).toMatch(/1\s+12\s/);
+  });
+
+  it("renders a blank window cell when the session has no tmux target", async () => {
+    const frame = await renderItem(
+      {
+        session: mockEnrichedSession({ tmuxTarget: null }),
+        index: 0,
+        sidebar: true,
+      },
+      30,
+    );
+    const lines = frame.split("\n");
+    // No index to show, but the cell still takes its 2 columns: the four
+    // characters between the quick-jump number and the status dot are all
+    // spaces, and the dot sits at offset 6, exactly where it sits on a
+    // row with an index (` 1 12 ● ...`).
+    expect(lines[0]!.slice(2, 6)).toBe("    ");
+    expect(lines[0]!.indexOf("●")).toBe(6);
+    expect(lines[0]).toContain("myapp");
+  });
+
   it("renders the short PR label on row 1 in sidebar mode", async () => {
     const frame = await renderItem(
       {
@@ -1031,7 +1064,7 @@ describe("SessionItem prompt mode (inline)", () => {
   it("keeps the prompt on its own row in the sidebar (no room to inline)", async () => {
     const frame = await renderItem(
       {
-        session: mockEnrichedSession({ lastPrompt: "narrow rail prompt" }),
+        session: mockEnrichedSession({ lastPrompt: "narrow prompt" }),
         sidebar: true,
         promptDisplay: "inline",
       },
@@ -1039,8 +1072,8 @@ describe("SessionItem prompt mode (inline)", () => {
     );
     const lines = frame.split("\n");
     // The 30-col rail can't fit an inline prompt, so inline falls back to row 2.
-    expect(lines[0]).not.toContain("narrow rail prompt");
-    expect(lines[1]).toContain("narrow rail prompt");
+    expect(lines[0]).not.toContain("narrow prompt");
+    expect(lines[1]).toContain("narrow prompt");
   });
 
   it("places the pr alongside the inline prompt on row 1", async () => {

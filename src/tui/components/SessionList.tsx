@@ -37,6 +37,8 @@ import {
   TOOL_LABEL,
   prColumnWidth,
   sizePrColumn,
+  windowColumnWidth,
+  sizeWindowColumn,
   hasHeaderLabels,
   rowHasContent,
   normalizePrompt,
@@ -262,9 +264,39 @@ export const SessionList: Component<SessionListProps> = (props) => {
     );
   });
 
-  const layout = createMemo(() =>
-    props.sidebar ? displayed() : sizePrColumn(displayed(), prWidth()),
-  );
+  /**
+   * One width for the list's window column (see `sizeWindowColumn`): 2
+   * columns while every index is below 100, 3 once a 3-digit index shows
+   * up. Unlike the `pr` width above, the sidebar needs it too, because
+   * the window column is a sidebar default. Every session in the list
+   * counts, not just the visible rows: a collapsed group holds its
+   * members on its header, so scanning only session rows would widen
+   * the column from 2 to 3 when the group expands.
+   */
+  const windowWidth = createMemo(() => {
+    const layout = displayed();
+    const rows = [
+      ...layout.row1.left,
+      ...layout.row1.right,
+      ...layout.row2.left,
+      ...layout.row2.right,
+    ];
+    if (!rows.some((e) => e.field === "window")) return 0;
+    return windowColumnWidth(
+      props.items.flatMap((item) =>
+        item.type === "session"
+          ? [enriched(item)]
+          : item.members.map((fs) => fs.session),
+      ),
+    );
+  });
+
+  const layout = createMemo(() => {
+    const sized = props.sidebar
+      ? displayed()
+      : sizePrColumn(displayed(), prWidth());
+    return sizeWindowColumn(sized, windowWidth());
+  });
 
   /**
    * The layout for a row whose block is drawn and whose agent DID write a
