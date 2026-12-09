@@ -1488,7 +1488,7 @@ describe("buildFlatItems window index order", () => {
     expect(band.type).toBe("header");
     if (band.type === "header") {
       expect(band.members).toHaveLength(1);
-expect(band.members[0]?.session.status).toBe("waiting");
+      expect(band.members[0]?.session.status).toBe("waiting");
     }
   });
 
