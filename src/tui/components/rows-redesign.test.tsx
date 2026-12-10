@@ -367,13 +367,10 @@ describe("rows redesign", () => {
         );
         await setup.renderOnce();
         const frame = setup.captureCharFrame();
-        if (width > 30) {
-          expect(frame).toContain("wt:fix+");
-        } else {
-          // At 30 columns the sidebar window column takes 2 columns plus a
-          // gap, so the worktree branch truncates to its first letter.
-          expect(frame).toContain("alpha/wt:f");
-        }
+        // The full branch reads at every width: `window` is opt-in, not
+        // a sidebar default, so the 30-col rail no longer loses 3 columns
+        // to it and the branch is not cut to its first letter.
+        expect(frame).toContain("wt:fix+");
         expect(frame).toContain("#25");
         if (width > 30) {
           expect(frame).toContain("Repair rendering");
