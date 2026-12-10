@@ -209,7 +209,11 @@ const DEFAULT_COLUMNS: ColumnsConfig = {
  */
 export const SIDEBAR_DEFAULT_COLUMNS: ColumnsConfig = {
   row1: {
-    left: ["index", "window", "status", "project"],
+    // `window` is opt-in, not a default: on the 30-col rail it takes 2
+    // columns plus a gap, so prompts and branch names that otherwise fit
+    // get clipped. The numeric sort stays on either way; users who want
+    // the column add it under `sidebar.columns`.
+    left: ["index", "status", "project"],
     right: ["pr:short", "agent:short"],
   },
   row2: {
