@@ -300,7 +300,6 @@ describe("resolveSidebarColumns", () => {
     const cols = resolveSidebarColumns(40);
     expect(cols.row1.left.map((e) => e.field)).toEqual([
       "index",
-      "window",
       "status",
       "project",
     ]);
@@ -982,9 +981,11 @@ describe("rowHasFlexText", () => {
 
 describe("SIDEBAR_DEFAULT_COLUMNS", () => {
   it("has status/project on row1 left and pr/agent shorts on right", () => {
+    // `window` is opt-in, not a default: on the 30-col rail it takes 2
+    // columns plus a gap, so prompts and branch names that otherwise fit
+    // get clipped. It stays a normal field, restorable via sidebar.columns.
     expect(SIDEBAR_DEFAULT_COLUMNS.row1?.left).toEqual([
       "index",
-      "window",
       "status",
       "project",
     ]);
@@ -2279,8 +2280,14 @@ describe("windowColumnWidth", () => {
 });
 
 describe("sizeWindowColumn", () => {
+  // Explicit columns: `window` is opt-in, not a sidebar default, so these
+  // tests pin the sizing function, not the defaults.
+  const withWindow: import("../../lib/preferences").ColumnsConfig = {
+    row1: { left: ["index", "window", "status", "project"] },
+  };
+
   it("pins the window entry width wherever the field is placed", () => {
-    const cols = resolveSidebarColumns(40);
+    const cols = resolveSidebarColumns(40, withWindow);
     const sized = sizeWindowColumn(cols, 3);
     expect(sized.row1.left[1]).toEqual({
       field: "window",
@@ -2296,7 +2303,7 @@ describe("sizeWindowColumn", () => {
   });
 
   it("keeps a width already set on the window entry", () => {
-    const cols = resolveSidebarColumns(40);
+    const cols = resolveSidebarColumns(40, withWindow);
     const configured = {
       ...cols,
       row1: {
