@@ -431,12 +431,19 @@ describe("SessionList", () => {
   it("keeps the status column aligned across rows with and without a tmux target", async () => {
     // The row with no target renders a blank window cell instead of
     // dropping the column, so the status dot sits at the same offset on
-    // both rows.
+    // both rows. Explicit columns: `window` is opt-in, not a sidebar
+    // default, so this test pins the field's blank cell, not the defaults.
     const items: FlatItem[] = [
       makeSessionItem("w1", "dev", { tmuxTarget: "dev:1.0" }),
       makeSessionItem("w2", "dev", { tmuxTarget: null }),
     ];
-    const frame = await renderList(items, 0, undefined, 30, true);
+    const frame = await renderList(
+      items,
+      0,
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
     const rows = frame.split("\n").filter((l) => l.includes("●"));
     expect(rows).toHaveLength(2);
     expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
@@ -447,7 +454,14 @@ describe("SessionList", () => {
       makeSessionItem("w100", "dev", { tmuxTarget: "dev:100.0" }),
       makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
     ];
-    const frame = await renderList(items, 0, undefined, 30, true);
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
     const rows = frame.split("\n").filter((l) => l.includes("●"));
     expect(rows).toHaveLength(2);
     // The whole list widens the window column to 3, so 100 reads as 100,
@@ -489,7 +503,14 @@ describe("SessionList", () => {
         cwd: "/code/solo",
       }),
     ];
-    const frame = await renderList(items, 0, undefined, 30, true);
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
     // The collapsed header also draws a status dot, so pick out the
     // visible session row by its project name.
     const rows = frame
