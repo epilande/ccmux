@@ -553,11 +553,19 @@ const FieldCell: Component<{
         </box>
       );
     case "window": {
-      const index = tmuxWindowIndex(ctx.session);
+      // Read the index inside the <Text> child, not a captured const:
+      // the component body runs once at mount, so a const read here
+      // freezes the cell on the index the row mounted with. A read in
+      // the child expression subscribes to the session store, so after
+      // `move-window` the cell follows the row's new index the way the
+      // other cells follow theirs (see the `status` case).
       return (
         <box width={width}>
           <Text fg={dimColor(ctx, theme.overlay)} wrapMode="none">
-            {index === null ? "" : `${index}`}
+            {(() => {
+              const index = tmuxWindowIndex(ctx.session);
+              return index === null ? "" : `${index}`;
+            })()}
           </Text>
         </box>
       );
