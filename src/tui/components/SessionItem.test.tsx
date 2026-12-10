@@ -606,6 +606,9 @@ describe("SessionItem sidebar mode", () => {
         session: mockEnrichedSession({ tmuxTarget: "dev:12.0" }),
         index: 0,
         sidebar: true,
+        // Explicit columns: `window` is opt-in, not a sidebar default,
+        // so this test pins the field's rendering, not the defaults.
+        columns: { row1: { left: ["index", "window", "status", "project"] } },
       },
       30,
     );
@@ -620,6 +623,8 @@ describe("SessionItem sidebar mode", () => {
         session: mockEnrichedSession({ tmuxTarget: null }),
         index: 0,
         sidebar: true,
+        // Explicit columns: `window` is opt-in, not a sidebar default.
+        columns: { row1: { left: ["index", "window", "status", "project"] } },
       },
       30,
     );
@@ -631,6 +636,40 @@ describe("SessionItem sidebar mode", () => {
     expect(lines[0]!.slice(2, 6)).toBe("    ");
     expect(lines[0]!.indexOf("●")).toBe(6);
     expect(lines[0]).toContain("myapp");
+  });
+
+  it("updates the window cell when the session moves to another window", async () => {
+    const [tick] = createSignal(0);
+    const [session, setSession] = createSignal(
+      mockEnrichedSession({ tmuxTarget: "dev:3.0" }),
+    );
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick }}>
+          <SessionItem
+            session={session()}
+            selected={false}
+            index={0}
+            previewWidth={30}
+            sidebar
+            // Explicit columns: `window` is opt-in, not a sidebar default.
+            columns={{ row1: { left: ["index", "window", "status", "project"] } }}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 30, height: 3 },
+    );
+    await setup.renderOnce();
+    let lines = setup.captureCharFrame().split("\n");
+    expect(lines[0]).toMatch(/1\s+3\s/);
+    // `move-window` 3 -> 8: the row re-sorts, and the cell must follow
+    // without a remount. Reading the index once at mount would keep
+    // showing 3 until a reconnect.
+    setSession(mockEnrichedSession({ tmuxTarget: "dev:8.0" }));
+    await setup.renderOnce();
+    lines = setup.captureCharFrame().split("\n");
+    expect(lines[0]).toMatch(/1\s+8\s/);
+    expect(lines[0]).not.toMatch(/1\s+3\s/);
   });
 
   it("renders the short PR label on row 1 in sidebar mode", async () => {
@@ -1064,7 +1103,9 @@ describe("SessionItem prompt mode (inline)", () => {
   it("keeps the prompt on its own row in the sidebar (no room to inline)", async () => {
     const frame = await renderItem(
       {
-        session: mockEnrichedSession({ lastPrompt: "narrow prompt" }),
+        // 18 characters: fits on row 2 at 30 columns now that `window`
+        // is opt-in, not a sidebar default (it took 2 columns plus a gap).
+        session: mockEnrichedSession({ lastPrompt: "narrow rail prompt" }),
         sidebar: true,
         promptDisplay: "inline",
       },
@@ -1072,8 +1113,8 @@ describe("SessionItem prompt mode (inline)", () => {
     );
     const lines = frame.split("\n");
     // The 30-col rail can't fit an inline prompt, so inline falls back to row 2.
-    expect(lines[0]).not.toContain("narrow prompt");
-    expect(lines[1]).toContain("narrow prompt");
+    expect(lines[0]).not.toContain("narrow rail prompt");
+    expect(lines[1]).toContain("narrow rail prompt");
   });
 
   it("places the pr alongside the inline prompt on row 1", async () => {
