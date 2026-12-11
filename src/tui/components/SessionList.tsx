@@ -61,6 +61,13 @@ interface SessionListProps {
   items: FlatItem[];
   repoFacts?: RepoFactsResponse;
   marks?: Set<string>;
+  /**
+   * The select-mode range (issue #246, `V`): ids of the visible rows
+   * between the anchor and the cursor. Rendered with its own `▸` gutter
+   * mark (see SessionItem), not the marks `✓`, since the two sets mean
+   * different bulk targets.
+   */
+  selection?: Set<string>;
   selectedIndex: number;
   iconStyle?: IconStyle;
   showPreview?: boolean;
@@ -584,6 +591,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
       <SessionItem
         session={enriched(item)}
         marked={props.marks?.has(item.filteredSession.session.id)}
+        inSelection={props.selection?.has(item.filteredSession.session.id)}
         selected={index() === props.selectedIndex}
         index={getSessionIndex(props.items, index())}
         highlights={item.filteredSession.highlights}

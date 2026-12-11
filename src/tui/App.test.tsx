@@ -826,6 +826,395 @@ describe("App", () => {
     expect(frame).not.toContain("beta");
   });
 
+  // Select mode (issue #246): V anchors on the cursor row, j extends the
+  // range, the footer counts it, and x confirms the range as one kill.
+  it("selects a range with V and j, and x confirms the range", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+        mockEnrichedSession({
+          id: "s3",
+          project: "gamma",
+          cwd: "/code/gamma",
+          tmuxPane: "%30",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("1 selected");
+
+    setup.mockInput.pressKey("j");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("2 selected");
+
+    setup.mockInput.pressKey("x");
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("Kill Sessions?");
+    expect(frame).toContain("2 sessions");
+    expect(frame).toContain("Y confirm");
+
+    // Cancelling leaves the mode: the footer is back to its normal hints.
+    setup.mockInput.pressKey("n");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("selected");
+  });
+
+  it("Esc leaves select mode without quitting", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("1 selected");
+
+    deliverEscape(setup.renderer);
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).not.toContain("selected");
+    expect(frame).toContain("V select");
+  });
+
+  it("r confirms the range as one restart, with the range's own count", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+        mockEnrichedSession({
+          id: "s3",
+          project: "gamma",
+          cwd: "/code/gamma",
+          tmuxPane: "%30",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    setup.mockInput.pressKey("j");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("2 selected");
+
+    setup.mockInput.pressKey("r");
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("Restart Sessions?");
+    // The count is the range's, not the whole list's: 2 of 3 rows.
+    expect(frame).toContain("2 sessions");
+    expect(frame).not.toContain("3 sessions");
+  });
+
+  it("ignores an unshifted v: select mode is Shift+V only", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("v");
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).not.toContain("selected");
+    expect(frame).toContain("V select");
+  });
+
+  it("V on a group header does nothing", async () => {
+    await renderApp(120, 20, { groupBy: "project" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    // The cursor starts on the first group's header row.
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("selected");
+  });
+
+  it("i sends Ctrl-C to each pane in the range and reports the count", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+        mockEnrichedSession({
+          id: "s3",
+          project: "gamma",
+          cwd: "/code/gamma",
+          tmuxPane: "%30",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    setup.mockInput.pressKey("j");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("2 selected");
+
+    setup.mockInput.pressKey("i");
+    await new Promise((done) => setTimeout(done, 0));
+    await setup.renderOnce();
+    expect(sendKeysSpy.mock.calls.map((call) => call[0])).toEqual([
+      "%10",
+      "%20",
+    ]);
+    expect(sendKeysSpy.mock.calls[0]![1]).toEqual({
+      name: "c",
+      ctrl: true,
+    });
+    expect(setup.captureCharFrame()).toContain("Interrupted 2 sessions");
+  });
+
+  it("i skips rows with no pane and says so instead of counting them", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: null,
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    setup.mockInput.pressKey("j");
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("i");
+    await new Promise((done) => setTimeout(done, 0));
+    await setup.renderOnce();
+    expect(sendKeysSpy.mock.calls.map((call) => call[0])).toEqual(["%20"]);
+    expect(squish(setup.captureCharFrame())).toContain(
+      squish("Interrupted 1 of 2 sessions (1 without a pane)"),
+    );
+  });
+
+  it("i skips the picker pane itself and says so instead of blaming the row", async () => {
+    const originalPane = process.env.TMUX_PANE;
+    process.env.TMUX_PANE = "%20";
+    try {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+
+      // Select only the picker pane's row: anchor on s2.
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("1 selected");
+
+      setup.mockInput.pressKey("i");
+      await new Promise((done) => setTimeout(done, 0));
+      await setup.renderOnce();
+      expect(sendKeysSpy).not.toHaveBeenCalled();
+      expect(squish(setup.captureCharFrame())).toContain(
+        squish("Nothing to interrupt (1 in the picker pane)"),
+      );
+    } finally {
+      if (originalPane === undefined) delete process.env.TMUX_PANE;
+      else process.env.TMUX_PANE = originalPane;
+    }
+  });
+
+  it("x in select mode with an empty range leaves the mode and kills nothing", async () => {
+    await renderApp(120, 20, { groupBy: "project" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    // Down to s1, V anchors on it, back up to the alpha header.
+    setup.mockInput.pressKey("j");
+    await setup.renderOnce();
+    setup.mockInput.pressKey("V");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("1 selected");
+    setup.mockInput.pressKey("k");
+    await setup.renderOnce();
+
+    // The anchor row leaves while the cursor sits on a header: the range
+    // is now empty, so x must leave the mode and kill nothing instead of
+    // falling through to the marks or the cursor row.
+    sseCallbacks!.onSessionRemoved("s1");
+    await setup.renderOnce();
+    setup.mockInput.pressKey("x");
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).not.toContain("Kill Sessions?");
+    expect(frame).not.toContain("selected");
+    expect(frame).toContain("V select");
+  });
+
+  it("i outside select mode interrupts only the cursor row", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+        mockEnrichedSession({
+          id: "s2",
+          project: "beta",
+          cwd: "/code/beta",
+          tmuxPane: "%20",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    setup.mockInput.pressKey("i");
+    await new Promise((done) => setTimeout(done, 0));
+    await setup.renderOnce();
+    expect(sendKeysSpy.mock.calls.map((call) => call[0])).toEqual(["%10"]);
+    expect(setup.captureCharFrame()).toContain("Interrupted 1 session");
+  });
+
+  it("i reports a failed send instead of counting it", async () => {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "alpha",
+          cwd: "/code/alpha",
+          tmuxPane: "%10",
+        }),
+      ],
+      null,
+    );
+    await setup.renderOnce();
+
+    sendKeysSpy.mockImplementation(async () => false);
+    setup.mockInput.pressKey("i");
+    await new Promise((done) => setTimeout(done, 0));
+    await setup.renderOnce();
+    expect(sendKeysSpy.mock.calls.map((call) => call[0])).toEqual(["%10"]);
+    expect(squish(setup.captureCharFrame())).toContain(
+      squish("Interrupted 0 of 1 sessions (1 failed to send)"),
+    );
+  });
+
   // Pinned preview focus (docs/architecture.md#previews), one row per way
   // the list can change under it. F1: unfocused, row actions name the drawn
   // row. F2: Bound, the preview and every key follow the pin, whatever the
@@ -3067,6 +3456,112 @@ describe("App kill/restart dispatch routing", () => {
       await setup.renderOnce();
       const frame = squish(setup.captureCharFrame());
       expect(frame).not.toContain(squish("Stopping agent"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("y after x in select mode kills only the range, not the rest", async () => {
+    const { calls, restore } = captureFetch();
+    try {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: "%30",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("x");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("Kill Sessions?");
+      setup.mockInput.pressKey("y");
+      await new Promise((r) => setTimeout(r, 0));
+      await setup.renderOnce();
+      const kills = calls
+        .filter((c) => c.url.endsWith("/kill"))
+        .map((c) => c.url);
+      expect(kills.some((u) => u.includes("/sessions/s1/kill"))).toBe(true);
+      expect(kills.some((u) => u.includes("/sessions/s2/kill"))).toBe(true);
+      expect(kills.some((u) => u.includes("/sessions/s3/kill"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("y after r in select mode restarts only the range, not the rest", async () => {
+    const { calls, restore } = captureFetch();
+    try {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: "%30",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("Restart Sessions?");
+      setup.mockInput.pressKey("y");
+      await new Promise((r) => setTimeout(r, 0));
+      await setup.renderOnce();
+      const restarts = calls
+        .filter((c) => c.url.endsWith("/restart"))
+        .map((c) => c.url);
+      expect(restarts.some((u) => u.includes("/sessions/s1/restart"))).toBe(
+        true,
+      );
+      expect(restarts.some((u) => u.includes("/sessions/s2/restart"))).toBe(
+        true,
+      );
+      expect(restarts.some((u) => u.includes("/sessions/s3/restart"))).toBe(
+        false,
+      );
     } finally {
       restore();
     }

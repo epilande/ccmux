@@ -25,6 +25,8 @@ async function renderFooter(props: {
   newSessionOption?: "focused" | "dropdown";
   handoffPickMode?: boolean;
   paletteMode?: boolean;
+  selectMode?: boolean;
+  selectionCount?: number;
   view?: "sessions" | "worktrees" | "start";
   width?: number;
 }) {
@@ -42,6 +44,8 @@ async function renderFooter(props: {
         newSessionOption={props.newSessionOption}
         handoffPickMode={props.handoffPickMode}
         paletteMode={props.paletteMode}
+        selectMode={props.selectMode}
+        selectionCount={props.selectionCount}
         view={props.view}
       />
     ),
@@ -76,6 +80,21 @@ describe("Footer", () => {
   it("renders help mode dismiss text", async () => {
     const frame = await renderFooter({ helpMode: true });
     expect(frame).toContain("? or Esc close");
+  });
+
+  it("renders the select-mode line with the count and its keys", async () => {
+    const frame = await renderFooter({ selectMode: true, selectionCount: 3 });
+    expect(frame).toContain("3 selected");
+    expect(frame).toContain("j/k extend");
+    expect(frame).toContain("x kill");
+    expect(frame).toContain("r restart");
+    expect(frame).toContain("i interrupt");
+    expect(frame).toContain("V/esc exit");
+  });
+
+  it("shows the V hint on the default line", async () => {
+    const frame = await renderFooter({});
+    expect(frame).toContain("V select");
   });
 
   it("renders preview focused help text", async () => {
@@ -303,6 +322,7 @@ describe("footerHints", () => {
       "x kill",
       "n new",
       "r restart",
+      "V select",
       "b group:project",
       ": more",
       "? help",
