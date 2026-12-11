@@ -426,6 +426,63 @@ describe("SessionList", () => {
     expect(frame).toContain("app-two:main");
   });
 
+  it("draws the select-mode range with its own mark, not the marks check", async () => {
+    // Issue #246: `x`/`r`/`i` in select mode act on the range and ignore
+    // the Space marks, so the two sets must not share a glyph. The range
+    // gets `▸`, the marks keep `✓`; a row in both sets reads as in the
+    // range while the mode is on.
+    const items: FlatItem[] = [
+      makeSessionItem("s1", "proj", {
+        project: "alpha",
+        cwd: "/code/alpha",
+        gitBranch: "main",
+      }),
+      makeSessionItem("s2", "proj", {
+        project: "beta",
+        cwd: "/code/beta",
+        gitBranch: "main",
+      }),
+      makeSessionItem("s3", "proj", {
+        project: "gamma",
+        cwd: "/code/gamma",
+        gitBranch: "main",
+      }),
+    ];
+    const [tick] = createSignal(0);
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick }}>
+          <SessionList
+            items={items}
+            marks={new Set(["s2", "s3"])}
+            selection={new Set(["s1", "s3"])}
+            selectedIndex={0}
+            previewWidth={30}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 120, height: 20 },
+    );
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    const lines = frame.split("\n");
+    const alpha = lines.find((l) => l.includes("alpha"));
+    const beta = lines.find((l) => l.includes("beta"));
+    const gamma = lines.find((l) => l.includes("gamma"));
+    expect(alpha).toBeDefined();
+    expect(beta).toBeDefined();
+    expect(gamma).toBeDefined();
+    // In the range only: the range mark, no check.
+    expect(alpha).toContain("▸");
+    expect(alpha).not.toContain("✓");
+    // Marked only: the check, no range mark.
+    expect(beta).toContain("✓");
+    expect(beta).not.toContain("▸");
+    // In both sets: the range mark wins while the mode is on.
+    expect(gamma).toContain("▸");
+    expect(gamma).not.toContain("✓");
+  });
+
   it("lets an unlabeled row's prompt extend into the label's space", async () => {
     // Per-row label width (not a list-wide reservation): the idle row has no
     // trailing label, so its inline prompt runs further right than the waiting

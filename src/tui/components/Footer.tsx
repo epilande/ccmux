@@ -32,6 +32,10 @@ interface FooterProps {
   handoffDialogMode?: boolean;
   /** The Copy dialog is open. */
   copyDialogMode?: boolean;
+  /** Visual multi-select mode is on (issue #246, `V`). */
+  selectMode?: boolean;
+  /** Rows in the select-mode range, for the count in its line. */
+  selectionCount?: number;
   /** The `:` palette is open. */
   paletteMode?: boolean;
   /** The palette is the group rename prompt. */
@@ -311,6 +315,14 @@ export function copyDialogHintSegments(): { key: string; gloss: string }[] {
   ];
 }
 
+/**
+ * The select-mode line (issue #246): the count first, so a narrow footer
+ * keeps it, then the keys that act on the range and the two ways out.
+ */
+export function selectModeHints(count: number): string {
+  return `${count} selected · j/k extend · x kill · r restart · i interrupt · V/esc exit`;
+}
+
 export const Footer: Component<FooterProps> = (props) => {
   const dims = useSharedTerminalDimensions();
 
@@ -366,6 +378,11 @@ export const Footer: Component<FooterProps> = (props) => {
         </Match>
         <Match when={props.searchMode}>
           <Text fg={theme.subtext}>{SEARCH_HINTS}</Text>
+        </Match>
+        <Match when={props.selectMode}>
+          <Text fg={theme.subtext}>
+            {selectModeHints(props.selectionCount ?? 0)}
+          </Text>
         </Match>
         <Match when={true}>
           <HintLine

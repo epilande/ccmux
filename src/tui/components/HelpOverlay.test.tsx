@@ -169,11 +169,12 @@ describe("HelpOverlay sidebar mode", () => {
   // list: it needs roughly twice the entry count in rows. Height is set well
   // past the content rather than to the exact fit — at the exact fit, adding
   // any shortcut fails an unrelated section's assertion instead, which is how
-  // both `n` and `W` independently ended up raising this number.
+  // both `n` and `W` independently ended up raising this number, and how the
+  // `V`/`i` select-mode rows raised it again.
   async function renderSidebarHelp() {
     setup = await testRender(() => <HelpOverlay sidebar />, {
       width: 100,
-      height: 70,
+      height: 80,
     });
     await setup.renderOnce();
     return setup.captureCharFrame();

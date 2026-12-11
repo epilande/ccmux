@@ -222,6 +222,26 @@ export const ACTIONS = [
       { label: "Review branch vs base", keys: "D" },
     ],
   },
+  // At the end of Actions on purpose: the help overlay's pinned
+  // viewports (60x24, 100x30) probe `y` and the review row above the
+  // fold, and these two rows would push them under it.
+  {
+    id: "select",
+    key: "V",
+    desc: "Select sessions",
+    section: "Actions",
+    views: SESSIONS,
+    hint: { key: "V", verb: "select", rank: 3 },
+    palette: [{ label: "Select sessions", keys: "V" }],
+  },
+  {
+    id: "interrupt",
+    key: "i",
+    desc: "Interrupt session",
+    section: "Actions",
+    views: SESSIONS,
+    palette: [{ label: "Interrupt session", keys: "i" }],
+  },
   {
     id: "menu",
     key: "m",

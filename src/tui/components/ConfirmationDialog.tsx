@@ -32,6 +32,8 @@ export const ConfirmationDialog: Component<ConfirmationDialogProps> = (
         return "Kill Sessions?";
       case "restart":
         return "Restart Session?";
+      case "restart-group":
+        return "Restart Sessions?";
       case "send-review":
         return "Send review comments";
       default:
@@ -45,7 +47,7 @@ export const ConfirmationDialog: Component<ConfirmationDialogProps> = (
       const agent = props.session?.agentType ?? "agent";
       return `Send ${n} comment${n === 1 ? "" : "s"} to ${agent}?`;
     }
-    if (props.action === "kill-group") {
+    if (props.action === "kill-group" || props.action === "restart-group") {
       const n = props.sessionCount ?? 0;
       const label = props.groupLabel || "group";
       return `${n} session${n !== 1 ? "s" : ""} · ${label}`;

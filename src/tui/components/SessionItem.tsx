@@ -70,6 +70,12 @@ interface SessionItemProps {
   selected: boolean;
   index: number;
   marked?: boolean;
+  /**
+   * In the select-mode range (issue #246, `V`). Drawn with its own
+   * gutter mark, not the marks check: `x`/`r`/`i` in select mode act on
+   * this set and ignore the marks, so the two sets must not look alike.
+   */
+  inSelection?: boolean;
   highlights?: SessionItemHighlights | null;
   /** Live transcript-search snippet, shown dim in the prompt cell to explain
    * why the row matched when no prompt highlight applies. */
@@ -317,6 +323,7 @@ interface FieldRenderContext {
   session: EnrichedSession;
   index: number;
   marked?: boolean;
+  inSelection?: boolean;
   iconStyle?: IconStyle;
   highlights?: SessionItemProps["highlights"];
   isActivePane?: boolean;
@@ -547,7 +554,19 @@ const FieldCell: Component<{
       return (
         <box width={width}>
           <Text fg={dimColor(ctx, theme.overlay)}>
-            {ctx.marked ? "✓" : ctx.index < 9 ? `${ctx.index + 1}` : " "}
+            {/*
+             * The range mark wins over the marks check while the mode is
+             * on: `x`/`r`/`i` act on the range and ignore the marks, so a
+             * row in both sets must read as in the range. The check comes
+             * back when the mode exits.
+             */}
+            {ctx.inSelection
+              ? "▸"
+              : ctx.marked
+                ? "✓"
+                : ctx.index < 9
+                  ? `${ctx.index + 1}`
+                  : " "}
           </Text>
         </box>
       );
@@ -1147,6 +1166,9 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     },
     get marked() {
       return props.marked;
+    },
+    get inSelection() {
+      return props.inSelection;
     },
     get index() {
       return props.index;

@@ -104,6 +104,7 @@ export type ConfirmAction =
   | "kill-all"
   | "kill-group"
   | "restart"
+  | "restart-group"
   | "send-review";
 
 /** Where the new session's pane goes, in the dialog's vocabulary.
@@ -568,6 +569,18 @@ interface TUIState {
    */
   scope: string | null;
   markedSessions: Set<string>;
+  /**
+   * Visual multi-select mode (issue #246, `V`): when true, the selection
+   * is the contiguous run of visible session rows between the anchor row
+   * the mode opened on and the cursor row. Group headers inside the run
+   * are skipped, and rows a filter, hide-idle, or a collapsed group hides
+   * are never in it, because the range is read off the visible flat list.
+   * `selectAnchorId` is the id of the row the mode opened on: an id, not
+   * a position, so rows arriving or leaving above the anchor cannot shift
+   * the range onto other rows.
+   */
+  selectMode: boolean;
+  selectAnchorId: string | null;
   /**
    * The Worktrees panel, or null when closed. `repo` is the scope it was
    * opened on (one main checkout, or null for all repos); the panel follows
@@ -1330,6 +1343,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     palette: null,
     scope: null,
     markedSessions: new Set<string>(),
+    selectMode: false,
+    selectAnchorId: null,
     worktrees: null,
     sourcePicker: null,
     notice: null,
@@ -1951,6 +1966,40 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     return header?.members.map((fs) => fs.session) ?? [];
   });
 
+  /**
+   * The select-mode range (issue #246): the ids of the visible session
+   * rows between the anchor and the cursor, inclusive. Headers in the
+   * range carry no id and are skipped. The anchor is resolved by id on
+   * every read, so a row arriving or leaving above it moves its position
+   * without moving the range. If the anchor row itself left the board,
+   * the range re-anchors on the cursor row rather than pointing at the
+   * row that took its place. The fallback below is only a read-time
+   * safety net: the durable re-anchor lives in selectItemAt, which every
+   * cursor move routes through, so the range keeps extending after the
+   * anchor leaves instead of pinning at one row.
+   */
+  const selectModeSessionIds = createMemo((): string[] => {
+    if (!state.selectMode || state.selectAnchorId === null) return [];
+    const items = flatItems();
+    if (items.length === 0) return [];
+    const cursor = selectedIndex();
+    if (cursor < 0) return [];
+    let anchor = items.findIndex(
+      (item) =>
+        item.type === "session" &&
+        item.filteredSession.session.id === state.selectAnchorId,
+    );
+    if (anchor < 0) anchor = cursor;
+    const lo = Math.min(anchor, cursor);
+    const hi = Math.max(anchor, cursor);
+    const ids: string[] = [];
+    for (let i = lo; i <= hi; i++) {
+      const item = items[i]!;
+      if (item.type === "session") ids.push(item.filteredSession.session.id);
+    }
+    return ids;
+  });
+
   /** Select an item in the flat list by index.
    *  Batched to prevent transient states where selectedIndex() falls back to 0. */
   function selectItemAt(index: number) {
@@ -1958,6 +2007,27 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     if (index < 0 || index >= items.length) return;
     const item = items[index];
     batch(() => {
+      // Select mode (issue #246): the anchor is a session id, and if that
+      // row left the board the range memo can only fall back to the cursor
+      // row on each read, which pins the range at one row forever. Every
+      // cursor move routes through here, so re-anchor durably on the row
+      // the cursor is leaving before landing: the next move then extends
+      // from it. A header under the old cursor has no id to anchor on, so
+      // the memo's fallback keeps covering that case until the cursor
+      // lands on a session row.
+      if (state.selectMode && state.selectAnchorId !== null) {
+        const anchorAlive = items.some(
+          (candidate) =>
+            candidate.type === "session" &&
+            candidate.filteredSession.session.id === state.selectAnchorId,
+        );
+        if (!anchorAlive) {
+          const current = items[selectedIndex()];
+          if (current?.type === "session") {
+            setState("selectAnchorId", current.filteredSession.session.id);
+          }
+        }
+      }
       if (item.type === "session") {
         const sessionId = item.filteredSession.session.id;
         const changed = state.selectedSessionId !== sessionId;
@@ -3377,6 +3447,28 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         return next;
       });
     },
+
+    /** Enter select mode anchored on the cursor row (issue #246, `V`). A
+     *  no-op with no session row under the cursor: `V` on a group header
+     *  or an empty board does nothing instead of opening a mode with
+     *  nothing in it, which `x` and `r` would then have to refuse. */
+    enterSelectMode() {
+      const item = selectedFlatItem();
+      if (!item || item.type !== "session") return;
+      setState("selectMode", true);
+      setState("selectAnchorId", item.filteredSession.session.id);
+    },
+
+    /** Leave select mode and drop the anchor, which clears the range. */
+    exitSelectMode() {
+      setState("selectMode", false);
+      setState("selectAnchorId", null);
+    },
+
+    toggleSelectMode() {
+      if (state.selectMode) this.exitSelectMode();
+      else this.enterSelectMode();
+    },
     markAllSessions(clear = false) {
       const visible = flatItems().flatMap((item) =>
         item.type === "session" ? [item.filteredSession.session.id] : [],
@@ -4029,6 +4121,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     selectedIndex,
     selectedFlatItem,
     selectedSession,
+    selectModeSessionIds,
     previewFocus,
     focusedSession,
     selectedHeaderKey,

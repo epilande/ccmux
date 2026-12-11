@@ -2696,6 +2696,110 @@ export function App(props: AppProps) {
    *  kill a background row with no stop command) surfaces via the same
    *  action-result toast as the other failure paths above, rather than
    *  silently dropping the failure. */
+  /**
+   * The select-mode range as session rows (issue #246), in list order.
+   * Ids the list no longer holds are dropped: a row that left the board
+   * while the mode was open is out of the range, not a stale target.
+   */
+  function selectModeTargets(): EnrichedSession[] {
+    return store.selectModeSessionIds().flatMap((id) => {
+      const session = store.state.sessions.find((row) => row.id === id);
+      return session ? [session] : [];
+    });
+  }
+
+  /** The confirm dialog's label for a bulk target list: the same
+   *  pane-or-project names the marked-kill path already shows. */
+  function selectTargetsLabel(sessions: EnrichedSession[]): string {
+    return sessions
+      .map((s) => s.tmuxTarget ?? s.tmuxPane ?? s.project)
+      .join(", ");
+  }
+
+  /**
+   * Send Ctrl-C to each target's pane (issue #246 bulk interrupt). A row
+   * with no pane is skipped, never retargeted: the send goes to the `%N`
+   * pane id the row itself carries, through the same `sendKeys` the
+   * bound-preview path uses. The picker's own pane is skipped too: a
+   * session tracked on the pane the picker runs in would otherwise have
+   * its Ctrl-C land on the picker itself and kill it.
+   */
+  async function interruptSessions(
+    sessions: EnrichedSession[],
+  ): Promise<void> {
+    const selfPane = process.env.TMUX_PANE ?? null;
+    let sent = 0;
+    let failed = 0;
+    let withoutPane = 0;
+    let ownPane = 0;
+    for (const session of sessions) {
+      if (!session.tmuxPane) {
+        withoutPane++;
+        continue;
+      }
+      if (selfPane !== null && session.tmuxPane === selfPane) {
+        ownPane++;
+        continue;
+      }
+      if (await sendKeys(session.tmuxPane, { name: "c", ctrl: true })) sent++;
+      else failed++;
+    }
+    const total = sessions.length;
+    if (sent === total) {
+      store.actions.showToast(
+        `Interrupted ${sent} session${sent === 1 ? "" : "s"}`,
+        3_000,
+      );
+    } else if (sent === 0 && withoutPane + ownPane === total) {
+      // A row with no pane and the picker pane itself are different
+      // nothings: saying "no pane" when every selected row is the picker
+      // itself would send the user looking for a pane that exists.
+      const rest = [
+        ...(withoutPane > 0 ? [`${withoutPane} without a pane`] : []),
+        ...(ownPane > 0 ? [`${ownPane} in the picker pane`] : []),
+      ].join(", ");
+      store.actions.showToast(`Nothing to interrupt (${rest})`, 3_000);
+    } else {
+      // A failed send is not a missing pane: say how many landed, and
+      // what the rest were, instead of blaming the rows.
+      const rest = [
+        ...(withoutPane > 0 ? [`${withoutPane} without a pane`] : []),
+        ...(ownPane > 0 ? [`${ownPane} in the picker pane`] : []),
+        ...(failed > 0 ? [`${failed} failed to send`] : []),
+      ].join(", ");
+      store.actions.showToast(
+        `Interrupted ${sent} of ${total} sessions (${rest})`,
+        3_000,
+      );
+    }
+  }
+
+  /**
+   * Restart one session by id, the way `killOrCancelSession` kills one:
+   * the daemon call carries its own failure toast instead of floating a
+   * rejected promise. A one-shot invoke row cancels instead of
+   * restarting, the same path a single restart takes.
+   */
+  function restartSession(id: string) {
+    const session = store.state.sessions.find((s) => s.id === id);
+    const path = session
+      ? restartActionPath(session)
+      : `/sessions/${id}/restart`;
+    fetch(`${getDaemonUrl()}${path}`, { method: "POST" })
+      .then(async (response) => {
+        if (response.ok) return;
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        store.actions.showToast(
+          `Restart failed: ${body?.error ?? response.statusText}`,
+        );
+      })
+      .catch((err: unknown) => {
+        store.actions.showToast(`Restart failed: ${errText(err)}`);
+      });
+  }
+
   function killOrCancelSession(id: string) {
     const session = store.state.sessions.find((s) => s.id === id);
     const path = session ? killActionPath(session) : `/sessions/${id}/kill`;
@@ -3718,6 +3822,10 @@ export function App(props: AppProps) {
       for (const id of store.state.confirmSessionIds) {
         killOrCancelSession(id);
       }
+    } else if (action === "restart-group") {
+      for (const id of store.state.confirmSessionIds) {
+        restartSession(id);
+      }
     } else if (action === "restart" && sessionId) {
       const session = store.state.sessions.find((s) => s.id === sessionId);
       // A one-shot invoke has no meaningful restart; cancel it instead.
@@ -4398,6 +4506,14 @@ export function App(props: AppProps) {
       }
     }
 
+    // Select mode owns Esc: it leaves the mode instead of quitting the
+    // picker (the `q`/Esc case at the end of the switch would exit).
+    if (store.state.selectMode && key === "escape") {
+      store.actions.exitSelectMode();
+      event.preventDefault();
+      return;
+    }
+
     switch (key) {
       case "J":
       case "j":
@@ -4535,6 +4651,30 @@ export function App(props: AppProps) {
             store.actions.showConfirmDialog(null, "kill-all", ids);
           }
         } else {
+          // In select mode `x` kills the range, not the marks or the
+          // cursor row: one confirmation carrying the count (issue #246).
+          // The mode ends when the dialog opens; the dialog holds its own
+          // snapshot of the ids, so a list change under it cannot retarget
+          // the kill. An empty range leaves the mode and does nothing:
+          // falling through would kill the marks behind the user's back
+          // while the mode stays on.
+          if (store.state.selectMode) {
+            const selected = selectModeTargets();
+            if (selected.length > 0) {
+              store.actions.showConfirmDialog(
+                null,
+                "kill-group",
+                selected.map((s) => s.id),
+                selectTargetsLabel(selected),
+              );
+              store.actions.exitSelectMode();
+              event.preventDefault();
+              break;
+            }
+            store.actions.exitSelectMode();
+            event.preventDefault();
+            break;
+          }
           const marked = store
             .filteredSessions()
             .filter((s) => store.state.markedSessions.has(s.session.id))
@@ -4573,6 +4713,18 @@ export function App(props: AppProps) {
         // group behaves like the group menu's item; global otherwise. The
         // panel's own `s` widens from there.
         store.actions.showWorktrees(selectedRepoRoot());
+        event.preventDefault();
+        break;
+
+      case "V":
+      case "v":
+        // Shift+V only, like every other capital action in this switch
+        // (`W` above). Both spellings are matched because the key arrives
+        // as name `"V"` or as `"v"` with `shift` set; gating on the
+        // modifier is what keeps a bare `v` from opening select mode.
+        // Entering anchors on the cursor row; leaving clears the range.
+        if (key !== "V" && !event.shift) break;
+        store.actions.toggleSelectMode();
         event.preventDefault();
         break;
 
@@ -4619,6 +4771,27 @@ export function App(props: AppProps) {
         if (key === "R" || event.shift) {
           refreshAll();
         } else {
+          // In select mode `r` restarts the range behind one
+          // confirmation, the same way `x` kills it (issue #246). An
+          // empty range leaves the mode and does nothing, the same as
+          // `x` above, instead of restarting the cursor row.
+          if (store.state.selectMode) {
+            const selected = selectModeTargets();
+            if (selected.length > 0) {
+              store.actions.showConfirmDialog(
+                null,
+                "restart-group",
+                selected.map((s) => s.id),
+                selectTargetsLabel(selected),
+              );
+              store.actions.exitSelectMode();
+              event.preventDefault();
+              break;
+            }
+            store.actions.exitSelectMode();
+            event.preventDefault();
+            break;
+          }
           const sessionToRestart = store.selectedSession();
           if (sessionToRestart) {
             store.actions.showConfirmDialog(sessionToRestart.id, "restart");
@@ -4626,6 +4799,21 @@ export function App(props: AppProps) {
         }
         event.preventDefault();
         break;
+
+      case "i": {
+        // Interrupt (issue #246): Ctrl-C to every pane in the select-mode
+        // range, or to the cursor row outside it. No confirmation: it
+        // stops the run in progress, it does not end the session.
+        const single = store.selectedSession();
+        const targets = store.state.selectMode
+          ? selectModeTargets()
+          : single
+            ? [single]
+            : [];
+        if (targets.length > 0) void interruptSessions(targets);
+        event.preventDefault();
+        break;
+      }
 
       case "P":
       case "p":
@@ -4863,6 +5051,7 @@ export function App(props: AppProps) {
             items={store.flatItems()}
             repoFacts={repoFacts.data()}
             marks={store.state.markedSessions}
+            selection={new Set(store.selectModeSessionIds())}
             selectedIndex={store.selectedIndex()}
             iconStyle={store.state.iconStyle}
             showPreview={store.state.showPreview}
@@ -4981,6 +5170,8 @@ export function App(props: AppProps) {
             handoffPickMode={store.state.handoffPick !== null}
             handoffDialogMode={store.state.handoffDialog !== null}
             copyDialogMode={store.state.copyDialog !== null}
+            selectMode={store.state.selectMode}
+            selectionCount={store.selectModeSessionIds().length}
             paletteMode={store.state.palette !== null}
             renameMode={store.state.palette?.rename !== undefined}
             view={view()}
@@ -5136,7 +5327,8 @@ export function App(props: AppProps) {
               store.state.confirmAction === "send-review"
                 ? pendingReviewNoteCount()
                 : store.state.confirmAction === "kill-group" ||
-                    store.state.confirmAction === "kill-all"
+                    store.state.confirmAction === "kill-all" ||
+                    store.state.confirmAction === "restart-group"
                   ? store.state.confirmSessionIds.length
                   : store.filteredSessions().length
             }
