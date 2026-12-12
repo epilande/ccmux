@@ -9,12 +9,25 @@
 // bun) launched pi. Authored as JS (not TS) so it stays out of ccmux's own
 // TypeScript compilation, mirroring src/plugins/opencode/plugin.js.
 
-import { writeFile, rename, unlink, mkdir } from "node:fs/promises";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+// Names of possible question tools from major Pi questions extensions.
+// `ask_user_question` used by @juicesharp/rpiv-ask-user-question extension
+// `ask_question` used by @fitchmultz/pi-ask-question extension
+// `ask_user` used by pi-ask-user extension
+// `question` and `questionnaire` used by pi-question-tool and @dohmboy64bit/pi-qwizard extension 
+const QUESTION_TOOLS = new Set([
+  "question",
+  "questionnaire",
+  "ask_user_question",
+  "ask_question",
+  "ask_user",
+]);
 
 /**
  * @typedef {object} MarkerState
- * @property {"idle"|"working"} [state]
+ * @property {"idle"|"working"|"waiting_question"} [state]
  * @property {string} [directory]
  * @property {string} [transcript_path]
  * @property {string} [last_prompt]
@@ -47,6 +60,8 @@ export function makeExtension({ markersDir, version, now = Date.now }) {
    * @type {Map<string, MarkerState>}
    */
   const sessionState = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const pendingQuestions = new Map();
   /**
    * Serialize tmp+rename writes so events firing in the same tick
    * (before_agent_start -> agent_start) can't race on disk.
@@ -103,6 +118,7 @@ export function makeExtension({ markersDir, version, now = Date.now }) {
 
   async function removeMarker(sessionId) {
     sessionState.delete(sessionId);
+    pendingQuestions.delete(sessionId);
     try {
       await unlink(markerPath(sessionId));
     } catch (err) {
@@ -174,10 +190,45 @@ export function makeExtension({ markersDir, version, now = Date.now }) {
       return queue(() => writeMerged(sessionId, { state: "working" }));
     });
 
+    // Question tools pause for terminal input. Match their lifecycle by
+    // call ID so parallel questions stay waiting until the last one ends.
+    pi.on("tool_execution_start", async (event, ctx) => {
+      if (!QUESTION_TOOLS.has(event?.toolName) || !ctx?.hasUI) return;
+      // Older Pi versions expose hasUI but not mode.
+      if (ctx.mode !== undefined && ctx.mode !== "tui") return;
+      const sessionId = sessionIdOf(ctx);
+      if (!sessionId || !event.toolCallId) return;
+      return queue(() => {
+        const pending = pendingQuestions.get(sessionId);
+        if (pending) {
+          pending.add(event.toolCallId);
+          return;
+        }
+        pendingQuestions.set(sessionId, new Set([event.toolCallId]));
+        return writeMerged(sessionId, { state: "waiting_question" });
+      });
+    });
+
+    // This also fires for cancelled and failed calls, not just answers.
+    pi.on("tool_execution_end", async (event, ctx) => {
+      if (!QUESTION_TOOLS.has(event?.toolName)) return;
+      const sessionId = sessionIdOf(ctx);
+      if (!sessionId) return;
+      return queue(() => {
+        const pending = pendingQuestions.get(sessionId);
+        if (!pending?.delete(event.toolCallId) || pending.size > 0) return;
+        pendingQuestions.delete(sessionId);
+        return writeMerged(sessionId, { state: "working" });
+      });
+    });
+
     pi.on("agent_end", async (_event, ctx) => {
       const sessionId = sessionIdOf(ctx);
       if (!sessionId) return;
-      return queue(() => writeMerged(sessionId, { state: "idle" }));
+      return queue(() => {
+        pendingQuestions.delete(sessionId);
+        return writeMerged(sessionId, { state: "idle" });
+      });
     });
 
     pi.on("session_shutdown", async (_event, ctx) => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { join } from "path";
 import { tmpdir } from "os";
+import { join } from "path";
 
 const tempRoot = join(
   tmpdir(),
@@ -21,11 +21,11 @@ mock.module("../../../lib/config", () => ({
 }));
 
 import pkg from "../../../../package.json" with { type: "json" };
-import { PiHookAdapter } from "./hook-adapter";
+import type { Session, TmuxPane } from "../../../types/session";
 import type { HookManagerContext } from "../../hook-adapter";
 import type { SessionPidMarker } from "../../session-markers";
 import { loadMarkerIntoCache, refreshMarkerCache } from "../../session-markers";
-import type { Session, TmuxPane } from "../../../types/session";
+import { PiHookAdapter } from "./hook-adapter";
 
 const CCMUX_VERSION = pkg.version;
 
@@ -214,6 +214,27 @@ describe("PiHookAdapter", () => {
       expect(session.state.status).toBe("working");
       expect(session.state.attentionType).toBe(null);
       expect(session.state.lastPrompt).toBe("do the thing");
+    });
+
+    it("projects a question wait when linking an already-paused Pi session", async () => {
+      const session: FakeSession = {
+        id: "sess-1",
+        agentType: "pi",
+        trackingMode: "pane",
+        tmuxPane: "%1",
+        state: {},
+      };
+      const ctx = makeCtx([session], [makePane("%1", 9000)]);
+      const marker = makeMarker({ state: "waiting_question" });
+      writeMarkerToCache(marker);
+
+      await adapter.onMarkerAdded(marker, ctx);
+
+      expect(session.state).toMatchObject({
+        status: "waiting",
+        attentionType: "question",
+        pendingTool: null,
+      });
     });
 
     it("projects idle state when the marker is idle", async () => {

@@ -20,7 +20,8 @@ import {
   type HookManagerContext,
 } from "../../hook-adapter";
 import type { SessionPidMarker } from "../../session-markers";
-import type { SessionState, SessionStatus } from "../../../types/session";
+import type { SessionState } from "../../../types/session";
+import { markerStatusState } from "../../cascade-evaluator";
 
 const CCMUX_VERSION: string = pkg.version;
 
@@ -55,12 +56,13 @@ function inspectInstalledExtension(path: string): {
  *   form keeps the template out of ccmux's TypeScript build.
  * - Marker handling, like Cursor, is 1:1 (pi runs one session per
  *   process). `onMarkerAdded` correlates `marker.pid` -> pane -> session
- *   via PID ancestry and links `nativeSessionId`; subsequent working<->idle
+ *   via PID ancestry and links `nativeSessionId`; subsequent state
  *   flips ride the generic cascade (`genericMarkerSource`) on marker change.
  *
  * The extension writes a marker at `session_start` (which pi fires at
  * launch with full identity), flips it working/idle on `agent_start`/
- * `agent_end`, and removes it on `session_shutdown`.
+ * `agent_end`, tracks question waits on tool events, and removes it on
+ * `session_shutdown`.
  */
 export class PiHookAdapter implements HookAdapter {
   readonly agentType = "pi";
@@ -214,14 +216,11 @@ async function findTargetSession(
 /**
  * Map a pi marker into the SessionState fields the adapter owns. pi never
  * emits `waiting_permission` (it runs tools without an approval pause), so
- * this is a plain working/idle projection plus the captured prompt.
+ * this projects working/idle and question waits plus the captured prompt.
  */
 function stateFromPiMarker(marker: SessionPidMarker): Partial<SessionState> {
-  const status: SessionStatus = marker.state === "working" ? "working" : "idle";
   return {
-    status,
-    attentionType: null,
-    pendingTool: null,
+    ...markerStatusState(marker),
     lastPrompt: marker.last_prompt,
     lastActivityAt: marker.state_timestamp
       ? new Date(marker.state_timestamp * 1000).toISOString()

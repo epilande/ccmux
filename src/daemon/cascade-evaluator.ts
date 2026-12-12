@@ -1,7 +1,7 @@
 import type { AttentionType, Session, SessionStatus } from "../types/session";
+import { aggregateOpenCodeMarkers } from "./adapters/opencode/aggregate";
 import type { SessionPidMarker } from "./session-markers";
 import type { TerminalDetectionResult } from "./terminal-detector";
-import { aggregateOpenCodeMarkers } from "./adapters/opencode/aggregate";
 
 /**
  * The subset of session state that genuinely competes across cascade
@@ -368,10 +368,9 @@ export function markerStatusState(marker: SessionPidMarker): CascadeState {
       pendingTool: marker.pending_tool ?? null,
     };
   }
-  // OpenCode's question tool (issue #137). Only its plugin writes this state
-  // today, and OpenCode routes through `openCodeMarkerSource`, but the
-  // projection lives here too so the canonical map can't drift from the
-  // aggregate's.
+  // Used for OpenCode's question tool (issue #137) and Pi question tools.
+  // OpenCode routes through `openCodeMarkerSource`, but the projection
+  // lives here too so the canonical map can't drift from the aggregate's.
   if (marker.state === "waiting_question") {
     return { status: "waiting", attentionType: "question", pendingTool: null };
   }

@@ -1458,13 +1458,13 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     commandPatterns: [/pi-coding-agent[/\\]dist[/\\]cli\.js/i],
     versionCommand: "pi --version",
     // pi has no native tool-approval pause (it executes tools immediately),
-    // so there is no reliable `waiting` string to match. Its idle footer
+    // so there is no permission prompt to match. Its idle footer
     // also contains the word "interrupt", so unlike codex/gemini we must
     // NOT key `working` on "interrupt". The streaming-only footer message
     // is the literal `Working...` (and `Thinking...` while thinking blocks
     // are hidden); both are pi's `defaultWorkingMessage`/`hiddenThinkingLabel`.
     // When the hooks extension is installed, the marker is the authoritative
-    // working/idle source via the cascade; these rules are the no-hooks
+    // status source via the cascade; these rules are the no-hooks
     // fallback.
     terminalRules: [
       {
@@ -1483,14 +1483,13 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     ],
     // No Approve/Deny keys ON PURPOSE (issue #26 decision, re-verified live
     // on pi 0.79.9: a bash curl ran in 0.1s with no prompt of any kind). pi
-    // has no tool-approval pause — tools execute immediately — so a
-    // `permission` wait can never exist and there is nothing for Approve/Deny
-    // to drive. pi DOES ship an `ask_question` tool that can pause a session
-    // on a model-initiated question, but ccmux has no pi waiting detection
-    // (the extension marker only writes working/idle and the terminal rules
-    // above only detect working), so no waiting notification ever fires and
-    // no waiting-state Reply can attach. Revisit the Approve/Deny half only
-    // if a pi release adds an approval gate (a user-installed
+    // has no native tool-approval pause — tools execute immediately — so a
+    // native `permission` wait can never exist and there is nothing for
+    // Approve/Deny to drive. Nuance: Pi question extensions can pause a
+    // session on a model-initiated question. The ccmux extension reports
+    // these waits, but the notifications are informational; answer in the
+    // Pi pane rather than via inline Reply. Revisit the Approve/Deny half
+    // only if a pi release adds an approval gate (a user-installed
     // tool_call-gating extension is out of scope).
     //
     // `replyOnFinished` verified live on pi 0.79.9 (issue #35, the deferred

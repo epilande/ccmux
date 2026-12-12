@@ -33,6 +33,8 @@ function makeCtx(
 ): PiExtensionContext {
   return {
     cwd,
+    hasUI: true,
+    mode: "tui",
     sessionManager: {
       getSessionId: () => sessionId,
       getSessionFile: () => file,
@@ -110,6 +112,70 @@ describe("pi ccmux extension", () => {
     expect(readMarker("S1").state).toBe("working");
 
     await handlers.get("agent_end")!(null, ctx);
+    expect(readMarker("S1").state).toBe("idle");
+  });
+
+  it.each(["ask_user_question", "ask_question"])(
+    "waits while %s is open, then resumes working",
+    async (toolName) => {
+      const { pi, handlers } = makeFakePi();
+      makeExtension({ markersDir, version: "1.0.0" })(pi);
+      const ctx = makeCtx("S1");
+      const call = { toolName, toolCallId: "call-1" };
+
+      await handlers.get("session_start")!(null, ctx);
+      await handlers.get("agent_start")!(null, ctx);
+      await handlers.get("tool_execution_start")!(call, ctx);
+      expect(readMarker("S1").state).toBe("waiting_question");
+
+      await handlers.get("tool_execution_end")!(call, ctx);
+      expect(readMarker("S1").state).toBe("working");
+    },
+  );
+
+  it("ignores non-question tools and question tools outside the TUI", async () => {
+    const { pi, handlers } = makeFakePi();
+    makeExtension({ markersDir, version: "1.0.0" })(pi);
+    const ctx = makeCtx("S1");
+    const call = { toolName: "ask_user_question", toolCallId: "call-1" };
+
+    await handlers.get("session_start")!(null, ctx);
+    await handlers.get("agent_start")!(null, ctx);
+    const start = handlers.get("tool_execution_start")!;
+    await start({ ...call, toolName: "read" }, ctx);
+    await start(call, { ...ctx, mode: "print", hasUI: false });
+    await start(call, { ...ctx, mode: "rpc" });
+    expect(readMarker("S1").state).toBe("working");
+  });
+
+  it("keeps parallel questions waiting until the last one ends", async () => {
+    const { pi, handlers } = makeFakePi();
+    makeExtension({ markersDir, version: "1.0.0" })(pi);
+    const ctx = makeCtx("S1");
+    const first = { toolName: "ask_user_question", toolCallId: "call-1" };
+    const second = { ...first, toolCallId: "call-2" };
+
+    await handlers.get("session_start")!(null, ctx);
+    await handlers.get("agent_start")!(null, ctx);
+    await handlers.get("tool_execution_start")!(first, ctx);
+    await handlers.get("tool_execution_start")!(second, ctx);
+    await handlers.get("tool_execution_end")!(second, ctx);
+    expect(readMarker("S1").state).toBe("waiting_question");
+    await handlers.get("tool_execution_end")!({ ...first, isError: true }, ctx);
+    expect(readMarker("S1").state).toBe("working");
+  });
+
+  it("clears a pending question on agent_end and ignores a late tool end", async () => {
+    const { pi, handlers } = makeFakePi();
+    makeExtension({ markersDir, version: "1.0.0" })(pi);
+    const ctx = makeCtx("S1");
+    const call = { toolName: "ask_user_question", toolCallId: "call-1" };
+
+    await handlers.get("session_start")!(null, ctx);
+    await handlers.get("agent_start")!(null, ctx);
+    await handlers.get("tool_execution_start")!(call, ctx);
+    await handlers.get("agent_end")!(null, ctx);
+    await handlers.get("tool_execution_end")!(call, ctx);
     expect(readMarker("S1").state).toBe("idle");
   });
 
