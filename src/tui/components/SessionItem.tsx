@@ -2,7 +2,7 @@ import type { Component } from "solid-js";
 import { createMemo, For, Index, Show } from "solid-js";
 import { useTick } from "../store";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
-import { MouseButton, type MouseEvent } from "@opentui/core";
+import { MouseButton, TextAttributes, type MouseEvent } from "@opentui/core";
 import type { EnrichedSession } from "../../types";
 import type { IconStyle } from "../../lib/icons";
 import type {
@@ -44,6 +44,7 @@ import {
 } from "./session-columns";
 import { theme } from "../theme";
 import type { MatchSource } from "../utils/grouping";
+import { tmuxWindowIndex } from "../utils/grouping";
 import {
   displayWidth,
   formatRelativeTime,
@@ -551,6 +552,34 @@ const FieldCell: Component<{
           </Text>
         </box>
       );
+    case "window": {
+      // Read the index inside the <Text> child, not a captured const:
+      // the component body runs once at mount, so a const read here
+      // freezes the cell on the index the row mounted with. A read in
+      // the child expression subscribes to the session store, so after
+      // `move-window` the cell follows the row's new index the way the
+      // other cells follow theirs (see the `status` case).
+      // Rendered as `:3`, like tmux's `#I`: the colon marks it as a
+      // window, not a second row number, and the DIM attribute (on top
+      // of the overlay color) makes it visibly fainter than the jump
+      // key, which carries no dim attribute. Right-aligned in its box
+      // when placed on the right, like the `pr` cell.
+      return (
+        <box width={width}>
+          <Text
+            fg={dimColor(ctx, theme.overlay)}
+            attributes={TextAttributes.DIM}
+            wrapMode="none"
+          >
+            {(() => {
+              const index = tmuxWindowIndex(ctx.session);
+              const label = index === null ? "" : `:${index}`;
+              return alignText(label, width, side);
+            })()}
+          </Text>
+        </box>
+      );
+    }
     case "status": {
       const mode = (entry.mode as StatusMode) ?? "icon";
       // Read `originInvocationStatus` inside the <Show when> getter (not a
@@ -1338,6 +1367,10 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
  * Whether a field should be rendered when it has no data.
  * Row-1 fields like `status` always render (they have a state to display);
  * pure-text fields like `prompt` would render an empty cell, so we hide them.
+ * `window` is not hidden: its cell is a fixed-width column, and hiding it
+ * on rows with no tmux target would shift the cells after it left by the
+ * column width, so mixed lists would not line up. The cell renders blank
+ * instead (see the `window` case in `FieldCell`).
  */
 function visibleField(session: EnrichedSession, field: ColumnField): boolean {
   switch (field) {

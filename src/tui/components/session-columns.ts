@@ -1,4 +1,4 @@
-import { isSyntheticGroupKey } from "../utils/grouping";
+import { isSyntheticGroupKey, tmuxWindowIndex } from "../utils/grouping";
 import type {
   Responsive,
   BreakpointConfig,
@@ -209,6 +209,11 @@ const DEFAULT_COLUMNS: ColumnsConfig = {
  */
 export const SIDEBAR_DEFAULT_COLUMNS: ColumnsConfig = {
   row1: {
+    // `window` is opt-in, not a default: on the 30-col rail it takes 3
+    // columns plus a gap (4 with a 3-digit index), so prompts and branch
+    // names that otherwise fit get clipped. The numeric sort stays on
+    // either way; users who want the column add it under
+    // `sidebar.columns`, on the right side of the row.
     left: ["index", "status", "project"],
     right: ["pr:short", "agent:short"],
   },
@@ -398,6 +403,48 @@ export function prColumnWidth(
   for (const session of sessions)
     widest = Math.max(widest, displayWidth(prLabel(session, mode)));
   return Math.min(PR_COLUMN_MAX, widest);
+}
+
+/**
+ * The width a window column needs to fit every one of `sessions`' window
+ * indices as `:N`: 3 columns up to window 99, 4 up to 999. A fixed 3 would clip a
+ * 3-digit index, so window 100 would read as `:10`.
+ */
+export function windowColumnWidth(sessions: EnrichedSession[]): number {
+  let widest = 3;
+  for (const session of sessions) {
+    const index = tmuxWindowIndex(session);
+    if (index !== null) widest = Math.max(widest, 1 + String(index).length);
+  }
+  return Math.min(4, widest);
+}
+
+/**
+ * Pin the window column to one width for the whole list (see
+ * {@link windowColumnWidth}), wherever the field is placed: the README
+ * recommends the right side of the row, but `sidebar.columns` can put
+ * it anywhere.
+ */
+export function sizeWindowColumn(
+  cols: ResolvedColumns,
+  width: number,
+): ResolvedColumns {
+  if (width <= 0) return cols;
+  const hasWindow = (row: ResolvedRow): boolean =>
+    [...row.left, ...row.right].some((e) => e.field === "window");
+  if (!hasWindow(cols.row1) && !hasWindow(cols.row2)) return cols;
+  // A width already set on the entry wins: the list only fills in the
+  // width when the entry has none, so a configured width is never lost.
+  const size = (row: ResolvedRow): ResolvedRow => ({
+    ...row,
+    left: row.left.map((e) =>
+      e.field === "window" ? { ...e, width: e.width ?? width } : e,
+    ),
+    right: row.right.map((e) =>
+      e.field === "window" ? { ...e, width: e.width ?? width } : e,
+    ),
+  });
+  return { ...cols, row1: size(cols.row1), row2: size(cols.row2) };
 }
 
 /**
@@ -591,6 +638,8 @@ export function hasFieldData(
       return !!session.version;
     case "pane":
       return !!session.tmuxTarget;
+    case "window":
+      return tmuxWindowIndex(session) !== null;
     case "time":
       return !!(session.lastUserInputAt ?? session.lastActivityAt);
     case "prompt":
@@ -1108,6 +1157,8 @@ export function entryRightWidth(
       return 10;
     case "pane":
       return 12;
+    case "window":
+      return 3;
     case "time":
       return 4;
     case "index":
@@ -1131,6 +1182,7 @@ export const COLUMN_LABELS: Record<ColumnField, string> = {
   agent: "agent",
   version: "version",
   pane: "pane",
+  window: "window",
   time: "age",
   prompt: "prompt",
   cwd: "cwd",

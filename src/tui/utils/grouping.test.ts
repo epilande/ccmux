@@ -10,6 +10,7 @@ import {
   scrollTarget,
   sortGroups,
   groupSessions,
+  tmuxWindowIndex,
   normalizeGroupAliases,
   normalizeGroupLayouts,
   resolveGroupName,
@@ -1416,5 +1417,237 @@ describe("normalizeGroupLayouts", () => {
   it("is empty for anything that is not an object", () => {
     expect(normalizeGroupLayouts(undefined)).toEqual({});
     expect(normalizeGroupLayouts([])).toEqual({});
+  });
+});
+
+describe("tmuxWindowIndex", () => {
+  it("parses the window between the colon and the dot", () => {
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:2.0" }))).toBe(2);
+    expect(
+      tmuxWindowIndex(mockSession({ tmuxTarget: "my-session:10.3" })),
+    ).toBe(10);
+  });
+
+  it("returns null with no target or no numeric window", () => {
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: null }))).toBeNull();
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev" }))).toBeNull();
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:2" }))).toBeNull();
+  });
+
+  it("returns window 0 for the first window", () => {
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:0.0" }))).toBe(0);
+  });
+
+  it("rejects malformed window parts instead of coercing them", () => {
+    // A bare Number check would accept these as real windows; the full
+    // reason is in the comment on tmuxWindowIndex.
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:.0" }))).toBeNull();
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:0x1.0" }))).toBeNull();
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:1e2.0" }))).toBeNull();
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:-1.0" }))).toBeNull();
+    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:abc.0" }))).toBeNull();
+  });
+});
+
+describe("buildFlatItems window index order", () => {
+  const label = (i: ReturnType<typeof buildFlatItems>[number]) =>
+    i.type === "header" ? `# ${i.label}` : i.filteredSession.session.id;
+
+  it("sorts windows 1, 2, 10 numerically in a session group", () => {
+    const sessions = [
+      toFiltered(mockSession({ id: "w10", tmuxTarget: "dev:10.0" })),
+      toFiltered(mockSession({ id: "w2", tmuxTarget: "dev:2.0" })),
+      toFiltered(mockSession({ id: "w1", tmuxTarget: "dev:1.0" })),
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    expect(items.map(label)).toEqual(["# dev", "w1", "w2", "w10"]);
+  });
+
+  it("keeps a waiting window 3 in the band and its home group numeric", () => {
+    const sessions = [1, 2, 3, 4, 5, 10].map((n) =>
+      toFiltered(
+        mockSession({
+          id: `w${n}`,
+          tmuxTarget: `dev:${n}.0`,
+          status: n === 3 ? "waiting" : "idle",
+        }),
+      ),
+    );
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    expect(items.map(label)).toEqual([
+      "# needs attention",
+      "w3",
+      "# dev",
+      "w1",
+      "w2",
+      "w4",
+      "w5",
+      "w10",
+    ]);
+    const band = items[0];
+    expect(band.type).toBe("header");
+    if (band.type === "header") {
+      expect(band.members).toHaveLength(1);
+      expect(band.members[0]?.session.status).toBe("waiting");
+    }
+  });
+
+  it("orders the band by waiting time, longest waiting first", () => {
+    const sessions = [
+      toFiltered(
+        mockSession({
+          id: "w2",
+          tmuxTarget: "dev:2.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T13:00:00Z",
+        }),
+      ),
+      toFiltered(
+        mockSession({
+          id: "w10",
+          tmuxTarget: "dev:10.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    expect(items.map(label)).toEqual(["# needs attention", "w10", "w2"]);
+  });
+
+  it("breaks band waiting-time ties by window index", () => {
+    const sessions = [
+      toFiltered(
+        mockSession({
+          id: "w10",
+          tmuxTarget: "dev:10.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+      toFiltered(
+        mockSession({
+          id: "w2",
+          tmuxTarget: "dev:2.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    expect(items.map(label)).toEqual(["# needs attention", "w2", "w10"]);
+  });
+
+  it("keeps the band in prior order under project grouping", () => {
+    // The window tie-break only applies when rows group by tmux session:
+    // under project grouping the same windows belong to different
+    // sessions, so re-sorting them would scramble the list.
+    const sessions = [
+      toFiltered(
+        mockSession({
+          id: "w10",
+          tmuxTarget: "dev:10.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+      toFiltered(
+        mockSession({
+          id: "w2",
+          tmuxTarget: "dev:2.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+    ];
+    const items = buildFlatItems(sessions, "project", new Set(), false);
+    expect(items.map(label)).toEqual(["# needs attention", "w10", "w2"]);
+  });
+
+  it("keeps prior order under project grouping", () => {
+    const sessions = [
+      toFiltered(mockSession({ id: "a", tmuxTarget: "dev:10.0" })),
+      toFiltered(mockSession({ id: "b", tmuxTarget: null })),
+      toFiltered(mockSession({ id: "c", tmuxTarget: "dev:2.0" })),
+    ];
+    const items = buildFlatItems(sessions, "project", new Set(), false);
+    expect(items.map(label)).toEqual(["# my-project", "a", "b", "c"]);
+  });
+
+  it("keeps rows with no window index last in a session group, in prior order", () => {
+    // "dev:2" has no pane and "dev" has no window at all, so neither
+    // parses to an index, but both still belong to the dev group.
+    const sessions = [
+      toFiltered(mockSession({ id: "w2", tmuxTarget: "dev:2.0" })),
+      toFiltered(mockSession({ id: "u1", tmuxTarget: "dev:2" })),
+      toFiltered(mockSession({ id: "w1", tmuxTarget: "dev:1.0" })),
+      toFiltered(mockSession({ id: "u2", tmuxTarget: "dev" })),
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    expect(items.map(label)).toEqual(["# dev", "w1", "w2", "u1", "u2"]);
+  });
+
+  it("keeps rows with no window index last in the band, in prior order", () => {
+    const sessions = [
+      toFiltered(
+        mockSession({
+          id: "b",
+          tmuxTarget: null,
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+      toFiltered(
+        mockSession({
+          id: "w2",
+          tmuxTarget: "dev:2.0",
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+      toFiltered(
+        mockSession({
+          id: "d",
+          tmuxTarget: null,
+          status: "waiting",
+          statusChangedAt: "2024-01-15T12:00:00Z",
+        }),
+      ),
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    const band = items[0];
+    expect(band.type).toBe("header");
+    if (band.type === "header") {
+      expect(band.members.map((m) => m.session.id)).toEqual(["w2", "b", "d"]);
+    }
+  });
+
+  it("keeps same-window panes in prior order", () => {
+    const sessions = [
+      toFiltered(mockSession({ id: "p1", tmuxTarget: "dev:2.1" })),
+      toFiltered(mockSession({ id: "p0", tmuxTarget: "dev:2.0" })),
+      toFiltered(mockSession({ id: "p2", tmuxTarget: "dev:2.2" })),
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), false);
+    expect(items.map(label)).toEqual(["# dev", "p1", "p0", "p2"]);
+  });
+
+  it("keeps search relevance order inside groups", () => {
+    const sessions = [
+      {
+        ...toFiltered(mockSession({ id: "w10", tmuxTarget: "zzz:10.0" })),
+        score: 9,
+      },
+      {
+        ...toFiltered(mockSession({ id: "a1", tmuxTarget: "aaa:1.0" })),
+        score: 1,
+      },
+      {
+        ...toFiltered(mockSession({ id: "w2", tmuxTarget: "zzz:2.0" })),
+        score: 8,
+      },
+    ];
+    const items = buildFlatItems(sessions, "session", new Set(), true);
+    expect(items.map(label)).toEqual(["# zzz", "w10", "w2", "# aaa", "a1"]);
   });
 });

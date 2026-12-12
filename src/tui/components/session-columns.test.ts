@@ -21,6 +21,8 @@ import {
   hasHeaderLabels,
   prColumnWidth,
   sizePrColumn,
+  windowColumnWidth,
+  sizeWindowColumn,
   PR_COLUMN_MAX,
   labelsToolCell,
   showColumnHeader,
@@ -370,6 +372,16 @@ describe("hasFieldData", () => {
     ).toBe(true);
   });
 
+  it("returns true for window only when the target has a numeric window", () => {
+    expect(hasFieldData(mockEnrichedSession(), "window")).toBe(false);
+    expect(
+      hasFieldData(mockEnrichedSession({ tmuxTarget: "sess:1" }), "window"),
+    ).toBe(false);
+    expect(
+      hasFieldData(mockEnrichedSession({ tmuxTarget: "sess:1.0" }), "window"),
+    ).toBe(true);
+  });
+
   it("returns true for pr only when backgroundChildren has entries", () => {
     expect(hasFieldData(mockEnrichedSession(), "pr")).toBe(false);
     expect(
@@ -541,6 +553,10 @@ describe("entryRightWidth", () => {
   it("returns 1 for index and status icon", () => {
     expect(entryRightWidth({ field: "index" })).toBe(1);
     expect(entryRightWidth({ field: "status", mode: "icon" })).toBe(1);
+  });
+
+  it("returns 3 for the window column (`:N` plus headroom)", () => {
+    expect(entryRightWidth({ field: "window" })).toBe(3);
   });
 
   it("returns 6 for status short, 9 for status full", () => {
@@ -969,6 +985,10 @@ describe("rowHasFlexText", () => {
 
 describe("SIDEBAR_DEFAULT_COLUMNS", () => {
   it("has status/project on row1 left and pr/agent shorts on right", () => {
+    // `window` is opt-in, not a default: on the 30-col rail it takes 3
+    // columns plus a gap (4 with a 3-digit index), so prompts and branch
+    // names that otherwise fit get clipped. It stays a normal field,
+    // restorable via sidebar.columns, on the right side of the row.
     expect(SIDEBAR_DEFAULT_COLUMNS.row1?.left).toEqual([
       "index",
       "status",
@@ -2238,5 +2258,70 @@ describe("sizePrColumn", () => {
   it("leaves a layout with no right-side pr alone", () => {
     const resolved = resolveColumns(160);
     expect(sizePrColumn(resolved, 4)).toBe(resolved);
+  });
+});
+
+describe("windowColumnWidth", () => {
+  const withTarget = (tmuxTarget: string | null) =>
+    mockEnrichedSession({ tmuxTarget });
+
+  it("stays at 3 columns while every index is below 100", () => {
+    expect(windowColumnWidth([])).toBe(3);
+    expect(
+      windowColumnWidth([withTarget("dev:0.0"), withTarget("dev:99.0")]),
+    ).toBe(3);
+    expect(windowColumnWidth([withTarget(null)])).toBe(3);
+  });
+
+  it("widens to 4 columns for a 3-digit index", () => {
+    expect(
+      windowColumnWidth([withTarget("dev:2.0"), withTarget("dev:100.0")]),
+    ).toBe(4);
+  });
+
+  it("caps at 4 columns even past window 999", () => {
+    expect(windowColumnWidth([withTarget("dev:1234.0")])).toBe(4);
+  });
+});
+
+describe("sizeWindowColumn", () => {
+  // Explicit columns: `window` is opt-in, not a sidebar default, so these
+  // tests pin the sizing function, not the defaults.
+  const withWindow: import("../../lib/preferences").ColumnsConfig = {
+    row1: { left: ["index", "window", "status", "project"] },
+  };
+
+  it("pins the window entry width wherever the field is placed", () => {
+    const cols = resolveSidebarColumns(40, withWindow);
+    const sized = sizeWindowColumn(cols, 3);
+    expect(sized.row1.left[1]).toEqual({
+      field: "window",
+      width: 3,
+    });
+    expect(entryRightWidth(sized.row1.left[1]!)).toBe(3);
+    expect(sized.row1.left[0]).toEqual({ field: "index" });
+  });
+
+  it("leaves a layout with no window entry alone", () => {
+    const cols = resolveColumns(160);
+    expect(sizeWindowColumn(cols, 3)).toBe(cols);
+  });
+
+  it("keeps a width already set on the window entry", () => {
+    const cols = resolveSidebarColumns(40, withWindow);
+    const configured = {
+      ...cols,
+      row1: {
+        ...cols.row1,
+        left: cols.row1.left.map((e) =>
+          e.field === "window" ? { ...e, width: 4 } : e,
+        ),
+      },
+    };
+    const sized = sizeWindowColumn(configured, 3);
+    expect(sized.row1.left[1]).toEqual({
+      field: "window",
+      width: 4,
+    });
   });
 });
