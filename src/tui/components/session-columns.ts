@@ -209,10 +209,11 @@ const DEFAULT_COLUMNS: ColumnsConfig = {
  */
 export const SIDEBAR_DEFAULT_COLUMNS: ColumnsConfig = {
   row1: {
-    // `window` is opt-in, not a default: on the 30-col rail it takes 2
-    // columns plus a gap, so prompts and branch names that otherwise fit
-    // get clipped. The numeric sort stays on either way; users who want
-    // the column add it under `sidebar.columns`.
+    // `window` is opt-in, not a default: on the 30-col rail it takes 3
+    // columns plus a gap (4 with a 3-digit index), so prompts and branch
+    // names that otherwise fit get clipped. The numeric sort stays on
+    // either way; users who want the column add it under
+    // `sidebar.columns`, on the right side of the row.
     left: ["index", "status", "project"],
     right: ["pr:short", "agent:short"],
   },
@@ -406,22 +407,23 @@ export function prColumnWidth(
 
 /**
  * The width a window column needs to fit every one of `sessions`' window
- * indices: 2 columns up to window 99, 3 up to 999. A fixed 2 would clip a
- * 3-digit index to its first two digits, so window 100 would read as 10.
+ * indices as `:N`: 3 columns up to window 99, 4 up to 999. A fixed 3 would clip a
+ * 3-digit index, so window 100 would read as `:10`.
  */
 export function windowColumnWidth(sessions: EnrichedSession[]): number {
-  let widest = 2;
+  let widest = 3;
   for (const session of sessions) {
     const index = tmuxWindowIndex(session);
-    if (index !== null) widest = Math.max(widest, String(index).length);
+    if (index !== null) widest = Math.max(widest, 1 + String(index).length);
   }
-  return Math.min(3, widest);
+  return Math.min(4, widest);
 }
 
 /**
  * Pin the window column to one width for the whole list (see
- * {@link windowColumnWidth}), wherever the field is placed: the sidebar
- * defaults put it on row 1 left, but `sidebar.columns` can move it.
+ * {@link windowColumnWidth}), wherever the field is placed: the README
+ * recommends the right side of the row, but `sidebar.columns` can put
+ * it anywhere.
  */
 export function sizeWindowColumn(
   cols: ResolvedColumns,
@@ -1156,7 +1158,7 @@ export function entryRightWidth(
     case "pane":
       return 12;
     case "window":
-      return 2;
+      return 3;
     case "time":
       return 4;
     case "index":

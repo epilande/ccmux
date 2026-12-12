@@ -381,6 +381,53 @@ describe("rows redesign", () => {
     }
   }
 
+  it("keeps the branch truncation honest at 30 columns with window on the right", async () => {
+    // Measured tradeoff for the recommended placement: the `:1` column
+    // takes 3 columns plus a gap from the flexible middle, so the
+    // worktree branch truncates to its first letter, "alpha/wt:f…+"
+    // instead of "alpha/wt:fix+", while the summary still reads in full.
+    // Pins the PR body example: a scratch render without mainRepoRoot
+    // set showed the shorter "wt:fix+" form and looked like no
+    // truncation, but the realistic row (repo root set) truncates.
+    const rows = [
+      make("tree", {
+        cwd: "/code/alpha/.claude/worktrees/wt",
+        paneCwd: "/code/alpha/.claude/worktrees/wt",
+        worktreeRoot: "/code/alpha/.claude/worktrees/wt",
+        isWorktree: true,
+        gitBranch: "fix",
+        summary: "Repair rendering",
+        branchPRs: [{ id: "25", href: "https://github.com/x/y/pull/25" }],
+      }),
+    ];
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick: () => 0 }}>
+          <SessionList
+            items={buildFlatItems(rows, "session", new Set(), false)}
+            selectedIndex={1}
+            sidebar
+            previewWidth={30}
+            columns={{
+              row1: {
+                left: ["index", "status", "project"],
+                right: ["window", "pr:short", "agent:short"],
+              },
+            }}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 30, height: 10 },
+    );
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("alpha/wt:f");
+    expect(frame).not.toContain("alpha/wt:fix+");
+    expect(frame).toContain(":1");
+    expect(frame).toContain("#25");
+    expect(frame).toContain("Repair rendering");
+  });
+
   for (const width of [160, 96, 30]) {
     it(`keeps invoke outcomes and background identity distinct at ${width} columns`, async () => {
       const rows = [

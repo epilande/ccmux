@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { MouseButtons } from "@opentui/core/testing";
-import { RGBA, type CapturedFrame } from "@opentui/core";
+import { RGBA, TextAttributes, type CapturedFrame, type CapturedSpan } from "@opentui/core";
 import { createSignal } from "solid-js";
 import { SessionItem, abbreviateTarget, alignText } from "./SessionItem";
 import { TickContext } from "../store";
@@ -58,6 +58,22 @@ async function renderItem(
   );
   await setup.renderOnce();
   return setup.captureCharFrame();
+}
+
+/** Start column of the first span on line 0 containing `needle`, plus the
+ *  span itself. captureCharFrame() is text-only, so placement and styling
+ *  have to be read off captureSpans(): spans arrive in visual order, each
+ *  with its display width, so walking them gives every span's column. */
+function spanStartOnLine0(
+  frame: CapturedFrame,
+  needle: string,
+): { span: CapturedSpan; start: number } {
+  let offset = 0;
+  for (const span of frame.lines[0]!.spans) {
+    if (span.text.includes(needle)) return { span, start: offset };
+    offset += span.width;
+  }
+  throw new Error(`span containing "${needle}" not found on line 0`);
 }
 
 describe("SessionItem", () => {
@@ -613,8 +629,8 @@ describe("SessionItem sidebar mode", () => {
       30,
     );
     const lines = frame.split("\n");
-    // Row 1 is `index, window, status, project`: quick-jump 1, then 12.
-    expect(lines[0]).toMatch(/1\s+12\s/);
+    // Row 1 is `index, window, status, project`: quick-jump 1, then :12.
+    expect(lines[0]).toMatch(/1\s+:12\s/);
   });
 
   it("renders a blank window cell when the session has no tmux target", async () => {
@@ -629,12 +645,12 @@ describe("SessionItem sidebar mode", () => {
       30,
     );
     const lines = frame.split("\n");
-    // No index to show, but the cell still takes its 2 columns: the four
+    // No index to show, but the cell still takes its 3 columns: the five
     // characters between the quick-jump number and the status dot are all
-    // spaces, and the dot sits at offset 6, exactly where it sits on a
-    // row with an index (` 1 12 ● ...`).
-    expect(lines[0]!.slice(2, 6)).toBe("    ");
-    expect(lines[0]!.indexOf("●")).toBe(6);
+    // spaces, and the dot sits at offset 7, exactly where it sits on a
+    // row with an index (` 1 :12 ● ...`).
+    expect(lines[0]!.slice(2, 7)).toBe("     ");
+    expect(lines[0]!.indexOf("●")).toBe(7);
     expect(lines[0]).toContain("myapp");
   });
 
@@ -661,15 +677,65 @@ describe("SessionItem sidebar mode", () => {
     );
     await setup.renderOnce();
     let lines = setup.captureCharFrame().split("\n");
-    expect(lines[0]).toMatch(/1\s+3\s/);
+    expect(lines[0]).toMatch(/1\s+:3\s/);
     // `move-window` 3 -> 8: the row re-sorts, and the cell must follow
     // without a remount. Reading the index once at mount would keep
     // showing 3 until a reconnect.
     setSession(mockEnrichedSession({ tmuxTarget: "dev:8.0" }));
     await setup.renderOnce();
     lines = setup.captureCharFrame().split("\n");
-    expect(lines[0]).toMatch(/1\s+8\s/);
-    expect(lines[0]).not.toMatch(/1\s+3\s/);
+    expect(lines[0]).toMatch(/1\s+:8\s/);
+    expect(lines[0]).not.toMatch(/1\s+:3\s/);
+  });
+
+  it("renders the window cell dimmed on the right side of the row when placed there", async () => {
+    const [tick] = createSignal(0);
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick }}>
+          <SessionItem
+            session={mockEnrichedSession({ tmuxTarget: "dev:3.0" })}
+            selected={false}
+            index={0}
+            previewWidth={30}
+            sidebar
+            // Explicit columns: `window` is opt-in, not a sidebar default.
+            // The README recommends the right side, so this test pins that
+            // the cell renders there, dimmed, and after the project cell
+            // rather than next to the jump key.
+            columns={{
+              row1: {
+                left: ["index", "status", "project"],
+                right: ["window", "pr:short", "agent:short"],
+              },
+            }}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 30, height: 3 },
+    );
+    await setup.renderOnce();
+    const spans = setup.captureSpans();
+    const { span: windowSpan, start: windowStart } = spanStartOnLine0(
+      spans,
+      ":3",
+    );
+    // Dimmed, unlike the jump key: the DIM attribute is what makes `:3`
+    // read as a window instead of a second row number. A bare toContain
+    // would pass with `:3` on the left and never check the dimming.
+    expect(windowSpan.attributes & TextAttributes.DIM).not.toBe(0);
+    const { span: indexSpan } = spanStartOnLine0(spans, "1");
+    expect(indexSpan.attributes & TextAttributes.DIM).toBe(0);
+    // On the right: after the project text ends, before the agent code.
+    const { span: projectSpan, start: projectStart } = spanStartOnLine0(
+      spans,
+      "myapp",
+    );
+    const { start: agentStart } = spanStartOnLine0(spans, "cc");
+    expect(windowStart).toBeGreaterThanOrEqual(
+      projectStart + projectSpan.width,
+    );
+    expect(windowStart).toBeLessThan(agentStart);
   });
 
   it("renders the short PR label on row 1 in sidebar mode", async () => {
@@ -1104,7 +1170,7 @@ describe("SessionItem prompt mode (inline)", () => {
     const frame = await renderItem(
       {
         // 18 characters: fits on row 2 at 30 columns now that `window`
-        // is opt-in, not a sidebar default (it took 2 columns plus a gap).
+        // is opt-in, not a sidebar default (it took 3 columns plus a gap).
         session: mockEnrichedSession({ lastPrompt: "narrow rail prompt" }),
         sidebar: true,
         promptDisplay: "inline",

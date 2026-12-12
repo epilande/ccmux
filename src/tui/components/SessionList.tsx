@@ -265,13 +265,13 @@ export const SessionList: Component<SessionListProps> = (props) => {
   });
 
   /**
-   * One width for the list's window column (see `sizeWindowColumn`): 2
-   * columns while every index is below 100, 3 once a 3-digit index shows
+   * One width for the list's window column (see `sizeWindowColumn`): 3
+   * columns while every index is below 100, 4 once a 3-digit index shows
    * up. Unlike the `pr` width above, the sidebar needs it too, because
    * the window field can be opted into the sidebar layout. Every session
    * in the list counts, not just the visible rows: a collapsed group holds
    * members on its header, so scanning only session rows would widen
-   * the column from 2 to 3 when the group expands.
+   * the column from 3 to 4 when the group expands.
    */
   const windowWidth = createMemo(() => {
     const layout = displayed();

@@ -555,6 +555,10 @@ describe("entryRightWidth", () => {
     expect(entryRightWidth({ field: "status", mode: "icon" })).toBe(1);
   });
 
+  it("returns 3 for the window column (`:N` plus headroom)", () => {
+    expect(entryRightWidth({ field: "window" })).toBe(3);
+  });
+
   it("returns 6 for status short, 9 for status full", () => {
     expect(entryRightWidth({ field: "status", mode: "short" })).toBe(6);
     expect(entryRightWidth({ field: "status", mode: "full" })).toBe(9);
@@ -981,9 +985,10 @@ describe("rowHasFlexText", () => {
 
 describe("SIDEBAR_DEFAULT_COLUMNS", () => {
   it("has status/project on row1 left and pr/agent shorts on right", () => {
-    // `window` is opt-in, not a default: on the 30-col rail it takes 2
-    // columns plus a gap, so prompts and branch names that otherwise fit
-    // get clipped. It stays a normal field, restorable via sidebar.columns.
+    // `window` is opt-in, not a default: on the 30-col rail it takes 3
+    // columns plus a gap (4 with a 3-digit index), so prompts and branch
+    // names that otherwise fit get clipped. It stays a normal field,
+    // restorable via sidebar.columns, on the right side of the row.
     expect(SIDEBAR_DEFAULT_COLUMNS.row1?.left).toEqual([
       "index",
       "status",
@@ -2260,22 +2265,22 @@ describe("windowColumnWidth", () => {
   const withTarget = (tmuxTarget: string | null) =>
     mockEnrichedSession({ tmuxTarget });
 
-  it("stays at 2 columns while every index is below 100", () => {
-    expect(windowColumnWidth([])).toBe(2);
+  it("stays at 3 columns while every index is below 100", () => {
+    expect(windowColumnWidth([])).toBe(3);
     expect(
       windowColumnWidth([withTarget("dev:0.0"), withTarget("dev:99.0")]),
-    ).toBe(2);
-    expect(windowColumnWidth([withTarget(null)])).toBe(2);
+    ).toBe(3);
+    expect(windowColumnWidth([withTarget(null)])).toBe(3);
   });
 
-  it("widens to 3 columns for a 3-digit index", () => {
+  it("widens to 4 columns for a 3-digit index", () => {
     expect(
       windowColumnWidth([withTarget("dev:2.0"), withTarget("dev:100.0")]),
-    ).toBe(3);
+    ).toBe(4);
   });
 
-  it("caps at 3 columns even past window 999", () => {
-    expect(windowColumnWidth([withTarget("dev:1234.0")])).toBe(3);
+  it("caps at 4 columns even past window 999", () => {
+    expect(windowColumnWidth([withTarget("dev:1234.0")])).toBe(4);
   });
 });
 

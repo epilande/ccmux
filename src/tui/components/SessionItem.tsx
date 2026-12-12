@@ -2,7 +2,7 @@ import type { Component } from "solid-js";
 import { createMemo, For, Index, Show } from "solid-js";
 import { useTick } from "../store";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
-import { MouseButton, type MouseEvent } from "@opentui/core";
+import { MouseButton, TextAttributes, type MouseEvent } from "@opentui/core";
 import type { EnrichedSession } from "../../types";
 import type { IconStyle } from "../../lib/icons";
 import type {
@@ -559,12 +559,22 @@ const FieldCell: Component<{
       // the child expression subscribes to the session store, so after
       // `move-window` the cell follows the row's new index the way the
       // other cells follow theirs (see the `status` case).
+      // Rendered as `:3`, like tmux's `#I`: the colon marks it as a
+      // window, not a second row number, and the DIM attribute (on top
+      // of the overlay color) makes it visibly fainter than the jump
+      // key, which carries no dim attribute. Right-aligned in its box
+      // when placed on the right, like the `pr` cell.
       return (
         <box width={width}>
-          <Text fg={dimColor(ctx, theme.overlay)} wrapMode="none">
+          <Text
+            fg={dimColor(ctx, theme.overlay)}
+            attributes={TextAttributes.DIM}
+            wrapMode="none"
+          >
             {(() => {
               const index = tmuxWindowIndex(ctx.session);
-              return index === null ? "" : `${index}`;
+              const label = index === null ? "" : `:${index}`;
+              return alignText(label, width, side);
             })()}
           </Text>
         </box>

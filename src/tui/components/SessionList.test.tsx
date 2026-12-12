@@ -464,16 +464,44 @@ describe("SessionList", () => {
     );
     const rows = frame.split("\n").filter((l) => l.includes("●"));
     expect(rows).toHaveLength(2);
-    // The whole list widens the window column to 3, so 100 reads as 100,
-    // not clipped to 10, and the status dots still line up.
-    expect(rows[0]).toContain("100");
+    // The whole list widens the window column to 4, so 100 reads as `:100`,
+    // not clipped to `:10`, and the status dots still line up.
+    expect(rows[0]).toContain(":100");
     expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
   });
 
-  it("keeps the window column at 3 with a 3-digit window inside a collapsed group", async () => {
+  it("renders a 3-digit window index in full on the right side", async () => {
+    // The right side budgets through the same resolved entry.width the
+    // left side does: entryRightWidth returns entry.width first, and
+    // SessionList pins it to 4 for a 3-digit window before rendering.
+    // A fallback of 3 here would clip `:100` to `:10`.
+    const items: FlatItem[] = [
+      makeSessionItem("w100", "dev", { tmuxTarget: "dev:100.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      {
+        row1: {
+          left: ["index", "status", "project"],
+          right: ["window", "pr:short", "agent:short"],
+        },
+      },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain(":100");
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("keeps the window column at 4 with a 3-digit window inside a collapsed group", async () => {
     // The collapsed group's members are not visible rows, but they still
-    // count for the column width: otherwise the column would jump from 2
-    // to 3 when the group expands.
+    // count for the column width: otherwise the column would jump from 3
+    // to 4 when the group expands.
     const items: FlatItem[] = [
       {
         type: "header",
@@ -517,9 +545,9 @@ describe("SessionList", () => {
       .split("\n")
       .filter((l) => l.includes("●") && l.includes("solo"));
     expect(rows).toHaveLength(1);
-    // The visible row's window column is 3 wide, so its status dot sits
-    // one column further right than with a 2-wide column.
-    expect(rows[0]!.indexOf("●")).toBe(7);
+    // The visible row's window column is 4 wide, so its status dot sits
+    // one column further right than with a 3-wide column.
+    expect(rows[0]!.indexOf("●")).toBe(8);
   });
 
   it("lets an unlabeled row's prompt extend into the label's space", async () => {
