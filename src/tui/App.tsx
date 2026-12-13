@@ -53,7 +53,7 @@ import {
   type InterruptSkip,
   type InterruptSkips,
 } from "./utils/interrupt-targets";
-import { INTERRUPT_COOLDOWN_MS } from "../lib/interrupt";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 import {
   formatReviewPrompt,
   HUNK_INSTALL_HINT,
@@ -2762,7 +2762,12 @@ export function App(props: AppProps) {
 
   /** When each row last had an interrupt sent from this picker: its half of
    *  the double-tap guard (see {@link interruptSessions}). */
-  const interruptSentAt = new Map<string, number>();
+  /** Rows this picker sent an interrupt, with the turn it was sent to (the
+   *  row's `statusChangedAt` then). */
+  const interruptSentAt = new Map<
+    string,
+    { at: number; statusChangedAt: string | null }
+  >();
 
   /**
    * `i`: stop the turn each target is running, through the daemon's
@@ -2773,22 +2778,27 @@ export function App(props: AppProps) {
    *
    * Rows that cannot or need not be interrupted are left out up front and
    * named in the one toast the press ends in (see `interruptSkipReason`).
-   * A row sent an interrupt in the last {@link INTERRUPT_COOLDOWN_MS} is left
-   * out too: its status lags the key, so a double-tap would otherwise send a
-   * second key into the composer the first one just returned it to. The
-   * slot is taken before the request goes out, so it also covers a press
-   * while one is in flight. The daemon keeps the same guard for every
-   * client; this copy is what lets the toast say "just sent" without a round
-   * trip.
+   * A row this picker already sent an interrupt is left out too, while it
+   * is still on that turn and inside {@link INTERRUPT_TAG_TTL_MS}: its
+   * status lags the key, so a double-tap would otherwise send a second key
+   * into the composer the first one just returned it to. The slot is taken
+   * before the request goes out, so it also covers a press while one is in
+   * flight, and a new turn (a fresh `statusChangedAt`) is free at once. The
+   * daemon keeps the same guard for every client; this copy is what lets
+   * the toast say "just sent" without a round trip.
    *
    * `ensureSameServer()` runs before anything is sent, as on every path
    * that acts on a pane by its `%N` id.
    */
   function interruptSessions(targets: readonly EnrichedSession[]): void {
     const now = Date.now();
-    for (const [id, at] of interruptSentAt) {
-      if (now - at >= INTERRUPT_COOLDOWN_MS) interruptSentAt.delete(id);
+    for (const [id, sent] of interruptSentAt) {
+      if (now - sent.at >= INTERRUPT_TAG_TTL_MS) interruptSentAt.delete(id);
     }
+    const justSent = (session: EnrichedSession) => {
+      const sent = interruptSentAt.get(session.id);
+      return sent !== undefined && sent.statusChangedAt === session.statusChangedAt;
+    };
     const skips: InterruptSkips = {};
     const skip = (reason: InterruptSkip) => {
       skips[reason] = (skips[reason] ?? 0) + 1;
@@ -2797,7 +2807,7 @@ export function App(props: AppProps) {
     for (const session of targets) {
       const reason =
         interruptSkipReason(session) ??
-        (interruptSentAt.has(session.id) ? "just sent" : null);
+        (justSent(session) ? "just sent" : null);
       if (reason) skip(reason);
       else toSend.push(session);
     }
@@ -2811,7 +2821,12 @@ export function App(props: AppProps) {
       return;
     }
     if (!ensureSameServer()) return;
-    for (const session of toSend) interruptSentAt.set(session.id, now);
+    for (const session of toSend) {
+      interruptSentAt.set(session.id, {
+        at: now,
+        statusChangedAt: session.statusChangedAt,
+      });
+    }
 
     void Promise.all(
       toSend.map(async (session): Promise<string | null> => {

@@ -2,6 +2,7 @@ import type {
   AttentionState,
   AttentionType,
   Session,
+  SessionEndReason,
   SessionStatus,
 } from "../types/session";
 import type { SessionManager, SessionEvent } from "./sessions";
@@ -74,19 +75,22 @@ export interface NotifierDeps {
  * Pure decision core: given a status transition, what (if anything) should
  * be notified. Only real `"updated"` events carry a transition worth
  * evaluating — `"created"` never notifies (it would flood on daemon
- * restart) and `"removed"` has no next status.
+ * restart) and `"removed"` has no next status. A turn the user stopped
+ * through ccmux (`endReason: "interrupted"`, the picker's `i`) is not a
+ * finish: the user is already looking at it.
  */
 export function decideNotification(
   prev: SessionStatus | null,
   next: SessionStatus,
   eventType: SessionEvent["type"],
+  endReason: SessionEndReason | null = null,
 ): NotificationEventKind | null {
   if (eventType !== "updated") return null;
   if (next === "waiting" && (prev === "working" || prev === "idle")) {
     return "waiting";
   }
   if (next === "idle" && (prev === "working" || prev === "waiting")) {
-    return "finished";
+    return endReason === "interrupted" ? null : "finished";
   }
   return null;
 }
@@ -334,6 +338,7 @@ export class Notifier {
       session.previousStatus,
       session.status,
       event.type,
+      session.endReason ?? null,
     );
     if (!kind) return;
     // Mark the edge consumed even when the startup grace window below

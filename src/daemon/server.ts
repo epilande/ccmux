@@ -19,9 +19,10 @@ import {
 import { listTmuxClientTtys } from "../lib/tmux-client";
 import { tmuxArgv } from "../lib/tmux-exec";
 import {
-  INTERRUPT_COOLDOWN_MS,
   INTERRUPT_KEY_GAP_MS,
+  INTERRUPT_RESCAN_MS,
   interruptKeySequence,
+  type InterruptSpec,
 } from "../lib/interrupt";
 import { attemptedTmuxSocketPath } from "../lib/tmux-socket";
 import { findOrphanedTmuxServer } from "./orphaned-tmux-server";
@@ -860,11 +861,13 @@ export class DaemonServer {
   private invocationManager: InvocationManager;
   private getHookAdapter: (agentName: string) => HookAdapter | null;
   private paneSendDeps: PaneSendDeps;
-  /** When each session last took an interrupt (see
-   *  {@link handleInterruptSession}), for its per-session cooldown. */
-  private interruptedAt = new Map<string, number>();
-  /** The interrupt cooldown's clock: a field so tests can move it. */
-  private interruptClock: () => number = Date.now;
+  /** Sessions with an interrupt request between its gates and its last key
+   *  (see {@link handleInterruptSession}): a second request for one of them
+   *  is refused while the first is still awaiting tmux. */
+  private interruptsInFlight = new Set<string>();
+  /** Asks the daemon's scan loop for a scan within `delayMs`
+   *  (`ScanScheduler.requestSoon`). */
+  private requestScanSoon: (delayMs: number) => void;
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -1033,6 +1036,7 @@ export class DaemonServer {
     runNotificationAction: NotificationActionRunner | null = null,
     retractNotification: NotificationRetractFn | null = null,
     getScanHealth: () => DaemonHealth = () => ({ degraded: false }),
+    requestScanSoon: (delayMs: number) => void = () => {},
   ) {
     this.sessionManager = sessionManager;
     this.getPaneCache = getPaneCache;
@@ -1044,6 +1048,7 @@ export class DaemonServer {
     this.runNotificationAction = runNotificationAction;
     this.retractNotification = retractNotification;
     this.getScanHealth = getScanHealth;
+    this.requestScanSoon = requestScanSoon;
 
     this.handoffQueue = new HandoffQueue({
       onExpire: (record) => {
@@ -3930,13 +3935,21 @@ export class DaemonServer {
    * - Only a `working` row takes the keys. Escape on a `waiting` row is a
    *   permission Deny, and on an idle one it clears a draft or arms rewind;
    *   Ctrl+C at idle arms an exit.
-   * - A second interrupt inside {@link INTERRUPT_COOLDOWN_MS} is refused
-   *   (429): the first key does not flip the row to idle until the agent's
-   *   next marker, log line or scan, so a double-tap would pass the gate
-   *   above and land on the composer. The slot is taken BEFORE any await, so
+   * - A row already sent an interrupt is refused (429) while that one is in
+   *   flight, and afterwards while its interrupt tag is live
+   *   (`SessionManager.markInterruptRequested`, `INTERRUPT_TAG_TTL_MS`):
+   *   a key that lands does not flip the row to idle until the agent's next
+   *   marker, log line or scan, so a double-tap would pass the gate above and
+   *   land on the composer. The in-flight slot is taken BEFORE any await, so
    *   two requests racing in cannot both pass.
    * - A pane whose foreground is no longer the agent (a shell, an editor)
    *   gets nothing, the same fail-closed check every send runs.
+   *
+   * The tag is set right before the first key, and stays when a send fails
+   * (an earlier key may have landed). It also makes the row's next drop to
+   * idle read as the stop the user asked for (no Finished, no unread), and
+   * lifts Claude's 30s stale-pane guard; the scan requested after the keys
+   * is what then idles a turn that ended without writing anything.
    */
   private async handleInterruptSession(
     sessionId: string,
@@ -3975,23 +3988,36 @@ export class DaemonServer {
         `No interrupt key is configured for ${session.agentType}`,
       );
     }
-
-    const now = this.interruptClock();
-    for (const [id, at] of this.interruptedAt) {
-      if (now - at >= INTERRUPT_COOLDOWN_MS) this.interruptedAt.delete(id);
-    }
-    if (this.interruptedAt.has(sessionId)) {
+    if (
+      this.interruptsInFlight.has(sessionId) ||
+      this.sessionManager.isInterruptPending(sessionId)
+    ) {
       return refuse(429, "cooldown", "Session was just interrupted");
     }
-    this.interruptedAt.set(sessionId, now);
 
+    this.interruptsInFlight.add(sessionId);
+    try {
+      return await this.deliverInterrupt(sessionId, pane, spec, headers);
+    } finally {
+      this.interruptsInFlight.delete(sessionId);
+    }
+  }
+
+  /** The awaited half of {@link handleInterruptSession}: liveness, the
+   *  prelude capture, and the keys, re-checking the row between them. */
+  private async deliverInterrupt(
+    sessionId: string,
+    pane: string,
+    spec: InterruptSpec,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    const refuse = (status: number, reason: string, error: string) =>
+      Response.json({ error, reason }, { status, headers });
     const { live, foreground } = await checkForegroundLiveness(
       pane,
       this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand,
     );
     if (!live) {
-      // Nothing was typed, so the next press is free to try again.
-      this.interruptedAt.delete(sessionId);
       return refuse(
         409,
         "not-at-agent",
@@ -4004,27 +4030,32 @@ export class DaemonServer {
       : "";
     const keys = interruptKeySequence(spec, paneContent);
     // The awaits above took a beat: a turn that ended meanwhile must not
-    // get a key meant for it. Nothing was typed, so the slot is freed.
+    // get a key meant for it.
     const current = this.sessionManager.getSession(sessionId);
     if (current?.status !== "working" || current.tmuxPane !== pane) {
-      this.interruptedAt.delete(sessionId);
       return refuse(
         409,
         "not-working",
         "Session stopped working before the interrupt was sent",
       );
     }
+
+    this.sessionManager.markInterruptRequested(sessionId);
     const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPane;
-    for (const [index, key] of keys.entries()) {
-      if (index > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+    const sent: string[] = [];
+    for (const key of keys) {
+      if (sent.length > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
       // Target the stable `%N` id, as every send does. A failure keeps the
-      // cooldown: an earlier key may already have landed.
+      // tag: an earlier key may already have landed.
       if (!(await sendKey(pane, key))) {
+        this.requestScanSoon(INTERRUPT_RESCAN_MS);
         return refuse(500, "send-failed", `tmux send-keys ${key} failed`);
       }
+      sent.push(key);
     }
 
-    return Response.json({ success: true, keys }, { headers });
+    this.requestScanSoon(INTERRUPT_RESCAN_MS);
+    return Response.json({ success: true, keys: sent }, { headers });
   }
 
   /**

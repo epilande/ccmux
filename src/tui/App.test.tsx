@@ -24,6 +24,7 @@ import {
 import { liveEffects } from "./components/WorktreesPanel";
 import { HANDOFF_BADGE } from "./components/session-columns";
 import { MAX_TURNS, renderTurns } from "../daemon/transcript-read";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 import {
   existsSync,
   mkdtempSync,
@@ -12648,7 +12649,7 @@ describe("App interrupt (i)", () => {
       setup.mockInput.pressKey("i"); // before the first request resolves
       await settle();
       expect(interrupted).toEqual(["s1"]);
-      await press("i"); // after it resolved, still inside the cooldown
+      await press("i"); // after it resolved, still on the same turn
       expect(interrupted).toEqual(["s1"]);
       expect(frame()).toContain(squish("Nothing to interrupt (just sent)"));
     } finally {
@@ -12656,17 +12657,50 @@ describe("App interrupt (i)", () => {
     }
   });
 
-  it("lets the same row be interrupted again once the cooldown has passed", async () => {
+  it("lets the same row be interrupted again once the interrupt tag has expired", async () => {
     const { interrupted, restore } = withInterruptFetch();
     try {
       const start = new Date("2024-01-15T12:00:00Z");
       setSystemTime(start);
       await renderBoard();
       await press("i");
-      setSystemTime(new Date(start.getTime() + 4_000));
+      setSystemTime(new Date(start.getTime() + INTERRUPT_TAG_TTL_MS - 1));
       await press("i");
       expect(interrupted).toEqual(["s1"]);
-      setSystemTime(new Date(start.getTime() + 5_000));
+      setSystemTime(new Date(start.getTime() + INTERRUPT_TAG_TTL_MS));
+      await press("i");
+      expect(interrupted).toEqual(["s1", "s1"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("lets a new turn on the same row be interrupted at once", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      await press("i");
+      expect(interrupted).toEqual(["s1"]);
+      // The interrupt idled the row, and the user started the next turn: a
+      // fresh status edge, so the first press's guard no longer applies.
+      const alpha = { id: "s1", project: "alpha", tmuxPane: "%10" };
+      sseCallbacks!.onSessionUpdated(
+        mockEnrichedSession({
+          cwd: "/code/alpha",
+          ...alpha,
+          status: "idle",
+          statusChangedAt: "2024-01-15T12:00:01Z",
+        }),
+      );
+      sseCallbacks!.onSessionUpdated(
+        mockEnrichedSession({
+          cwd: "/code/alpha",
+          ...alpha,
+          status: "working",
+          statusChangedAt: "2024-01-15T12:00:02Z",
+        }),
+      );
+      await settle();
       await press("i");
       expect(interrupted).toEqual(["s1", "s1"]);
     } finally {

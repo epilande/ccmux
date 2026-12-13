@@ -15,6 +15,8 @@ import {
   DAEMON_PORT,
   resolveClaudeProjectDirs,
 } from "../lib/config";
+import { INTERRUPT_RESCAN_MS } from "../lib/interrupt";
+import { ScanScheduler } from "./scan-scheduler";
 import { readFirstLine } from "./parser";
 import { reconcileSessionMarkerLinks } from "./adapters/link";
 import {
@@ -190,7 +192,16 @@ export class Daemon {
   private logWatchers: Map<string, LogWatcher> = new Map();
   private server: DaemonServer;
   private agents: AgentDef[] = [];
-  private scanInterval: Timer | null = null;
+  /** The periodic scan loop. Scans every `SCAN_INTERVAL_MS`, or every
+   *  `INTERRUPT_RESCAN_MS` while an interrupt is pending, so a turn stopped
+   *  through `i` settles in about a second (see `INTERRUPT_TAG_TTL_MS`). */
+  private scanScheduler = new ScanScheduler({
+    scan: () => this.scan(),
+    nextDelayMs: () =>
+      this.sessionManager.hasPendingInterrupts()
+        ? INTERRUPT_RESCAN_MS
+        : SCAN_INTERVAL_MS,
+  });
   private running = false;
   /** Consecutive-scan-failure tracker; drives the degraded/recovered banner
    *  and health snapshot. */
@@ -317,6 +328,7 @@ export class Daemon {
       (input) => this.runNotificationAction(input),
       (sessionId) => this.notifyRetract(sessionId),
       () => this.scanHealth.snapshot(),
+      (delayMs) => this.scanScheduler.requestSoon(delayMs),
     );
 
     this.hookManager.setContext({
@@ -529,13 +541,7 @@ export class Daemon {
     await this.scan();
 
     // Start periodic scan after initial scan completes
-    const scheduleScan = () => {
-      this.scanInterval = setTimeout(async () => {
-        await this.scan();
-        if (this.running) scheduleScan();
-      }, SCAN_INTERVAL_MS);
-    };
-    scheduleScan();
+    this.scanScheduler.start(SCAN_INTERVAL_MS);
 
     // Set up signal handlers
     this.setupSignalHandlers();
@@ -555,10 +561,7 @@ export class Daemon {
 
     console.log("Stopping daemon...");
 
-    if (this.scanInterval) {
-      clearTimeout(this.scanInterval);
-      this.scanInterval = null;
-    }
+    this.scanScheduler.stop();
 
     await Promise.all(this.claudeWatchers().map((w) => w.stop()));
     await this.codexWatcher.stop();

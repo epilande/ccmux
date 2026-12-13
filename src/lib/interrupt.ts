@@ -26,13 +26,31 @@ export interface InterruptSpec {
 }
 
 /**
- * How long one session refuses a second interrupt. A key that lands does not
- * flip the row to idle at once: the status waits on the agent's next marker,
- * log line or pane scan, so a double-tap would pass the `working` gate again
- * and hit the idle composer. Copilot's idle Ctrl+C arms an exit for a few
- * seconds, so this is sized to outlast that window as well as the lag.
+ * How long a sent interrupt stays pending on its session (the interrupt tag,
+ * `SessionManager.markInterruptRequested`). While it is pending:
+ *
+ * - a second interrupt is refused, since a key that lands does not flip the
+ *   row to idle at once (the status waits on the agent's next marker, log
+ *   line or pane scan), and a double-tap would pass the `working` gate again
+ *   and hit the idle composer the first key returned it to;
+ * - the row's next drop to idle is read as the stop the user asked for
+ *   (`endReason: "interrupted"`): no Finished notification, no unread mark;
+ * - Claude's stale-pane check runs without its 30s activity guard, and the
+ *   daemon scans every {@link INTERRUPT_RESCAN_MS}, so a turn stopped before
+ *   it wrote anything (no transcript record) idles in about a second.
+ *
+ * Bounded so that keys which missed cannot silence a real finish later on.
+ * Long enough for the slowest agent here to settle, and to outlast Copilot's
+ * "Ctrl+C again to exit" window.
  */
-export const INTERRUPT_COOLDOWN_MS = 5_000;
+export const INTERRUPT_TAG_TTL_MS = 10_000;
+
+/**
+ * How soon after an interrupt the daemon scans again, and how often while
+ * any interrupt is pending. Not sooner: a Claude log processed in the last
+ * second is skipped by every reconciler arm (the watcher's 1s debounce).
+ */
+export const INTERRUPT_RESCAN_MS = 1_300;
 
 /**
  * The gap between two keys of one interrupt. Two Escapes sent back to back

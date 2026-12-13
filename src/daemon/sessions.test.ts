@@ -16,6 +16,7 @@ import { decodeProjectPath } from "./parser";
 import { encodeProjectPath } from "./binder/primitives";
 import type { Session } from "../types/session";
 import type { SessionPidMarker } from "./session-markers";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 
 const mockSession: Session = {
   id: "test-session-id",
@@ -1503,5 +1504,92 @@ describe("updateSession cwd drift", () => {
 
     expect(manager.getSession("sess-156")?.cwd).toBe(real);
     expect(manager.getSession("sess-156")?.project).toBe("add-tags");
+  });
+});
+
+describe("SessionManager interrupt tag", () => {
+  function setup() {
+    let now = 1_000_000;
+    const manager = new SessionManager(() => now);
+    manager.createSession("s1", "/tmp/s1.jsonl", "codex");
+    manager.updateSession("s1", { status: "working" });
+    return { manager, advance: (ms: number) => (now += ms) };
+  }
+
+  it("stamps the next drop to idle as interrupted and consumes the tag", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    expect(manager.isInterruptPending("s1")).toBe(true);
+
+    manager.updateSession("s1", { status: "idle" });
+
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+    expect(manager.isInterruptPending("s1")).toBe(false);
+  });
+
+  it("clears the reason on the next status edge", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    manager.updateSession("s1", { status: "idle" });
+    manager.updateSession("s1", { status: "working" });
+
+    expect(manager.getSession("s1")?.endReason).toBeNull();
+  });
+
+  it("keeps the reason through updates that are not status edges", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    manager.updateSession("s1", { status: "idle" });
+    manager.updateSession("s1", { gitBranch: "main" });
+
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+  });
+
+  it("survives a working -> waiting swap and reads the later idle as interrupted", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    manager.updateSession("s1", { status: "waiting" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+  });
+
+  it("expires, so a later natural finish is a plain finish", () => {
+    const { manager, advance } = setup();
+    manager.markInterruptRequested("s1");
+    advance(INTERRUPT_TAG_TTL_MS);
+
+    expect(manager.isInterruptPending("s1")).toBe(false);
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("reports whether any interrupt is pending", () => {
+    const { manager, advance } = setup();
+    expect(manager.hasPendingInterrupts()).toBe(false);
+    manager.markInterruptRequested("s1");
+    expect(manager.hasPendingInterrupts()).toBe(true);
+    advance(INTERRUPT_TAG_TTL_MS);
+    expect(manager.hasPendingInterrupts()).toBe(false);
+  });
+
+  it("emits nothing when tagging, and ignores an unknown session", () => {
+    const { manager } = setup();
+    const events: SessionEvent[] = [];
+    manager.on("change", (event: SessionEvent) => events.push(event));
+
+    manager.markInterruptRequested("s1");
+    manager.markInterruptRequested("nope");
+
+    expect(events).toEqual([]);
+    expect(manager.isInterruptPending("nope")).toBe(false);
+  });
+
+  it("drops the tag with the session", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    manager.removeSession("s1");
+    expect(manager.hasPendingInterrupts()).toBe(false);
   });
 });

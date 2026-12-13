@@ -15,6 +15,7 @@ import { getSessionPidMarker } from "./session-markers";
 import { deriveProject } from "./project-derivation";
 import { encodeProjectPath, findSoftEvictTargets } from "./binder/primitives";
 import { worktreeCheckoutRoot } from "../lib/worktree-paths";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 
 interface PaneTrackedSessionInput {
   agentType: string;
@@ -238,6 +239,20 @@ export class SessionManager extends EventEmitter {
   private sessions: Map<string, Session> = new Map();
 
   /**
+   * When ccmux last typed interrupt keys into each session (the interrupt
+   * tag), keyed by session id. Live for {@link INTERRUPT_TAG_TTL_MS}; the
+   * session's next drop to idle consumes it and is stamped
+   * `endReason: "interrupted"`. Not on `Session`: it is the daemon's own
+   * bookkeeping, and what clients need from it is the `endReason` it leaves.
+   */
+  private interruptRequestedAt: Map<string, number> = new Map();
+
+  /** @param now The clock the interrupt tag's expiry reads. */
+  constructor(private readonly now: () => number = Date.now) {
+    super();
+  }
+
+  /**
    * How recently `setNativeSessionId` must have landed for
    * `getResolvedNativeSessionId` to hand back its cached value instead of
    * telling the caller to re-resolve (issue #55 follow-up). Bounds how long
@@ -297,6 +312,12 @@ export class SessionManager extends EventEmitter {
     // of the previous run still being decided without reading as one.
     if (session.status !== "idle" || session.statusChangedAt !== null) {
       this.bumpStatusRevision(session.id);
+    }
+    // A replaced agent is not the turn an interrupt was sent to.
+    this.interruptRequestedAt.delete(session.id);
+    if (session.endReason != null) {
+      session.endReason = null;
+      changed = true;
     }
     if (session.status !== "idle") {
       session.status = "idle";
@@ -591,6 +612,14 @@ export class SessionManager extends EventEmitter {
     const statusChanged =
       state.status !== undefined && state.status !== session.status;
     if (statusChanged) {
+      const endsTurn =
+        state.status === "idle" &&
+        (session.status === "working" || session.status === "waiting");
+      if (endsTurn && this.consumeInterruptTag(sessionId)) {
+        session.endReason = "interrupted";
+      } else if (session.endReason != null) {
+        session.endReason = null;
+      }
       session.previousStatus = session.status;
       session.statusChangedAt = new Date().toISOString();
       session.status = state.status!;
@@ -821,6 +850,46 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
+   * Tag a session as just sent its agent's interrupt keys (the interrupt
+   * route calls this right before the first key). Until the tag is consumed
+   * or expires ({@link INTERRUPT_TAG_TTL_MS}), the route refuses a second
+   * interrupt, the reconciler checks the pane without waiting out its 30s
+   * activity guard, and the session's next drop to idle is stamped
+   * `endReason: "interrupted"`. Emits nothing: no client-visible field
+   * changes until that edge.
+   */
+  markInterruptRequested(sessionId: string): void {
+    if (!this.sessions.has(sessionId)) return;
+    this.interruptRequestedAt.set(sessionId, this.now());
+  }
+
+  /** Whether a session holds a live interrupt tag. Expired tags are dropped
+   *  here, so a lookup is also the sweep. */
+  isInterruptPending(sessionId: string): boolean {
+    const at = this.interruptRequestedAt.get(sessionId);
+    if (at === undefined) return false;
+    if (this.now() - at < INTERRUPT_TAG_TTL_MS) return true;
+    this.interruptRequestedAt.delete(sessionId);
+    return false;
+  }
+
+  /** Whether any session holds a live interrupt tag: the daemon scans on a
+   *  short interval while one does (`INTERRUPT_RESCAN_MS`). */
+  hasPendingInterrupts(): boolean {
+    for (const sessionId of [...this.interruptRequestedAt.keys()]) {
+      if (this.isInterruptPending(sessionId)) return true;
+    }
+    return false;
+  }
+
+  /** Read and clear a session's interrupt tag: true when it was live. */
+  private consumeInterruptTag(sessionId: string): boolean {
+    const pending = this.isInterruptPending(sessionId);
+    this.interruptRequestedAt.delete(sessionId);
+    return pending;
+  }
+
+  /**
    * Mark a session as seen by the user (unread -> read).
    */
   markSeen(sessionId: string): boolean {
@@ -1015,6 +1084,7 @@ export class SessionManager extends EventEmitter {
     const existed = this.sessions.delete(sessionId);
     this.attentionRevisions.delete(sessionId);
     this.statusRevisions.delete(sessionId);
+    this.interruptRequestedAt.delete(sessionId);
     if (existed) {
       this.emit("change", { type: "removed", sessionId } as SessionEvent);
     }

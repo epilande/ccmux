@@ -1684,7 +1684,7 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // Ctrl+C: "Operation cancelled by user", verified on Copilot CLI
     // 1.0.125, whose working footer now reads `ctrl+c interrupt`. Escape
     // does NOT stop that version's turn. An idle Ctrl+C arms `ctrl+c again to
-    // exit`, which is what the route's working gate and cooldown are for.
+    // exit`, which is what the route's working gate and interrupt tag are for.
     interrupt: { keys: ["C-c"] },
     // Copilot holds `session-state/<uuid>/session.db` open (lsof-discoverable),
     // so the no-hooks path can recover the native session id from it.
