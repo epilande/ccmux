@@ -34,3 +34,24 @@ export function restartActionPath(
     ? `/invoke/${session.originInvocationId}/cancel`
     : `/sessions/${session.id}/restart`;
 }
+
+/**
+ * Whether a marked row belongs in a bulk restart. A restart resumes the
+ * agent in the row's own pane, so a row without one (a background agent,
+ * a subprocess invoke) would 400, and an invoke-driven row would be
+ * CANCELLED by `restartActionPath`, which a "Restart Sessions?" dialog
+ * must never do behind the user's back. The single-row restart keeps its
+ * cancel fallback: there the dialog names the one row it acts on.
+ */
+export function bulkRestartable(
+  session: Pick<
+    EnrichedSession,
+    "originInvocationId" | "tmuxPane" | "trackingMode"
+  >,
+): boolean {
+  return (
+    !session.originInvocationId &&
+    !!session.tmuxPane &&
+    session.trackingMode !== "background"
+  );
+}

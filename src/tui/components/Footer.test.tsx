@@ -92,6 +92,18 @@ describe("Footer", () => {
     expect(frame).not.toContain("interrupt");
   });
 
+  it("keeps the way out of a V range on a 40-column footer", async () => {
+    const frame = await renderFooter({
+      markRangeMode: true,
+      markedCount: 3,
+      width: 40,
+    });
+    const line = frame
+      .split("\n")
+      .find((l) => l.includes("marked"));
+    expect(line).toContain("3 marked · V/esc done");
+  });
+
   it("keeps V off the default line: ? and : list it instead", async () => {
     const frame = await renderFooter({});
     expect(frame).not.toContain("V ");

@@ -872,12 +872,12 @@ describe("App", () => {
 
       setup.mockInput.pressKey("V");
       await setup.renderOnce();
-      expect(setup.captureCharFrame()).toContain(`1 marked · ${rangeLine}`);
+      expect(setup.captureCharFrame()).toContain(`1 marked · V/esc done · ${rangeLine}`);
       expect(checks()).toBe(1);
 
       setup.mockInput.pressKey("j");
       await setup.renderOnce();
-      expect(setup.captureCharFrame()).toContain(`2 marked · ${rangeLine}`);
+      expect(setup.captureCharFrame()).toContain(`2 marked · V/esc done · ${rangeLine}`);
       expect(checks()).toBe(2);
 
       setup.mockInput.pressKey("x");
@@ -897,22 +897,27 @@ describe("App", () => {
     });
 
     it("Esc ends the range without quitting, and keeps the marks", async () => {
-      await renderThree();
+      const { exitSpy, restore } = withExitSpy();
+      try {
+        await renderThree();
+        setup.mockInput.pressKey("V");
+        await setup.renderOnce();
+        setup.mockInput.pressKey("j");
+        await setup.renderOnce();
+        deliverEscape(setup.renderer);
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).not.toContain(rangeLine);
+        expect(setup.captureCharFrame()).toContain("2 marked");
+        expect(exitSpy).not.toHaveBeenCalled();
 
-      setup.mockInput.pressKey("V");
-      await setup.renderOnce();
-      setup.mockInput.pressKey("j");
-      await setup.renderOnce();
-      deliverEscape(setup.renderer);
-      await setup.renderOnce();
-      expect(setup.captureCharFrame()).not.toContain(rangeLine);
-      expect(setup.captureCharFrame()).toContain("2 marked");
-
-      // The range is over: moving on marks nothing more.
-      setup.mockInput.pressKey("j");
-      await setup.renderOnce();
-      expect(setup.captureCharFrame()).toContain("2 marked");
-      expect(checks()).toBe(2);
+        // The range is over: moving on marks nothing more.
+        setup.mockInput.pressKey("j");
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("2 marked");
+        expect(checks()).toBe(2);
+      } finally {
+        restore();
+      }
     });
 
     it("V again ends the range and keeps the marks", async () => {
@@ -995,6 +1000,70 @@ describe("App", () => {
       const frame = setup.captureCharFrame();
       expect(frame).toContain("Restart Sessions?");
       expect(frame).toContain("2 sessions");
+    });
+
+    it("r leaves invoke and paneless rows out of a bulk restart, and says so", async () => {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+            originInvocationId: "inv_beta",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: null,
+            trackingMode: "background",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressKey("a");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("3 marked");
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      const frame = squish(setup.captureCharFrame());
+      expect(frame).toContain(squish("Restart Sessions?"));
+      expect(frame).toContain(squish("1 session · %10"));
+      expect(frame).not.toContain(squish("3 sessions"));
+      expect(frame).toContain(squish("Skipped 2 (invoke or no pane)"));
+    });
+
+    it("r with only unrestartable marks toasts instead of opening a dialog", async () => {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+            originInvocationId: "inv_alpha",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressKey("a");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      const frame = squish(setup.captureCharFrame());
+      expect(frame).not.toContain(squish("Restart Session"));
+      expect(frame).toContain(squish("Nothing to restart (1 invoke or no pane)"));
     });
 
     it("r with no marks still restarts the cursor row alone", async () => {

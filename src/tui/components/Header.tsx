@@ -20,6 +20,9 @@ interface HeaderProps {
   /** Marked rows `x` and `r` would act on. Shown only when nonzero: the
    *  sidebar draws no footer, so this is its only count of them. */
   marked?: number;
+  /** A `V` range is open: the marked count gains a `V` prefix, the
+   *  sidebar's only cue that `j`/`k` are still extending it. */
+  markRange?: boolean;
 }
 
 /** Connection-dot color by state. A function (not a module const) so it reads
@@ -50,6 +53,18 @@ export const Header: Component<HeaderProps> = (props) => {
           ({props.sessionCount}
           {props.totalCount != null ? `/${props.totalCount}` : ""})
         </Text>
+        {/* Compact and ahead of every other signal: a 30-column rail with
+            `f` on still has room for `✓4` (or `V✓4` mid-range), which says
+            what `x` and `r` will act on. */}
+        {props.marked ? (
+          <Text
+            flexShrink={0}
+            fg={c(props.markRange ? theme.blue : theme.subtext)}
+          >
+            {" "}
+            {props.markRange ? "V" : ""}✓{props.marked}
+          </Text>
+        ) : null}
         {props.hideIdle && (
           <Text flexShrink={0} fg={c(theme.yellow)}>
             {" "}
@@ -60,12 +75,6 @@ export const Header: Component<HeaderProps> = (props) => {
           <Text flexShrink={0} fg={c(theme.peach)}>
             {" "}
             · {props.invokeInFlight} invoking
-          </Text>
-        ) : null}
-        {props.marked ? (
-          <Text flexShrink={0} fg={c(theme.subtext)}>
-            {" "}
-            · {props.marked} marked
           </Text>
         ) : null}
         {props.daemonDegraded ? (

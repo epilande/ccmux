@@ -40,7 +40,11 @@ import {
   type NewSessionPlacement,
   type SourcesReturn,
 } from "./store";
-import { killActionPath, restartActionPath } from "./utils/invoke-actions";
+import {
+  bulkRestartable,
+  killActionPath,
+  restartActionPath,
+} from "./utils/invoke-actions";
 import {
   formatReviewPrompt,
   HUNK_INSTALL_HINT,
@@ -4706,16 +4710,29 @@ export function App(props: AppProps) {
         } else {
           // With marks, `r` restarts them behind one confirmation that
           // carries the count, the way `x` kills them; the dialog freezes
-          // the ids, so a list change under it cannot retarget it.
+          // the ids, so a list change under it cannot retarget it. Rows a
+          // restart cannot resume in place (invoke-driven, paneless) are
+          // left out and named in a toast, never cancelled or sent to a
+          // daemon that would refuse them.
           const marked = store.markedTargets();
           const sessionToRestart = store.selectedSession();
           if (marked.length) {
-            store.actions.showConfirmDialog(
-              null,
-              "restart-group",
-              marked.map((s) => s.id),
-              bulkTargetsLabel(marked),
-            );
+            const targets = marked.filter(bulkRestartable);
+            const skipped = marked.length - targets.length;
+            if (targets.length === 0) {
+              store.actions.showToast(
+                `Nothing to restart (${skipped} invoke or no pane)`,
+              );
+            } else {
+              store.actions.showConfirmDialog(
+                null,
+                "restart-group",
+                targets.map((s) => s.id),
+                bulkTargetsLabel(targets),
+              );
+              if (skipped > 0)
+                store.actions.showToast(`Skipped ${skipped} (invoke or no pane)`);
+            }
           } else if (sessionToRestart) {
             store.actions.showConfirmDialog(sessionToRestart.id, "restart");
           }
@@ -4915,6 +4932,7 @@ export function App(props: AppProps) {
             dimmed={store.state.previewFocused}
             invokeInFlight={store.invocationInFlightCount()}
             marked={store.markedTargets().length}
+            markRange={store.state.markRange !== null}
           />
         </Show>
 

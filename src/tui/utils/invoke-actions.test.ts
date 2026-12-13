@@ -1,5 +1,9 @@
 import { describe, it, expect } from "bun:test";
-import { killActionPath, restartActionPath } from "./invoke-actions";
+import {
+  bulkRestartable,
+  killActionPath,
+  restartActionPath,
+} from "./invoke-actions";
 
 describe("killActionPath", () => {
   it("kills a normal session via /sessions/:id/kill", () => {
@@ -40,5 +44,48 @@ describe("restartActionPath", () => {
         originInvocationId: "inv_claude9",
       }),
     ).toBe("/invoke/inv_claude9/cancel");
+  });
+});
+
+describe("bulkRestartable", () => {
+  it("keeps a pane-tracked row", () => {
+    expect(
+      bulkRestartable({
+        originInvocationId: null,
+        tmuxPane: "%10",
+        trackingMode: "pane",
+      }),
+    ).toBe(true);
+  });
+
+  it("skips an invoke-driven row, even one with a pane", () => {
+    // restartActionPath would cancel it, which a bulk restart must not do.
+    expect(
+      bulkRestartable({
+        originInvocationId: "inv_claude9",
+        tmuxPane: "%10",
+        trackingMode: "pane",
+      }),
+    ).toBe(false);
+  });
+
+  it("skips a paneless row, which the daemon refuses with a 400", () => {
+    expect(
+      bulkRestartable({
+        originInvocationId: null,
+        tmuxPane: null,
+        trackingMode: "pane",
+      }),
+    ).toBe(false);
+  });
+
+  it("skips a background agent row", () => {
+    expect(
+      bulkRestartable({
+        originInvocationId: null,
+        tmuxPane: null,
+        trackingMode: "background",
+      }),
+    ).toBe(false);
   });
 });

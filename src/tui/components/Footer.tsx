@@ -316,12 +316,13 @@ export function copyDialogHintSegments(): { key: string; gloss: string }[] {
 }
 
 /**
- * The line while a `V` range is open (issue #246): the count first, so a
- * narrow footer keeps it, then the keys that act on the marks and the two
- * ways to end the range (both keep the marks).
+ * The line while a `V` range is open (issue #246), most important first so
+ * a narrow footer clips the tail: the count, then the way out (`V`/Esc,
+ * which keep the marks; Esc anywhere else quits, so this must survive down
+ * to 40 columns), then the keys that extend and act on the marks.
  */
 export function markRangeHints(count: number): string {
-  return `${count} marked · j/k extend · x kill · r restart · V/esc done`;
+  return `${count} marked · V/esc done · j/k extend · x kill · r restart`;
 }
 
 export const Footer: Component<FooterProps> = (props) => {
@@ -381,7 +382,9 @@ export const Footer: Component<FooterProps> = (props) => {
           <Text fg={theme.subtext}>{SEARCH_HINTS}</Text>
         </Match>
         <Match when={props.markRangeMode}>
-          <Text fg={theme.subtext}>{markRangeHints(props.markedCount ?? 0)}</Text>
+          <Text fg={theme.subtext} wrapMode="none">
+            {markRangeHints(props.markedCount ?? 0)}
+          </Text>
         </Match>
         <Match when={true}>
           <HintLine

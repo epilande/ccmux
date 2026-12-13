@@ -20,6 +20,7 @@ async function renderHeader(props: {
   dimmed?: boolean;
   invokeInFlight?: number;
   marked?: number;
+  markRange?: boolean;
   width?: number;
 }) {
   setup = await testRender(
@@ -34,6 +35,7 @@ async function renderHeader(props: {
         dimmed={props.dimmed}
         invokeInFlight={props.invokeInFlight}
         marked={props.marked}
+        markRange={props.markRange}
       />
     ),
     { width: props.width ?? 60, height: 3 },
@@ -106,9 +108,42 @@ describe("Header", () => {
   it("counts the marked rows only while there are some", async () => {
     // The sidebar draws no footer, so this is its only count of the rows
     // `x` and `r` would act on.
-    expect(await renderHeader({ marked: 2 })).toContain("· 2 marked");
+    expect(await renderHeader({ marked: 2 })).toContain("✓2");
     setup.renderer.destroy();
-    expect(await renderHeader({ marked: 0 })).not.toContain("marked");
+    expect(await renderHeader({ marked: 0 })).not.toContain("✓");
+  });
+
+  it("fits the marked count at 30 columns with hide-idle on, V-prefixed mid-range", async () => {
+    const line = (frame: string) => frame.split("\n")[0]!;
+    const open = line(
+      await renderHeader({
+        width: 30,
+        sessionCount: 4,
+        totalCount: 6,
+        hideIdle: true,
+        invokeInFlight: 1,
+        marked: 4,
+        markRange: true,
+      }),
+    );
+    // Ahead of `[active]` and `invoking`, so the narrow rail clips those,
+    // never the count.
+    expect(open).toContain("Sessions (4/6) V✓4");
+    expect(open.indexOf("V✓4")).toBeLessThan(open.indexOf("[active"));
+    setup.renderer.destroy();
+
+    const ended = line(
+      await renderHeader({
+        width: 30,
+        sessionCount: 4,
+        totalCount: 6,
+        hideIdle: true,
+        marked: 4,
+        markRange: false,
+      }),
+    );
+    expect(ended).toContain("Sessions (4/6) ✓4 [active]");
+    expect(ended).not.toContain("V✓");
   });
 
   it("hides the in-flight count when zero or undefined", async () => {
