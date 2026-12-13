@@ -25,6 +25,8 @@ async function renderFooter(props: {
   newSessionOption?: "focused" | "dropdown";
   handoffPickMode?: boolean;
   paletteMode?: boolean;
+  markRangeMode?: boolean;
+  markedCount?: number;
   view?: "sessions" | "worktrees" | "start";
   width?: number;
 }) {
@@ -42,6 +44,8 @@ async function renderFooter(props: {
         newSessionOption={props.newSessionOption}
         handoffPickMode={props.handoffPickMode}
         paletteMode={props.paletteMode}
+        markRangeMode={props.markRangeMode}
+        markedCount={props.markedCount}
         view={props.view}
       />
     ),
@@ -76,6 +80,33 @@ describe("Footer", () => {
   it("renders help mode dismiss text", async () => {
     const frame = await renderFooter({ helpMode: true });
     expect(frame).toContain("? or Esc close");
+  });
+
+  it("renders the V range line with the marked count and its keys", async () => {
+    const frame = await renderFooter({ markRangeMode: true, markedCount: 3 });
+    expect(frame).toContain("3 marked");
+    expect(frame).toContain("j/k extend");
+    expect(frame).toContain("x kill");
+    expect(frame).toContain("r restart");
+    expect(frame).toContain("V/esc done");
+    expect(frame).not.toContain("interrupt");
+  });
+
+  it("keeps the way out of a V range on a 40-column footer", async () => {
+    const frame = await renderFooter({
+      markRangeMode: true,
+      markedCount: 3,
+      width: 40,
+    });
+    const line = frame
+      .split("\n")
+      .find((l) => l.includes("marked"));
+    expect(line).toContain("3 marked · V/esc done");
+  });
+
+  it("keeps V off the default line: ? and : list it instead", async () => {
+    const frame = await renderFooter({});
+    expect(frame).not.toContain("V ");
   });
 
   it("renders preview focused help text", async () => {

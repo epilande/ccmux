@@ -104,6 +104,7 @@ export type ConfirmAction =
   | "kill-all"
   | "kill-group"
   | "restart"
+  | "restart-group"
   | "send-review";
 
 /** Where the new session's pane goes, in the dialog's vocabulary.
@@ -568,6 +569,16 @@ interface TUIState {
    */
   scope: string | null;
   markedSessions: Set<string>;
+  /**
+   * The `V` range gesture (issue #246), or null when none is open. It is a
+   * way of setting `markedSessions`, not a selection of its own: while it
+   * is open, every cursor move rewrites the marks to `baseMarks` (the marks
+   * the gesture opened on) plus the visible session rows from the anchor
+   * row to the cursor. The anchor is an id, not a position, so rows
+   * arriving or leaving above it cannot shift the range onto other rows.
+   * Ending the gesture keeps whatever it marked.
+   */
+  markRange: { anchorId: string; baseMarks: Set<string> } | null;
   /**
    * The Worktrees panel, or null when closed. `repo` is the scope it was
    * opened on (one main checkout, or null for all repos); the panel follows
@@ -1330,6 +1341,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     palette: null,
     scope: null,
     markedSessions: new Set<string>(),
+    markRange: null,
     worktrees: null,
     sourcePicker: null,
     notice: null,
@@ -1950,6 +1962,53 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const header = selectedGroupHeader();
     return header?.members.map((fs) => fs.session) ?? [];
   });
+
+  /**
+   * The marked rows `x` and `r` act on, in list order: marks on rows the
+   * scope, search or hide-idle filter out are kept but not acted on, the
+   * same rows the "N marked" cue counts.
+   */
+  const markedTargets = createMemo((): EnrichedSession[] =>
+    filteredSessions()
+      .filter((s) => state.markedSessions.has(s.session.id))
+      .map((s) => s.session),
+  );
+
+  /**
+   * Rewrite the marks for the open `V` range: the marks it opened on plus
+   * the visible session rows from the anchor to the cursor, headers
+   * skipped. Only the cursor-move actions call this, never `selectItemAt`
+   * itself, which also runs when a kill or a handoff moves the cursor:
+   * marks are what `x` and `r` act on, so only a move the user made may
+   * add to them. If the anchor row is no longer drawn there is no range to
+   * rewrite, and the gesture ends with the marks it already made.
+   */
+  function applyMarkRange() {
+    const range = state.markRange;
+    if (!range) return;
+    const items = flatItems();
+    const anchor = items.findIndex(
+      (item) =>
+        item.type === "session" &&
+        item.filteredSession.session.id === range.anchorId,
+    );
+    if (anchor < 0) {
+      setState("markRange", null);
+      return;
+    }
+    const cursor = selectedIndex();
+    const alive = new Set(state.sessions.map((s) => s.id));
+    const next = new Set([...range.baseMarks].filter((id) => alive.has(id)));
+    for (
+      let i = Math.min(anchor, cursor);
+      i <= Math.max(anchor, cursor);
+      i++
+    ) {
+      const item = items[i];
+      if (item?.type === "session") next.add(item.filteredSession.session.id);
+    }
+    setState("markedSessions", next);
+  }
 
   /** Select an item in the flat list by index.
    *  Batched to prevent transient states where selectedIndex() falls back to 0. */
@@ -2677,11 +2736,18 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       // branch: the rule holds for a move made from anywhere.
       const landing = handoffPickLanding(items, newIndex, delta);
       if (landing === null) return;
-      selectItemAt(landing);
+      batch(() => {
+        selectItemAt(landing);
+        applyMarkRange();
+      });
     },
 
+    /** Move the cursor to `index` (`gg`, `G`); an open `V` range follows. */
     setSelectedIndex(index: number) {
-      selectItemAt(index);
+      batch(() => {
+        selectItemAt(index);
+        applyMarkRange();
+      });
     },
 
     selectFlatItem(item: FlatItem, fallbackIndex?: number) {
@@ -3377,6 +3443,27 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         return next;
       });
     },
+
+    /** Open the `V` range gesture on the cursor row (issue #246), which
+     *  marks it. A no-op with no session row under the cursor: a group
+     *  header has no id to anchor on, and Space already marks its group. */
+    startMarkRange() {
+      const item = selectedFlatItem();
+      if (!item || item.type !== "session") return;
+      const anchorId = item.filteredSession.session.id;
+      batch(() => {
+        setState("markRange", {
+          anchorId,
+          baseMarks: new Set(state.markedSessions),
+        });
+        applyMarkRange();
+      });
+    },
+
+    /** End the `V` range gesture, keeping what it marked. */
+    endMarkRange() {
+      if (state.markRange) setState("markRange", null);
+    },
     markAllSessions(clear = false) {
       const visible = flatItems().flatMap((item) =>
         item.type === "session" ? [item.filteredSession.session.id] : [],
@@ -4029,6 +4116,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     selectedIndex,
     selectedFlatItem,
     selectedSession,
+    markedTargets,
     previewFocus,
     focusedSession,
     selectedHeaderKey,

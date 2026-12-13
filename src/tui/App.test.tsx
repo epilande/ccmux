@@ -826,6 +826,273 @@ describe("App", () => {
     expect(frame).not.toContain("beta");
   });
 
+  // The V range (issue #246) is a way of setting the Space marks, not a
+  // selection of its own: V marks the cursor row, j/k stretch the marks
+  // from it, the strip and the range's footer line count them, and x/r act
+  // on the marks behind one confirmation that carries the count.
+  describe("V range of marks", () => {
+    const rangeLine = "j/k extend";
+    const checks = () =>
+      setup
+        .captureCharFrame()
+        .split("\n")
+        .filter((line) => line.includes("✓")).length;
+
+    /** Three sessions on one board: alpha, beta, gamma, in that order. */
+    async function renderThree(groupBy: "none" | "project" = "none") {
+      await renderApp(120, 20, { groupBy });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: "%30",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+    }
+
+    it("marks a range with V and j, and x confirms the marks as one kill", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain(`1 marked · V/esc done · ${rangeLine}`);
+      expect(checks()).toBe(1);
+
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain(`2 marked · V/esc done · ${rangeLine}`);
+      expect(checks()).toBe(2);
+
+      setup.mockInput.pressKey("x");
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("Kill Sessions?");
+      expect(frame).toContain("2 sessions");
+
+      // Cancelling keeps the marks; x ended the range, so the footer is
+      // back to its hints and the strip still counts the marks.
+      setup.mockInput.pressKey("n");
+      await setup.renderOnce();
+      const after = setup.captureCharFrame();
+      expect(after).not.toContain(rangeLine);
+      expect(after).toContain("2 marked");
+      expect(checks()).toBe(2);
+    });
+
+    it("Esc ends the range without quitting, and keeps the marks", async () => {
+      const { exitSpy, restore } = withExitSpy();
+      try {
+        await renderThree();
+        setup.mockInput.pressKey("V");
+        await setup.renderOnce();
+        setup.mockInput.pressKey("j");
+        await setup.renderOnce();
+        deliverEscape(setup.renderer);
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).not.toContain(rangeLine);
+        expect(setup.captureCharFrame()).toContain("2 marked");
+        expect(exitSpy).not.toHaveBeenCalled();
+
+        // The range is over: moving on marks nothing more.
+        setup.mockInput.pressKey("j");
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("2 marked");
+        expect(checks()).toBe(2);
+      } finally {
+        restore();
+      }
+    });
+
+    it("V again ends the range and keeps the marks", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).not.toContain(rangeLine);
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("2 marked");
+      expect(checks()).toBe(2);
+    });
+
+    it("any key that is not a cursor move ends the range, then does its own thing", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      // Space ends the range first, then unmarks the cursor row as usual;
+      // the next j must not re-mark it.
+      setup.mockInput.pressKey(" ");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).not.toContain(rangeLine);
+      expect(setup.captureCharFrame()).toContain("1 marked");
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("1 marked");
+      expect(checks()).toBe(1);
+    });
+
+    it("A clears the marks the range made", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("A");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).not.toContain("marked");
+      expect(checks()).toBe(0);
+    });
+
+    it("r confirms the marks as one restart, with their own count", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("Restart Sessions?");
+      // The marks' count, not the whole list's: 2 of 3 rows.
+      expect(frame).toContain("2 sessions");
+      expect(frame).not.toContain("3 sessions");
+    });
+
+    it("r acts on Space marks too, not only on a V range", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey(" ");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey(" ");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("Restart Sessions?");
+      expect(frame).toContain("2 sessions");
+    });
+
+    it("r leaves invoke and paneless rows out of a bulk restart, and says so", async () => {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+            originInvocationId: "inv_beta",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: null,
+            trackingMode: "background",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressKey("a");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("3 marked");
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      const frame = squish(setup.captureCharFrame());
+      expect(frame).toContain(squish("Restart Sessions?"));
+      expect(frame).toContain(squish("1 session · %10"));
+      expect(frame).not.toContain(squish("3 sessions"));
+      expect(frame).toContain(squish("Skipped 2 (invoke or no pane)"));
+    });
+
+    it("r with only unrestartable marks toasts instead of opening a dialog", async () => {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+            originInvocationId: "inv_alpha",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+      setup.mockInput.pressKey("a");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      const frame = squish(setup.captureCharFrame());
+      expect(frame).not.toContain(squish("Restart Session"));
+      expect(frame).toContain(squish("Nothing to restart (1 invoke or no pane)"));
+    });
+
+    it("r with no marks still restarts the cursor row alone", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("Restart Session?");
+    });
+
+    it("ignores an unshifted v: the range is Shift+V only", async () => {
+      await renderThree();
+
+      setup.mockInput.pressKey("v");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).not.toContain("marked");
+      expect(checks()).toBe(0);
+    });
+
+    it("V on a group header does nothing", async () => {
+      await renderThree("project");
+
+      // The cursor starts on the first group's header row.
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).not.toContain("marked");
+    });
+  });
+
   // Pinned preview focus (docs/architecture.md#previews), one row per way
   // the list can change under it. F1: unfocused, row actions name the drawn
   // row. F2: Bound, the preview and every key follow the pin, whatever the
@@ -3067,6 +3334,115 @@ describe("App kill/restart dispatch routing", () => {
       await setup.renderOnce();
       const frame = squish(setup.captureCharFrame());
       expect(frame).not.toContain(squish("Stopping agent"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("y after x on a V range kills only the marked rows, not the rest", async () => {
+    const { calls, restore } = captureFetch();
+    try {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: "%30",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("x");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("Kill Sessions?");
+      setup.mockInput.pressKey("y");
+      await new Promise((r) => setTimeout(r, 0));
+      await setup.renderOnce();
+      const kills = calls
+        .filter((c) => c.url.endsWith("/kill"))
+        .map((c) => c.url);
+      expect(kills.some((u) => u.includes("/sessions/s1/kill"))).toBe(true);
+      expect(kills.some((u) => u.includes("/sessions/s2/kill"))).toBe(true);
+      expect(kills.some((u) => u.includes("/sessions/s3/kill"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("y after r on a V range restarts only the marked rows, then spends their marks", async () => {
+    const { calls, restore } = captureFetch();
+    try {
+      await renderApp(120, 20, { groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+          }),
+          mockEnrichedSession({
+            id: "s2",
+            project: "beta",
+            cwd: "/code/beta",
+            tmuxPane: "%20",
+          }),
+          mockEnrichedSession({
+            id: "s3",
+            project: "gamma",
+            cwd: "/code/gamma",
+            tmuxPane: "%30",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+
+      setup.mockInput.pressKey("V");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("j");
+      await setup.renderOnce();
+      setup.mockInput.pressKey("r");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("Restart Sessions?");
+      setup.mockInput.pressKey("y");
+      await new Promise((r) => setTimeout(r, 0));
+      await setup.renderOnce();
+      const restarts = calls
+        .filter((c) => c.url.endsWith("/restart"))
+        .map((c) => c.url);
+      expect(restarts.some((u) => u.includes("/sessions/s1/restart"))).toBe(
+        true,
+      );
+      expect(restarts.some((u) => u.includes("/sessions/s2/restart"))).toBe(
+        true,
+      );
+      expect(restarts.some((u) => u.includes("/sessions/s3/restart"))).toBe(
+        false,
+      );
+      // The restarted rows stay on the board; their marks must not, or the
+      // next r would restart them again.
+      expect(setup.captureCharFrame()).not.toContain("marked");
     } finally {
       restore();
     }

@@ -40,7 +40,11 @@ import {
   type NewSessionPlacement,
   type SourcesReturn,
 } from "./store";
-import { killActionPath, restartActionPath } from "./utils/invoke-actions";
+import {
+  bulkRestartable,
+  killActionPath,
+  restartActionPath,
+} from "./utils/invoke-actions";
 import {
   formatReviewPrompt,
   HUNK_INSTALL_HINT,
@@ -208,6 +212,21 @@ function errText(err: unknown): string {
     return String((err as { message: unknown }).message);
   }
   return String(err);
+}
+
+/**
+ * Whether a key moves the cursor in a way an open `V` range follows: `j`/`k`
+ * and the arrows, `Ctrl-N`/`Ctrl-P`, and `g`/`G` (the first `g` of `gg`
+ * included, so the second one lands). Shifted `J`/`K` move a group, not the
+ * cursor, and end the range like any other key.
+ */
+function extendsMarkRange(event: KeyEvent): boolean {
+  const key = event.name;
+  if (key === "up" || key === "down" || key === "g" || key === "G")
+    return true;
+  if (key === "j" || key === "k") return !event.shift && !event.ctrl;
+  if (key === "n" || key === "p") return event.ctrl;
+  return false;
 }
 
 /** The directory a session stands for: its pane's cwd when the daemon has
@@ -1216,6 +1235,9 @@ export function App(props: AppProps) {
     if (modalOverlayOpen()) {
       return;
     }
+    // A click is not a `j`/`k`: it ends a `V` range rather than extending
+    // it, the way every key that is not a cursor move does.
+    store.actions.endMarkRange();
     if (store.state.contextMenu || store.state.groupContextMenu) {
       store.actions.hideContextMenu();
       store.actions.hideGroupContextMenu();
@@ -1313,6 +1335,7 @@ export function App(props: AppProps) {
     if (modalOverlayOpen() || store.state.handoffPick) {
       return;
     }
+    store.actions.endMarkRange();
     store.actions.selectFlatItem(item, index);
     openRowMenu(item, event.x, event.y, false);
   }
@@ -1577,6 +1600,9 @@ export function App(props: AppProps) {
     // keys ahead of the branch that would dismiss it.
     store.actions.hideContextMenu();
     store.actions.hideGroupContextMenu();
+    // And a `V` range: the panels answer keys ahead of the Esc that ends
+    // it, and the list it ranges over is not on screen.
+    store.actions.endMarkRange();
     // The base scope: a `W`/`N` jump narrowed only the view it opened, and
     // leaving it for another view ends the jump.
     const scope = store.baseScope();
@@ -2691,6 +2717,40 @@ export function App(props: AppProps) {
     ];
   }
 
+  /** The confirm dialog's label for a bulk target list: each row's pane,
+   *  or its project when it has none. */
+  function bulkTargetsLabel(sessions: EnrichedSession[]): string {
+    return sessions
+      .map((s) => s.tmuxTarget ?? s.tmuxPane ?? s.project)
+      .join(", ");
+  }
+
+  /**
+   * Restart one session by id, the way `killOrCancelSession` kills one:
+   * the daemon call carries its own failure toast instead of floating a
+   * rejected promise. A one-shot invoke has no meaningful restart, so its
+   * row cancels instead (see `restartActionPath`).
+   */
+  function restartSession(id: string) {
+    const session = store.state.sessions.find((s) => s.id === id);
+    const path = session
+      ? restartActionPath(session)
+      : `/sessions/${id}/restart`;
+    fetch(`${getDaemonUrl()}${path}`, { method: "POST" })
+      .then(async (response) => {
+        if (response.ok) return;
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        store.actions.showToast(
+          `Restart failed: ${body?.error ?? response.statusText}`,
+        );
+      })
+      .catch((err: unknown) => {
+        store.actions.showToast(`Restart failed: ${errText(err)}`);
+      });
+  }
+
   /** Kill a normal session, but cancel an invoke-driven row cleanly
    *  (see killActionPath). A non-OK response (e.g. the daemon refusing to
    *  kill a background row with no stop command) surfaces via the same
@@ -3714,17 +3774,23 @@ export function App(props: AppProps) {
       if (pending?.sessionId === sessionId) {
         void deliverReviewNotes(sessionId, pending.notes, "confirm");
       }
-    } else if (action === "kill-all" || action === "kill-group") {
-      for (const id of store.state.confirmSessionIds) {
-        killOrCancelSession(id);
+    } else if (
+      action === "kill-all" ||
+      action === "kill-group" ||
+      action === "restart-group"
+    ) {
+      const ids = store.state.confirmSessionIds;
+      for (const id of ids) {
+        if (action === "restart-group") restartSession(id);
+        else killOrCancelSession(id);
       }
+      // A confirmed bulk action spends its marks: a restarted row stays on
+      // the board, and a mark left on it would make the next `x` or `r`
+      // act on it again. A cancelled dialog never gets here, so it keeps
+      // them.
+      store.actions.markSessions(ids, true);
     } else if (action === "restart" && sessionId) {
-      const session = store.state.sessions.find((s) => s.id === sessionId);
-      // A one-shot invoke has no meaningful restart; cancel it instead.
-      const path = session
-        ? restartActionPath(session)
-        : `/sessions/${sessionId}/restart`;
-      fetch(`${getDaemonUrl()}${path}`, { method: "POST" });
+      restartSession(sessionId);
     } else if (sessionId) {
       killOrCancelSession(sessionId);
     }
@@ -4398,6 +4464,22 @@ export function App(props: AppProps) {
       }
     }
 
+    // The `V` range gesture lasts only while the cursor is moving. `V` and
+    // Esc end it (Esc instead of quitting the picker); any other key that
+    // is not a cursor move ends it and then means what it always means.
+    // Either way the marks it made stay. Ending it here, ahead of every
+    // other key, is what keeps a filter, a scope, a search or a view
+    // change from reshaping the list under a range the next `j` would
+    // rewrite.
+    if (store.state.markRange) {
+      if (key === "escape" || key === "V" || (key === "v" && event.shift)) {
+        store.actions.endMarkRange();
+        event.preventDefault();
+        return;
+      }
+      if (!extendsMarkRange(event)) store.actions.endMarkRange();
+    }
+
     switch (key) {
       case "J":
       case "j":
@@ -4535,19 +4617,14 @@ export function App(props: AppProps) {
             store.actions.showConfirmDialog(null, "kill-all", ids);
           }
         } else {
-          const marked = store
-            .filteredSessions()
-            .filter((s) => store.state.markedSessions.has(s.session.id))
-            .map((s) => s.session);
+          const marked = store.markedTargets();
           const sessionToKill = store.selectedSession();
           if (marked.length) {
             store.actions.showConfirmDialog(
               null,
               "kill-group",
               marked.map((s) => s.id),
-              marked
-                .map((s) => s.tmuxTarget ?? s.tmuxPane ?? s.project)
-                .join(", "),
+              bulkTargetsLabel(marked),
             );
             break;
           }
@@ -4573,6 +4650,18 @@ export function App(props: AppProps) {
         // group behaves like the group menu's item; global otherwise. The
         // panel's own `s` widens from there.
         store.actions.showWorktrees(selectedRepoRoot());
+        event.preventDefault();
+        break;
+
+      case "V":
+      case "v":
+        // Shift+V only, like every other capital action in this switch
+        // (`W` above): the key arrives as `"V"` or as `"v"` with `shift`
+        // set, and gating on the modifier keeps a bare `v` inert. It opens
+        // a range of marks on the cursor row; the range guard above the
+        // switch is what ends an open one.
+        if (key !== "V" && !event.shift) break;
+        store.actions.startMarkRange();
         event.preventDefault();
         break;
 
@@ -4619,8 +4708,32 @@ export function App(props: AppProps) {
         if (key === "R" || event.shift) {
           refreshAll();
         } else {
+          // With marks, `r` restarts them behind one confirmation that
+          // carries the count, the way `x` kills them; the dialog freezes
+          // the ids, so a list change under it cannot retarget it. Rows a
+          // restart cannot resume in place (invoke-driven, paneless) are
+          // left out and named in a toast, never cancelled or sent to a
+          // daemon that would refuse them.
+          const marked = store.markedTargets();
           const sessionToRestart = store.selectedSession();
-          if (sessionToRestart) {
+          if (marked.length) {
+            const targets = marked.filter(bulkRestartable);
+            const skipped = marked.length - targets.length;
+            if (targets.length === 0) {
+              store.actions.showToast(
+                `Nothing to restart (${skipped} invoke or no pane)`,
+              );
+            } else {
+              store.actions.showConfirmDialog(
+                null,
+                "restart-group",
+                targets.map((s) => s.id),
+                bulkTargetsLabel(targets),
+              );
+              if (skipped > 0)
+                store.actions.showToast(`Skipped ${skipped} (invoke or no pane)`);
+            }
+          } else if (sessionToRestart) {
             store.actions.showConfirmDialog(sessionToRestart.id, "restart");
           }
         }
@@ -4795,6 +4908,9 @@ export function App(props: AppProps) {
               connectionState={store.state.connectionState}
               daemonDegraded={store.state.daemonHealth.degraded}
               invokeInFlight={store.invocationInFlightCount()}
+              marked={
+                view() === "sessions" ? store.markedTargets().length : 0
+              }
               facts={repoFacts.data().repos}
               onView={switchMainView}
             />
@@ -4815,6 +4931,8 @@ export function App(props: AppProps) {
             daemonDegraded={store.state.daemonHealth.degraded}
             dimmed={store.state.previewFocused}
             invokeInFlight={store.invocationInFlightCount()}
+            marked={store.markedTargets().length}
+            markRange={store.state.markRange !== null}
           />
         </Show>
 
@@ -4981,6 +5099,8 @@ export function App(props: AppProps) {
             handoffPickMode={store.state.handoffPick !== null}
             handoffDialogMode={store.state.handoffDialog !== null}
             copyDialogMode={store.state.copyDialog !== null}
+            markRangeMode={store.state.markRange !== null}
+            markedCount={store.markedTargets().length}
             paletteMode={store.state.palette !== null}
             renameMode={store.state.palette?.rename !== undefined}
             view={view()}
@@ -5136,7 +5256,8 @@ export function App(props: AppProps) {
               store.state.confirmAction === "send-review"
                 ? pendingReviewNoteCount()
                 : store.state.confirmAction === "kill-group" ||
-                    store.state.confirmAction === "kill-all"
+                    store.state.confirmAction === "kill-all" ||
+                    store.state.confirmAction === "restart-group"
                   ? store.state.confirmSessionIds.length
                   : store.filteredSessions().length
             }

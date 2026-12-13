@@ -530,6 +530,15 @@ it("counts hidden rows as (n/total) and flags hide-idle apart from search", asyn
   expect(search).not.toContain("active");
 });
 
+it("counts marked rows only while there are some", async () => {
+  expect(await strip(96, { marked: 3 })).toEndWith(
+    "─ 3 marked · scope: all repos",
+  );
+  expect(fgOf("3 marked")).toEqual(hex(theme.subtext));
+  setup.renderer.destroy();
+  expect(await strip(96, { marked: 0 })).not.toContain("marked");
+});
+
 it("orders every signal ahead of the scope and keeps the rule edge to edge", async () => {
   const line = await strip(120, {
     connectionState: "reconnecting",
@@ -599,6 +608,19 @@ describe("fitStrip priority", () => {
     // Then every name at once, and the prefix itself.
     expect(line(50)).toBe("Se Wt St | ● · ▲ · in dotfiles");
     expect(line(34)).toBe("Se Wt St | ● · ▲ · dotfiles");
+  });
+
+  it("drops the marked count after active, before the connection words shrink", () => {
+    const marked = { ...all, marked: 3 };
+    expect(line(200, marked)).toBe(
+      "Sessions (12/16) Worktrees (9) Start (124) | ● reconnecting · ▲ degraded · 2 invoking · active · 3 marked · scope: dotfiles",
+    );
+    expect(line(115, marked)).toBe(
+      "Sessions (12/16) Worktrees (9) Start (124) | ● reconnecting · ▲ degraded · 3 marked · scope: dotfiles",
+    );
+    expect(line(104, marked)).toBe(
+      "Sessions (12/16) Worktrees (9) Start (124) | ● reconnecting · ▲ degraded · scope: dotfiles",
+    );
   });
 
   it("cuts the name only when nothing else is left to give", () => {

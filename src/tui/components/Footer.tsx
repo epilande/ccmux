@@ -32,6 +32,10 @@ interface FooterProps {
   handoffDialogMode?: boolean;
   /** The Copy dialog is open. */
   copyDialogMode?: boolean;
+  /** A `V` range of marks is open (issue #246). */
+  markRangeMode?: boolean;
+  /** The marked rows `x` and `r` would act on, for the range's line. */
+  markedCount?: number;
   /** The `:` palette is open. */
   paletteMode?: boolean;
   /** The palette is the group rename prompt. */
@@ -311,6 +315,16 @@ export function copyDialogHintSegments(): { key: string; gloss: string }[] {
   ];
 }
 
+/**
+ * The line while a `V` range is open (issue #246), most important first so
+ * a narrow footer clips the tail: the count, then the way out (`V`/Esc,
+ * which keep the marks; Esc anywhere else quits, so this must survive down
+ * to 40 columns), then the keys that extend and act on the marks.
+ */
+export function markRangeHints(count: number): string {
+  return `${count} marked · V/esc done · j/k extend · x kill · r restart`;
+}
+
 export const Footer: Component<FooterProps> = (props) => {
   const dims = useSharedTerminalDimensions();
 
@@ -366,6 +380,11 @@ export const Footer: Component<FooterProps> = (props) => {
         </Match>
         <Match when={props.searchMode}>
           <Text fg={theme.subtext}>{SEARCH_HINTS}</Text>
+        </Match>
+        <Match when={props.markRangeMode}>
+          <Text fg={theme.subtext} wrapMode="none">
+            {markRangeHints(props.markedCount ?? 0)}
+          </Text>
         </Match>
         <Match when={true}>
           <HintLine

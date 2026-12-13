@@ -231,6 +231,17 @@ export const ACTIONS = [
     palette: [{ label: "Row menu", keys: "m" }],
   },
   {
+    id: "markRange",
+    key: "V",
+    desc: "Mark a range",
+    section: "Sessions",
+    views: SESSIONS,
+    // No footer hint: the line is full of everyday keys on a narrow
+    // footer, and a `V` there would push `n new` off it. `?` and `:` list
+    // it, and an open range draws its own line.
+    palette: [{ label: "Mark a range", keys: "V" }],
+  },
+  {
     id: "fork",
     key: "F",
     desc: "Fork session",

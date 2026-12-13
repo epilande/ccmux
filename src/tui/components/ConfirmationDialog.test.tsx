@@ -60,6 +60,17 @@ describe("ConfirmationDialog", () => {
     expect(frame).toContain("Restart Session?");
   });
 
+  it("shows Restart Sessions title and count for restart-group", async () => {
+    const frame = await renderDialog({
+      action: "restart-group",
+      sessionCount: 3,
+      groupLabel: "alpha, beta, gamma",
+    });
+    expect(frame).toContain("Restart Sessions?");
+    expect(frame).toContain("3 sessions");
+    expect(frame).toContain("alpha, beta, gamma");
+  });
+
   it("names the agent and pane, which tell apart agents in one worktree", async () => {
     const frame = await renderDialog({
       action: "restart",
