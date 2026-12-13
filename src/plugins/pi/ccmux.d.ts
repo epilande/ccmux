@@ -13,6 +13,8 @@ export interface MakeExtensionOptions {
 
 export interface PiExtensionContext {
   cwd: string;
+  hasUI: boolean;
+  mode?: string;
   sessionManager: {
     getSessionId(): string | undefined;
     getSessionFile(): string | undefined;
