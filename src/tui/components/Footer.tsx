@@ -32,10 +32,10 @@ interface FooterProps {
   handoffDialogMode?: boolean;
   /** The Copy dialog is open. */
   copyDialogMode?: boolean;
-  /** Visual multi-select mode is on (issue #246, `V`). */
-  selectMode?: boolean;
-  /** Rows in the select-mode range, for the count in its line. */
-  selectionCount?: number;
+  /** A `V` range of marks is open (issue #246). */
+  markRangeMode?: boolean;
+  /** The marked rows `x` and `r` would act on, for the range's line. */
+  markedCount?: number;
   /** The `:` palette is open. */
   paletteMode?: boolean;
   /** The palette is the group rename prompt. */
@@ -316,11 +316,12 @@ export function copyDialogHintSegments(): { key: string; gloss: string }[] {
 }
 
 /**
- * The select-mode line (issue #246): the count first, so a narrow footer
- * keeps it, then the keys that act on the range and the two ways out.
+ * The line while a `V` range is open (issue #246): the count first, so a
+ * narrow footer keeps it, then the keys that act on the marks and the two
+ * ways to end the range (both keep the marks).
  */
-export function selectModeHints(count: number): string {
-  return `${count} selected · j/k extend · x kill · r restart · i interrupt · V/esc exit`;
+export function markRangeHints(count: number): string {
+  return `${count} marked · j/k extend · x kill · r restart · V/esc done`;
 }
 
 export const Footer: Component<FooterProps> = (props) => {
@@ -379,10 +380,8 @@ export const Footer: Component<FooterProps> = (props) => {
         <Match when={props.searchMode}>
           <Text fg={theme.subtext}>{SEARCH_HINTS}</Text>
         </Match>
-        <Match when={props.selectMode}>
-          <Text fg={theme.subtext}>
-            {selectModeHints(props.selectionCount ?? 0)}
-          </Text>
+        <Match when={props.markRangeMode}>
+          <Text fg={theme.subtext}>{markRangeHints(props.markedCount ?? 0)}</Text>
         </Match>
         <Match when={true}>
           <HintLine

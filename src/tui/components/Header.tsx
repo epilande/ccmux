@@ -17,6 +17,9 @@ interface HeaderProps {
   /** Count of `ccmux invoke` workers currently in flight (Claude +
    *  subprocess). Shown only when nonzero. */
   invokeInFlight?: number;
+  /** Marked rows `x` and `r` would act on. Shown only when nonzero: the
+   *  sidebar draws no footer, so this is its only count of them. */
+  marked?: number;
 }
 
 /** Connection-dot color by state. A function (not a module const) so it reads
@@ -57,6 +60,12 @@ export const Header: Component<HeaderProps> = (props) => {
           <Text flexShrink={0} fg={c(theme.peach)}>
             {" "}
             · {props.invokeInFlight} invoking
+          </Text>
+        ) : null}
+        {props.marked ? (
+          <Text flexShrink={0} fg={c(theme.subtext)}>
+            {" "}
+            · {props.marked} marked
           </Text>
         ) : null}
         {props.daemonDegraded ? (

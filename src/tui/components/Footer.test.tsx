@@ -25,8 +25,8 @@ async function renderFooter(props: {
   newSessionOption?: "focused" | "dropdown";
   handoffPickMode?: boolean;
   paletteMode?: boolean;
-  selectMode?: boolean;
-  selectionCount?: number;
+  markRangeMode?: boolean;
+  markedCount?: number;
   view?: "sessions" | "worktrees" | "start";
   width?: number;
 }) {
@@ -44,8 +44,8 @@ async function renderFooter(props: {
         newSessionOption={props.newSessionOption}
         handoffPickMode={props.handoffPickMode}
         paletteMode={props.paletteMode}
-        selectMode={props.selectMode}
-        selectionCount={props.selectionCount}
+        markRangeMode={props.markRangeMode}
+        markedCount={props.markedCount}
         view={props.view}
       />
     ),
@@ -82,19 +82,19 @@ describe("Footer", () => {
     expect(frame).toContain("? or Esc close");
   });
 
-  it("renders the select-mode line with the count and its keys", async () => {
-    const frame = await renderFooter({ selectMode: true, selectionCount: 3 });
-    expect(frame).toContain("3 selected");
+  it("renders the V range line with the marked count and its keys", async () => {
+    const frame = await renderFooter({ markRangeMode: true, markedCount: 3 });
+    expect(frame).toContain("3 marked");
     expect(frame).toContain("j/k extend");
     expect(frame).toContain("x kill");
     expect(frame).toContain("r restart");
-    expect(frame).toContain("i interrupt");
-    expect(frame).toContain("V/esc exit");
+    expect(frame).toContain("V/esc done");
+    expect(frame).not.toContain("interrupt");
   });
 
-  it("shows the V hint on the default line", async () => {
+  it("keeps V off the default line: ? and : list it instead", async () => {
     const frame = await renderFooter({});
-    expect(frame).toContain("V select");
+    expect(frame).not.toContain("V ");
   });
 
   it("renders preview focused help text", async () => {
@@ -322,7 +322,6 @@ describe("footerHints", () => {
       "x kill",
       "n new",
       "r restart",
-      "V select",
       "b group:project",
       ": more",
       "? help",

@@ -210,6 +210,21 @@ function errText(err: unknown): string {
   return String(err);
 }
 
+/**
+ * Whether a key moves the cursor in a way an open `V` range follows: `j`/`k`
+ * and the arrows, `Ctrl-N`/`Ctrl-P`, and `g`/`G` (the first `g` of `gg`
+ * included, so the second one lands). Shifted `J`/`K` move a group, not the
+ * cursor, and end the range like any other key.
+ */
+function extendsMarkRange(event: KeyEvent): boolean {
+  const key = event.name;
+  if (key === "up" || key === "down" || key === "g" || key === "G")
+    return true;
+  if (key === "j" || key === "k") return !event.shift && !event.ctrl;
+  if (key === "n" || key === "p") return event.ctrl;
+  return false;
+}
+
 /** The directory a session stands for: its pane's cwd when the daemon has
  *  one, since that follows the agent as it cds, else where it started. */
 function sessionCwd(session: EnrichedSession): string {
@@ -1216,6 +1231,9 @@ export function App(props: AppProps) {
     if (modalOverlayOpen()) {
       return;
     }
+    // A click is not a `j`/`k`: it ends a `V` range rather than extending
+    // it, the way every key that is not a cursor move does.
+    store.actions.endMarkRange();
     if (store.state.contextMenu || store.state.groupContextMenu) {
       store.actions.hideContextMenu();
       store.actions.hideGroupContextMenu();
@@ -1313,6 +1331,7 @@ export function App(props: AppProps) {
     if (modalOverlayOpen() || store.state.handoffPick) {
       return;
     }
+    store.actions.endMarkRange();
     store.actions.selectFlatItem(item, index);
     openRowMenu(item, event.x, event.y, false);
   }
@@ -1577,6 +1596,9 @@ export function App(props: AppProps) {
     // keys ahead of the branch that would dismiss it.
     store.actions.hideContextMenu();
     store.actions.hideGroupContextMenu();
+    // And a `V` range: the panels answer keys ahead of the Esc that ends
+    // it, and the list it ranges over is not on screen.
+    store.actions.endMarkRange();
     // The base scope: a `W`/`N` jump narrowed only the view it opened, and
     // leaving it for another view ends the jump.
     const scope = store.baseScope();
@@ -2691,94 +2713,19 @@ export function App(props: AppProps) {
     ];
   }
 
-  /** Kill a normal session, but cancel an invoke-driven row cleanly
-   *  (see killActionPath). A non-OK response (e.g. the daemon refusing to
-   *  kill a background row with no stop command) surfaces via the same
-   *  action-result toast as the other failure paths above, rather than
-   *  silently dropping the failure. */
-  /**
-   * The select-mode range as session rows (issue #246), in list order.
-   * Ids the list no longer holds are dropped: a row that left the board
-   * while the mode was open is out of the range, not a stale target.
-   */
-  function selectModeTargets(): EnrichedSession[] {
-    return store.selectModeSessionIds().flatMap((id) => {
-      const session = store.state.sessions.find((row) => row.id === id);
-      return session ? [session] : [];
-    });
-  }
-
-  /** The confirm dialog's label for a bulk target list: the same
-   *  pane-or-project names the marked-kill path already shows. */
-  function selectTargetsLabel(sessions: EnrichedSession[]): string {
+  /** The confirm dialog's label for a bulk target list: each row's pane,
+   *  or its project when it has none. */
+  function bulkTargetsLabel(sessions: EnrichedSession[]): string {
     return sessions
       .map((s) => s.tmuxTarget ?? s.tmuxPane ?? s.project)
       .join(", ");
   }
 
   /**
-   * Send Ctrl-C to each target's pane (issue #246 bulk interrupt). A row
-   * with no pane is skipped, never retargeted: the send goes to the `%N`
-   * pane id the row itself carries, through the same `sendKeys` the
-   * bound-preview path uses. The picker's own pane is skipped too: a
-   * session tracked on the pane the picker runs in would otherwise have
-   * its Ctrl-C land on the picker itself and kill it.
-   */
-  async function interruptSessions(
-    sessions: EnrichedSession[],
-  ): Promise<void> {
-    const selfPane = process.env.TMUX_PANE ?? null;
-    let sent = 0;
-    let failed = 0;
-    let withoutPane = 0;
-    let ownPane = 0;
-    for (const session of sessions) {
-      if (!session.tmuxPane) {
-        withoutPane++;
-        continue;
-      }
-      if (selfPane !== null && session.tmuxPane === selfPane) {
-        ownPane++;
-        continue;
-      }
-      if (await sendKeys(session.tmuxPane, { name: "c", ctrl: true })) sent++;
-      else failed++;
-    }
-    const total = sessions.length;
-    if (sent === total) {
-      store.actions.showToast(
-        `Interrupted ${sent} session${sent === 1 ? "" : "s"}`,
-        3_000,
-      );
-    } else if (sent === 0 && withoutPane + ownPane === total) {
-      // A row with no pane and the picker pane itself are different
-      // nothings: saying "no pane" when every selected row is the picker
-      // itself would send the user looking for a pane that exists.
-      const rest = [
-        ...(withoutPane > 0 ? [`${withoutPane} without a pane`] : []),
-        ...(ownPane > 0 ? [`${ownPane} in the picker pane`] : []),
-      ].join(", ");
-      store.actions.showToast(`Nothing to interrupt (${rest})`, 3_000);
-    } else {
-      // A failed send is not a missing pane: say how many landed, and
-      // what the rest were, instead of blaming the rows.
-      const rest = [
-        ...(withoutPane > 0 ? [`${withoutPane} without a pane`] : []),
-        ...(ownPane > 0 ? [`${ownPane} in the picker pane`] : []),
-        ...(failed > 0 ? [`${failed} failed to send`] : []),
-      ].join(", ");
-      store.actions.showToast(
-        `Interrupted ${sent} of ${total} sessions (${rest})`,
-        3_000,
-      );
-    }
-  }
-
-  /**
    * Restart one session by id, the way `killOrCancelSession` kills one:
    * the daemon call carries its own failure toast instead of floating a
-   * rejected promise. A one-shot invoke row cancels instead of
-   * restarting, the same path a single restart takes.
+   * rejected promise. A one-shot invoke has no meaningful restart, so its
+   * row cancels instead (see `restartActionPath`).
    */
   function restartSession(id: string) {
     const session = store.state.sessions.find((s) => s.id === id);
@@ -2800,6 +2747,11 @@ export function App(props: AppProps) {
       });
   }
 
+  /** Kill a normal session, but cancel an invoke-driven row cleanly
+   *  (see killActionPath). A non-OK response (e.g. the daemon refusing to
+   *  kill a background row with no stop command) surfaces via the same
+   *  action-result toast as the other failure paths above, rather than
+   *  silently dropping the failure. */
   function killOrCancelSession(id: string) {
     const session = store.state.sessions.find((s) => s.id === id);
     const path = session ? killActionPath(session) : `/sessions/${id}/kill`;
@@ -3818,21 +3770,23 @@ export function App(props: AppProps) {
       if (pending?.sessionId === sessionId) {
         void deliverReviewNotes(sessionId, pending.notes, "confirm");
       }
-    } else if (action === "kill-all" || action === "kill-group") {
-      for (const id of store.state.confirmSessionIds) {
-        killOrCancelSession(id);
+    } else if (
+      action === "kill-all" ||
+      action === "kill-group" ||
+      action === "restart-group"
+    ) {
+      const ids = store.state.confirmSessionIds;
+      for (const id of ids) {
+        if (action === "restart-group") restartSession(id);
+        else killOrCancelSession(id);
       }
-    } else if (action === "restart-group") {
-      for (const id of store.state.confirmSessionIds) {
-        restartSession(id);
-      }
+      // A confirmed bulk action spends its marks: a restarted row stays on
+      // the board, and a mark left on it would make the next `x` or `r`
+      // act on it again. A cancelled dialog never gets here, so it keeps
+      // them.
+      store.actions.markSessions(ids, true);
     } else if (action === "restart" && sessionId) {
-      const session = store.state.sessions.find((s) => s.id === sessionId);
-      // A one-shot invoke has no meaningful restart; cancel it instead.
-      const path = session
-        ? restartActionPath(session)
-        : `/sessions/${sessionId}/restart`;
-      fetch(`${getDaemonUrl()}${path}`, { method: "POST" });
+      restartSession(sessionId);
     } else if (sessionId) {
       killOrCancelSession(sessionId);
     }
@@ -4506,12 +4460,20 @@ export function App(props: AppProps) {
       }
     }
 
-    // Select mode owns Esc: it leaves the mode instead of quitting the
-    // picker (the `q`/Esc case at the end of the switch would exit).
-    if (store.state.selectMode && key === "escape") {
-      store.actions.exitSelectMode();
-      event.preventDefault();
-      return;
+    // The `V` range gesture lasts only while the cursor is moving. `V` and
+    // Esc end it (Esc instead of quitting the picker); any other key that
+    // is not a cursor move ends it and then means what it always means.
+    // Either way the marks it made stay. Ending it here, ahead of every
+    // other key, is what keeps a filter, a scope, a search or a view
+    // change from reshaping the list under a range the next `j` would
+    // rewrite.
+    if (store.state.markRange) {
+      if (key === "escape" || key === "V" || (key === "v" && event.shift)) {
+        store.actions.endMarkRange();
+        event.preventDefault();
+        return;
+      }
+      if (!extendsMarkRange(event)) store.actions.endMarkRange();
     }
 
     switch (key) {
@@ -4651,43 +4613,14 @@ export function App(props: AppProps) {
             store.actions.showConfirmDialog(null, "kill-all", ids);
           }
         } else {
-          // In select mode `x` kills the range, not the marks or the
-          // cursor row: one confirmation carrying the count (issue #246).
-          // The mode ends when the dialog opens; the dialog holds its own
-          // snapshot of the ids, so a list change under it cannot retarget
-          // the kill. An empty range leaves the mode and does nothing:
-          // falling through would kill the marks behind the user's back
-          // while the mode stays on.
-          if (store.state.selectMode) {
-            const selected = selectModeTargets();
-            if (selected.length > 0) {
-              store.actions.showConfirmDialog(
-                null,
-                "kill-group",
-                selected.map((s) => s.id),
-                selectTargetsLabel(selected),
-              );
-              store.actions.exitSelectMode();
-              event.preventDefault();
-              break;
-            }
-            store.actions.exitSelectMode();
-            event.preventDefault();
-            break;
-          }
-          const marked = store
-            .filteredSessions()
-            .filter((s) => store.state.markedSessions.has(s.session.id))
-            .map((s) => s.session);
+          const marked = store.markedTargets();
           const sessionToKill = store.selectedSession();
           if (marked.length) {
             store.actions.showConfirmDialog(
               null,
               "kill-group",
               marked.map((s) => s.id),
-              marked
-                .map((s) => s.tmuxTarget ?? s.tmuxPane ?? s.project)
-                .join(", "),
+              bulkTargetsLabel(marked),
             );
             break;
           }
@@ -4719,12 +4652,12 @@ export function App(props: AppProps) {
       case "V":
       case "v":
         // Shift+V only, like every other capital action in this switch
-        // (`W` above). Both spellings are matched because the key arrives
-        // as name `"V"` or as `"v"` with `shift` set; gating on the
-        // modifier is what keeps a bare `v` from opening select mode.
-        // Entering anchors on the cursor row; leaving clears the range.
+        // (`W` above): the key arrives as `"V"` or as `"v"` with `shift`
+        // set, and gating on the modifier keeps a bare `v` inert. It opens
+        // a range of marks on the cursor row; the range guard above the
+        // switch is what ends an open one.
         if (key !== "V" && !event.shift) break;
-        store.actions.toggleSelectMode();
+        store.actions.startMarkRange();
         event.preventDefault();
         break;
 
@@ -4771,49 +4704,24 @@ export function App(props: AppProps) {
         if (key === "R" || event.shift) {
           refreshAll();
         } else {
-          // In select mode `r` restarts the range behind one
-          // confirmation, the same way `x` kills it (issue #246). An
-          // empty range leaves the mode and does nothing, the same as
-          // `x` above, instead of restarting the cursor row.
-          if (store.state.selectMode) {
-            const selected = selectModeTargets();
-            if (selected.length > 0) {
-              store.actions.showConfirmDialog(
-                null,
-                "restart-group",
-                selected.map((s) => s.id),
-                selectTargetsLabel(selected),
-              );
-              store.actions.exitSelectMode();
-              event.preventDefault();
-              break;
-            }
-            store.actions.exitSelectMode();
-            event.preventDefault();
-            break;
-          }
+          // With marks, `r` restarts them behind one confirmation that
+          // carries the count, the way `x` kills them; the dialog freezes
+          // the ids, so a list change under it cannot retarget it.
+          const marked = store.markedTargets();
           const sessionToRestart = store.selectedSession();
-          if (sessionToRestart) {
+          if (marked.length) {
+            store.actions.showConfirmDialog(
+              null,
+              "restart-group",
+              marked.map((s) => s.id),
+              bulkTargetsLabel(marked),
+            );
+          } else if (sessionToRestart) {
             store.actions.showConfirmDialog(sessionToRestart.id, "restart");
           }
         }
         event.preventDefault();
         break;
-
-      case "i": {
-        // Interrupt (issue #246): Ctrl-C to every pane in the select-mode
-        // range, or to the cursor row outside it. No confirmation: it
-        // stops the run in progress, it does not end the session.
-        const single = store.selectedSession();
-        const targets = store.state.selectMode
-          ? selectModeTargets()
-          : single
-            ? [single]
-            : [];
-        if (targets.length > 0) void interruptSessions(targets);
-        event.preventDefault();
-        break;
-      }
 
       case "P":
       case "p":
@@ -4983,6 +4891,9 @@ export function App(props: AppProps) {
               connectionState={store.state.connectionState}
               daemonDegraded={store.state.daemonHealth.degraded}
               invokeInFlight={store.invocationInFlightCount()}
+              marked={
+                view() === "sessions" ? store.markedTargets().length : 0
+              }
               facts={repoFacts.data().repos}
               onView={switchMainView}
             />
@@ -5003,6 +4914,7 @@ export function App(props: AppProps) {
             daemonDegraded={store.state.daemonHealth.degraded}
             dimmed={store.state.previewFocused}
             invokeInFlight={store.invocationInFlightCount()}
+            marked={store.markedTargets().length}
           />
         </Show>
 
@@ -5051,7 +4963,6 @@ export function App(props: AppProps) {
             items={store.flatItems()}
             repoFacts={repoFacts.data()}
             marks={store.state.markedSessions}
-            selection={new Set(store.selectModeSessionIds())}
             selectedIndex={store.selectedIndex()}
             iconStyle={store.state.iconStyle}
             showPreview={store.state.showPreview}
@@ -5170,8 +5081,8 @@ export function App(props: AppProps) {
             handoffPickMode={store.state.handoffPick !== null}
             handoffDialogMode={store.state.handoffDialog !== null}
             copyDialogMode={store.state.copyDialog !== null}
-            selectMode={store.state.selectMode}
-            selectionCount={store.selectModeSessionIds().length}
+            markRangeMode={store.state.markRange !== null}
+            markedCount={store.markedTargets().length}
             paletteMode={store.state.palette !== null}
             renameMode={store.state.palette?.rename !== undefined}
             view={view()}

@@ -26,6 +26,9 @@ export interface StripStatus {
   invokeInFlight?: number;
   /** `f` is hiding idle sessions. */
   hideIdle?: boolean;
+  /** Marked session rows `x` and `r` would act on. The caller passes it
+   *  only in Sessions: the other views keep marks of their own. */
+  marked?: number;
 }
 
 export interface RightSegment {
@@ -92,8 +95,8 @@ export interface StripFit {
  * repo every list on screen is narrowed to, and `scope: d…` says nothing.
  *
  * In order, until the line fits:
- * 1. `N invoking` drops, then `active`, then the connection and degraded
- *    words shrink to `●` and `▲`. The glyphs are never dropped: a broken
+ * 1. `N invoking` drops, then `active`, then `N marked`, then the
+ *    connection and degraded words shrink to `●` and `▲`. The glyphs are never dropped: a broken
  *    connection or a degraded daemon outranks anything else here.
  * 2. `scope: ` shortens to `in `: a word is cheaper to lose than the
  *    counts, which are data.
@@ -128,13 +131,13 @@ export function fitStrip(input: {
     signals.push({
       forms: [`● ${connection}`, "●"],
       fg: dotColor(connection),
-      shrink: 2,
+      shrink: 3,
     });
   if (status.daemonDegraded)
     signals.push({
       forms: [`${WARN} degraded`, WARN],
       fg: theme.yellow,
-      shrink: 3,
+      shrink: 4,
     });
   if (status.invokeInFlight)
     signals.push({
@@ -144,6 +147,13 @@ export function fitStrip(input: {
     });
   if (status.hideIdle)
     signals.push({ forms: ["active", ""], fg: theme.subtext, shrink: 1 });
+  // Outlasts `active`: it says what `x` and `r` will act on.
+  if (status.marked)
+    signals.push({
+      forms: [`${status.marked} marked`, ""],
+      fg: theme.subtext,
+      shrink: 2,
+    });
   const level = signals.map(() => 0);
   const shown = (): RightSegment[] =>
     signals
