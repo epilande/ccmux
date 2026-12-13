@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { dirname } from "path";
 import { PREFS_FILE } from "./config";
 import type { IconStyle } from "./icons";
+import type { InterruptSpec } from "./interrupt";
 import type { AttentionType, SessionStatus } from "../types/session";
 
 /** How sessions are grouped in the TUI */
@@ -67,6 +68,15 @@ export interface AgentConfig {
    * spawn is refused for this agent.
    */
   modelFlag?: string;
+  /**
+   * The tmux keys that interrupt this agent's running turn (`{"keys":
+   * ["Escape"]}`), sent by the picker's `i` and `POST /sessions/:id/interrupt`
+   * only while the row is `working`. Keys must be tmux key names. An optional
+   * `prelude` (`{"whenPaneShows": "...", "keys": [...]}`) is sent first when
+   * the pane's footer shows that text. See `AgentDef.interrupt`. Without it,
+   * interrupt is refused for this agent.
+   */
+  interrupt?: InterruptSpec;
   sessionFilePattern?: string;
   executable?: string;
   invokeMode?: InvokeModeConfig;

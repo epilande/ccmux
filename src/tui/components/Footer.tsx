@@ -34,7 +34,7 @@ interface FooterProps {
   copyDialogMode?: boolean;
   /** A `V` range of marks is open (issue #246). */
   markRangeMode?: boolean;
-  /** The marked rows `x` and `r` would act on, for the range's line. */
+  /** The marked rows `x`, `r` and `i` would act on, for the range's line. */
   markedCount?: number;
   /** The `:` palette is open. */
   paletteMode?: boolean;
@@ -316,13 +316,28 @@ export function copyDialogHintSegments(): { key: string; gloss: string }[] {
 }
 
 /**
- * The line while a `V` range is open (issue #246), most important first so
- * a narrow footer clips the tail: the count, then the way out (`V`/Esc,
- * which keep the marks; Esc anywhere else quits, so this must survive down
- * to 40 columns), then the keys that extend and act on the marks.
+ * The line while a `V` range is open (issue #246), most important first: the
+ * count, then the way out (`V`/Esc, which keep the marks; Esc anywhere else
+ * quits, so this must survive down to 40 columns), then the keys that extend
+ * and act on the marks. A narrow footer drops whole segments from the tail
+ * rather than clipping one mid-word; the first two always stay.
  */
-export function markRangeHints(count: number): string {
-  return `${count} marked · V/esc done · j/k extend · x kill · r restart`;
+export function markRangeHints(count: number, width: number): string {
+  const [first, ...rest] = [
+    `${count} marked`,
+    "V/esc done",
+    "j/k extend",
+    "x kill",
+    "r restart",
+    "i interrupt",
+  ];
+  let line = `${first}${HINT_SEPARATOR}${rest.shift()}`;
+  for (const segment of rest) {
+    const next = `${line}${HINT_SEPARATOR}${segment}`;
+    if (next.length > width) break;
+    line = next;
+  }
+  return line;
 }
 
 export const Footer: Component<FooterProps> = (props) => {
@@ -383,7 +398,10 @@ export const Footer: Component<FooterProps> = (props) => {
         </Match>
         <Match when={props.markRangeMode}>
           <Text fg={theme.subtext} wrapMode="none">
-            {markRangeHints(props.markedCount ?? 0)}
+            {markRangeHints(
+              props.markedCount ?? 0,
+              Math.max(1, dims().width - FOOTER_PADDING),
+            )}
           </Text>
         </Match>
         <Match when={true}>

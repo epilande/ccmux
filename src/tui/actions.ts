@@ -242,6 +242,17 @@ export const ACTIONS = [
     palette: [{ label: "Mark a range", keys: "V" }],
   },
   {
+    id: "interrupt",
+    key: "i",
+    desc: "Interrupt turn",
+    section: "Sessions",
+    views: SESSIONS,
+    // No footer hint, for the reason `V` has none: the everyday line is
+    // full on a narrow footer. `?` and `:` list it, and the range line
+    // carries it while a range is open.
+    palette: [{ label: "Interrupt turn", keys: "i" }],
+  },
+  {
     id: "fork",
     key: "F",
     desc: "Fork session",

@@ -7,6 +7,7 @@ import {
   mock,
   beforeEach,
   spyOn,
+  setSystemTime,
 } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { createMockMouse, MouseButtons } from "@opentui/core/testing";
@@ -12430,6 +12431,329 @@ describe("App group rename and merge (#42)", () => {
       expect(setup.captureCharFrame()).toContain("Backend");
     } finally {
       rmSync(stateFile, { force: true });
+    }
+  });
+});
+
+describe("App interrupt (i)", () => {
+  type Reply = { status: number; body: Record<string, unknown> };
+  /** Capture every `/interrupt` POST and answer it with `reply(id)`; every
+   *  other request (startup hydration, `/server-info`) gets `serverInfo`. */
+  function withInterruptFetch(
+    reply: (id: string) => Reply = () => ({
+      status: 200,
+      body: { success: true },
+    }),
+    serverSocket: string | null = null,
+  ) {
+    const interrupted: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const match = String(url).match(/\/sessions\/([^/]+)\/interrupt$/);
+      if (match && init?.method === "POST") {
+        const id = decodeURIComponent(match[1]!);
+        interrupted.push(id);
+        const { status, body } = reply(id);
+        return Response.json(body, { status });
+      }
+      if (String(url).includes("/server-info")) {
+        return Response.json({ socketPath: serverSocket });
+      }
+      return Response.json({});
+    }) as unknown as typeof fetch;
+    return { interrupted, restore: () => (globalThis.fetch = original) };
+  }
+
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      await setup.renderOnce();
+    }
+  };
+
+  const frame = () => squish(setup.captureCharFrame());
+
+  /** alpha working, beta idle, gamma working: three rows with panes. */
+  async function renderBoard(
+    sessions = [
+      { id: "s1", project: "alpha", tmuxPane: "%10", status: "working" },
+      { id: "s2", project: "beta", tmuxPane: "%20", status: "idle" },
+      { id: "s3", project: "gamma", tmuxPane: "%30", status: "working" },
+    ] as Record<string, unknown>[],
+  ) {
+    await renderApp(120, 20, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      sessions.map((s) =>
+        mockEnrichedSession({ cwd: `/code/${String(s.project)}`, ...s }),
+      ),
+      null,
+    );
+    await setup.renderOnce();
+  }
+
+  async function press(key: string) {
+    setup.mockInput.pressKey(key);
+    await settle();
+  }
+
+  afterEach(() => {
+    setSystemTime();
+  });
+
+  it("interrupts the selected working row through the daemon", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      // The cursor starts on alpha, which is working.
+      await press("i");
+      expect(interrupted).toEqual(["s1"]);
+      expect(frame()).toContain(squish("Interrupted 1 session"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("sends nothing for a selected row that is not working, and says why", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      await press("j"); // beta, idle
+      await press("i");
+      expect(interrupted).toEqual([]);
+      expect(frame()).toContain(squish("Nothing to interrupt (not working)"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("does nothing on a group header, like r", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderApp(120, 20, { groupBy: "project" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "s1",
+            project: "alpha",
+            cwd: "/code/alpha",
+            tmuxPane: "%10",
+            status: "working",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+      await press("i"); // the cursor starts on the header
+      expect(interrupted).toEqual([]);
+      expect(frame()).not.toContain(squish("interrupt"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("acts on the marks over the cursor row, interrupting only working rows", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      await press("a"); // mark all three
+      await press("j"); // the cursor on idle beta must not narrow it to beta
+      await press("i");
+      expect(interrupted.sort()).toEqual(["s1", "s3"]);
+      expect(frame()).toContain(squish("Interrupted 2 · 1 not working"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves invoke, paneless and background rows out of a bulk interrupt", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard([
+        { id: "s1", project: "alpha", tmuxPane: "%10", status: "working" },
+        { id: "s2", project: "beta", tmuxPane: "%20", status: "idle" },
+        {
+          id: "s3",
+          project: "gamma",
+          tmuxPane: "%30",
+          status: "working",
+          originInvocationId: "inv_gamma",
+        },
+        {
+          id: "s4",
+          project: "delta",
+          tmuxPane: null,
+          status: "working",
+          trackingMode: "background",
+        },
+      ]);
+      await press("a");
+      await press("i");
+      expect(interrupted).toEqual(["s1"]);
+      // Four reasons do not fit the card on one line, so it keeps the count.
+      expect(frame()).toContain(squish("Interrupted 1 · skipped 3"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("toasts and sends nothing when no mark is working", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard([
+        { id: "s1", project: "alpha", tmuxPane: "%10", status: "idle" },
+        { id: "s2", project: "beta", tmuxPane: "%20", status: "waiting" },
+      ]);
+      await press("a");
+      await press("i");
+      expect(interrupted).toEqual([]);
+      expect(frame()).toContain(squish("Nothing to interrupt (2 not working)"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the marks: an interrupt stops a turn and ends nothing", async () => {
+    const { restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      await press("a");
+      await press("i");
+      expect(frame()).toContain(squish("3 marked"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("ends an open V range, then interrupts the marks it made", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      await press("V"); // on alpha
+      await press("j"); // alpha + beta
+      expect(frame()).toContain(squish("j/k extend"));
+      await press("i");
+      expect(interrupted).toEqual(["s1"]);
+      expect(frame()).not.toContain(squish("j/k extend"));
+      expect(frame()).toContain(squish("2 marked"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("sends one interrupt for a double-tap, and says the second was just sent", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      setup.mockInput.pressKey("i");
+      setup.mockInput.pressKey("i"); // before the first request resolves
+      await settle();
+      expect(interrupted).toEqual(["s1"]);
+      await press("i"); // after it resolved, still inside the cooldown
+      expect(interrupted).toEqual(["s1"]);
+      expect(frame()).toContain(squish("Nothing to interrupt (just sent)"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("lets the same row be interrupted again once the cooldown has passed", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      const start = new Date("2024-01-15T12:00:00Z");
+      setSystemTime(start);
+      await renderBoard();
+      await press("i");
+      setSystemTime(new Date(start.getTime() + 4_000));
+      await press("i");
+      expect(interrupted).toEqual(["s1"]);
+      setSystemTime(new Date(start.getTime() + 5_000));
+      await press("i");
+      expect(interrupted).toEqual(["s1", "s1"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("counts the daemon's cooldown refusal as just sent", async () => {
+    const { interrupted, restore } = withInterruptFetch(() => ({
+      status: 429,
+      body: { reason: "cooldown", error: "Session was just interrupted" },
+    }));
+    try {
+      await renderBoard([
+        { id: "s1", project: "alpha", tmuxPane: "%10", status: "working" },
+        { id: "s3", project: "gamma", tmuxPane: "%30", status: "working" },
+      ]);
+      await press("a");
+      await press("i");
+      expect(interrupted.sort()).toEqual(["s1", "s3"]);
+      expect(frame()).toContain(squish("Nothing to interrupt (2 just sent)"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("frees a row the daemon refused without typing, so the next press retries", async () => {
+    // The row went idle between the board's copy and the daemon's check.
+    const { interrupted, restore } = withInterruptFetch(() => ({
+      status: 409,
+      body: { reason: "not-working", error: "Session is idle" },
+    }));
+    try {
+      await renderBoard();
+      await press("i");
+      expect(frame()).toContain(squish("Nothing to interrupt (not working)"));
+      await press("i");
+      expect(interrupted).toEqual(["s1", "s1"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("shows the daemon's own words when the only row fails", async () => {
+    const { restore } = withInterruptFetch(() => ({
+      status: 500,
+      body: { reason: "send-failed", error: "tmux send-keys failed" },
+    }));
+    try {
+      await renderBoard();
+      await press("i");
+      expect(frame()).toContain(squish("Interrupt failed: tmux send-keys"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("refuses a pane on a different tmux server before sending anything", async () => {
+    const originalTmux = process.env.TMUX;
+    process.env.TMUX = "/tmp/consumer-sock,1,0";
+    const { interrupted, restore } = withInterruptFetch(
+      undefined,
+      "/tmp/daemon-sock",
+    );
+    try {
+      await renderBoard();
+      await settle(); // let /server-info land
+      await press("i");
+      expect(interrupted).toEqual([]);
+      // The toast wraps; its first line carries the reason.
+      expect(frame()).toContain(squish("Target pane is on a different tmux"));
+    } finally {
+      restore();
+      if (originalTmux === undefined) delete process.env.TMUX;
+      else process.env.TMUX = originalTmux;
+    }
+  });
+
+  it("leaves Shift+I unbound", async () => {
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      setup.mockInput.pressKey("I");
+      await settle();
+      expect(interrupted).toEqual([]);
+    } finally {
+      restore();
     }
   });
 });
