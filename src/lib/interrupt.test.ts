@@ -5,6 +5,7 @@ import { interruptKeySequence, parseInterruptSpec } from "./interrupt";
 const CLAUDE_INSERT_FOOTER = [
   "The essay so far...",
   "",
+  "──────────────",
   "❯ ",
   "──────────────",
   "  main* │ Sonnet │ $0.10",
@@ -58,6 +59,43 @@ describe("interruptKeySequence", () => {
       "  ⏵⏵ auto mode on · esc to interrupt",
     ].join("\n");
     expect(interruptKeySequence(CLAUDE_SPEC, quoted)).toEqual(["Escape"]);
+  });
+
+  // The review case: the last answer quotes the marker on the line right
+  // above Claude's composer, inside any fixed bottom-of-pane window, while
+  // vim is in NORMAL. Only the footer under the composer counts.
+  it("ignores the marker quoted just above a NORMAL-mode composer", () => {
+    const normalWithQuote = [
+      "● Vim marks the mode in its status line:",
+      "  -- INSERT --",
+      "─".repeat(80),
+      "❯ ",
+      "─".repeat(80),
+      "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+    ].join("\n");
+    expect(interruptKeySequence(CLAUDE_SPEC, normalWithQuote)).toEqual([
+      "Escape",
+    ]);
+  });
+
+  it("finds the marker under the composer's bottom rule", () => {
+    const insert = [
+      "● Vim marks the mode in its status line:",
+      "─".repeat(80),
+      "❯ ",
+      "─".repeat(80),
+      "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+    expect(interruptKeySequence(CLAUDE_SPEC, insert)).toEqual([
+      "Escape",
+      "Escape",
+    ]);
+  });
+
+  it("reads only the last line when the capture has no rule", () => {
+    expect(
+      interruptKeySequence(CLAUDE_SPEC, "  -- INSERT --\nsome later output"),
+    ).toEqual(["Escape"]);
   });
 
   it("returns a copy, so a caller cannot edit the agent's spec", () => {

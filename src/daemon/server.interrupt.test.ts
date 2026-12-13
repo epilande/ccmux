@@ -439,3 +439,35 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
     expect((await interrupt("s1")).status).toBe(200);
   });
 });
+
+describe("POST /sessions/:id/interrupt: between keys", () => {
+  it("stops a multi-key sequence once the turn has ended on an earlier key", async () => {
+    const { addSession, manager, interrupt, sent, sendKeyToPane } =
+      createServer({ foreground: "opencode" });
+    addSession("s1", "opencode", "working");
+    // The first Escape ends the turn (the agent idles inside the 150ms gap),
+    // so the second would land on the idle composer.
+    sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      sent.push({ pane: paneId, key, at: performance.now() });
+      manager.updateSession("s1", { status: "idle" });
+      return true;
+    });
+
+    const { status, body } = await interrupt("s1");
+
+    expect(status).toBe(200);
+    expect(body.keys).toEqual(["Escape"]);
+    expect(sent.map((s) => s.key)).toEqual(["Escape"]);
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+  });
+
+  it("sends the whole sequence while the row stays working", async () => {
+    const { addSession, interrupt, sent } = createServer({
+      foreground: "opencode",
+    });
+    addSession("s1", "opencode", "working");
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape", "Escape"]);
+    expect(sent).toHaveLength(2);
+  });
+});

@@ -16,8 +16,8 @@ export interface InterruptSpec {
   /** Named tmux keys sent in order, {@link INTERRUPT_KEY_GAP_MS} apart. */
   keys: string[];
   /**
-   * Extra keys sent FIRST when the bottom of the pane shows `whenPaneShows`
-   * (case-insensitive): a mode in which the agent reads the interrupt key as
+   * Extra keys sent FIRST when the pane's footer (below the composer) shows
+   * `whenPaneShows` (case-insensitive): a mode in which the agent reads the interrupt key as
    * something else. Claude's vim mode is the case: in INSERT the first
    * Escape only leaves the mode (`-- INSERT --` gives way to `esc to
    * interrupt`) and the turn runs on.
@@ -59,9 +59,28 @@ export const INTERRUPT_RESCAN_MS = 1_300;
  */
 export const INTERRUPT_KEY_GAP_MS = 150;
 
-/** How many lines from the bottom of a capture a prelude's marker is looked
- *  for in: the footer, not the conversation above it, which can quote it. */
-const PRELUDE_TAIL_LINES = 6;
+/** A full-width horizontal rule: the border a TUI draws around its composer.
+ *  Box-drawing dashes only, so a prose line with a dash in it never counts. */
+const RULE_LINE = /^\s*[─━]{8,}\s*$/;
+
+/**
+ * The lines of a capture a prelude's marker is looked for in: the footer
+ * under the composer, never the conversation above it, which can quote the
+ * marker (a NORMAL-mode Claude whose last answer mentions `-- INSERT --`
+ * must not get a second Escape at its idle composer). That is everything
+ * below the last horizontal rule, or with no rule in the capture, the last
+ * non-blank line alone. A footer the capture missed sends no prelude, which
+ * is the safe miss: the one key leaves the mode and the turn runs on.
+ */
+function paneFooter(paneContent: string): string {
+  const lines = paneContent.split("\n").filter((line) => line.trim() !== "");
+  let lastRule = -1;
+  for (const [index, line] of lines.entries()) {
+    if (RULE_LINE.test(line)) lastRule = index;
+  }
+  const footer = lastRule === -1 ? lines.slice(-1) : lines.slice(lastRule + 1);
+  return footer.join("\n").toLowerCase();
+}
 
 /**
  * The keys to send for one interrupt, given the agent's spec and a capture of
@@ -73,13 +92,7 @@ export function interruptKeySequence(
 ): string[] {
   const prelude = spec.prelude;
   if (!prelude) return [...spec.keys];
-  const tail = paneContent
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .slice(-PRELUDE_TAIL_LINES)
-    .join("\n")
-    .toLowerCase();
-  return tail.includes(prelude.whenPaneShows.toLowerCase())
+  return paneFooter(paneContent).includes(prelude.whenPaneShows.toLowerCase())
     ? [...prelude.keys, ...spec.keys]
     : [...spec.keys];
 }

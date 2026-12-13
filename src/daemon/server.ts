@@ -4029,10 +4029,15 @@ export class DaemonServer {
       ? await (this.paneSendDeps.capturePane ?? capturePane)(pane, 20)
       : "";
     const keys = interruptKeySequence(spec, paneContent);
-    // The awaits above took a beat: a turn that ended meanwhile must not
-    // get a key meant for it.
-    const current = this.sessionManager.getSession(sessionId);
-    if (current?.status !== "working" || current.tmuxPane !== pane) {
+    // Every await takes a beat, and a turn that ended meanwhile must not get
+    // a key meant for it: the row is re-read before EACH key, the later keys
+    // of a sequence included (OpenCode's second Escape, the Escape after
+    // Claude's INSERT prelude).
+    const stillWorking = () => {
+      const current = this.sessionManager.getSession(sessionId);
+      return current?.status === "working" && current.tmuxPane === pane;
+    };
+    if (!stillWorking()) {
       return refuse(
         409,
         "not-working",
@@ -4044,7 +4049,11 @@ export class DaemonServer {
     const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPane;
     const sent: string[] = [];
     for (const key of keys) {
-      if (sent.length > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+      if (sent.length > 0) {
+        await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+        // The turn ended on an earlier key: the rest would hit the composer.
+        if (!stillWorking()) break;
+      }
       // Target the stable `%N` id, as every send does. A failure keeps the
       // tag: an earlier key may already have landed.
       if (!(await sendKey(pane, key))) {
