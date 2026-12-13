@@ -4046,7 +4046,8 @@ export class DaemonServer {
    * guard), and attributed only as the LAST key goes out, the one that stops
    * the turn (Claude's prelude Escape leaves vim INSERT, OpenCode's first
    * Escape arms its interrupt). A sequence cut short never attributes, so a
-   * turn that finished on its own still notifies. A key that definitely
+   * turn that finished on its own still notifies, and it drops the guard as
+   * well (409 `not-working`): nothing it sent stopped anything. A key that definitely
    * never left withdraws what it claimed: the attribution, and the whole tag
    * when nothing of this interrupt reached the pane. A key whose fate is
    * unknown keeps both.
@@ -4095,20 +4096,42 @@ export class DaemonServer {
     }
 
     const agent = this.getAgentByType(agentType);
+    // Whether the turn is still there to take the next key: the row's turn,
+    // and the visible screen (`-S-0`: what the pane shows NOW, since an
+    // inline TUI's earlier frames sit in the history above it and can still
+    // read as running). A redraw can trail the previous key, so a screen
+    // that does not show the turn is read once more before giving up.
+    const stillRunning = async (): Promise<boolean> => {
+      for (let read = 0; read < 2; read++) {
+        if (read > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+        if (!sameTurn()) return false;
+        const running = agent
+          ? paneShowsTurnRunning(await capture(pane, 0), agent)
+          : null;
+        if (running !== false) return sameTurn();
+      }
+      return false;
+    };
     const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPaneOutcome;
     const sent: string[] = [];
     for (const [index, key] of keys.entries()) {
-      if (index > 0) {
-        await Bun.sleep(INTERRUPT_KEY_GAP_MS);
-        if (!sameTurn()) break;
-        const running = agent
-          ? paneShowsTurnRunning(await capture(pane, 20), agent)
-          : null;
-        // The turn ended on an earlier key, or on its own: the rest would
-        // hit the composer. Re-read the row too, after the capture's await.
-        if (running === false || !sameTurn()) break;
-      } else {
+      if (index === 0) {
         this.sessionManager.markInterruptSending(sessionId);
+      } else {
+        await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+        if (!(await stillRunning())) {
+          // Cut short before the stopping key: the turn ended on its own (or
+          // gave way to a new one), and the rest would hit the composer. The
+          // keys that went out stopped nothing (Claude's prelude leaves vim
+          // INSERT, OpenCode's first Escape only arms), so there is no stop
+          // to settle and the guard goes too: a retry is not held back.
+          this.sessionManager.withdrawInterrupt(sessionId, false);
+          return refuse(
+            409,
+            "not-working",
+            "Session stopped working before the interrupt was sent",
+          );
+        }
       }
       const stopsTurn = index === keys.length - 1;
       if (stopsTurn) this.sessionManager.attributeInterrupt(sessionId);

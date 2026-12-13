@@ -531,25 +531,43 @@ describe("POST /sessions/:id/interrupt: between keys", () => {
 
     const { status, body } = await interrupt("s1");
 
-    expect(status).toBe(200);
-    expect(body.keys).toEqual(["Escape"]);
+    expect(status).toBe(409);
+    expect(body.reason).toBe("not-working");
     expect(sent.map((s) => s.key)).toEqual(["Escape"]);
     expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
   });
 
   it("stops on fresh pane evidence while the row still lags at working", async () => {
     // The store has not seen the finish (no scan yet); the pane has.
-    const { manager, interrupt, sent } = opencode(() => {}, "  ctrl+p commands");
+    const { manager, interrupt, sent, capturePane } = opencode(
+      () => {},
+      "  ctrl+p commands",
+    );
 
-    const { body } = await interrupt("s1");
+    const { status, body } = await interrupt("s1");
 
-    expect(body.keys).toEqual(["Escape"]);
+    expect(status).toBe(409);
+    expect(body.reason).toBe("not-working");
     expect(sent).toHaveLength(1);
-    // The guard holds a double-tap off, but the end is not the user's stop.
-    expect(manager.isInterruptPending("s1")).toBe(true);
-    expect(manager.isInterruptAttributed("s1")).toBe(false);
+    // Read off the visible screen, not the history above it, twice.
+    expect(capturePane).toHaveBeenCalledTimes(2);
+    expect(capturePane).toHaveBeenLastCalledWith("%5", 0);
+    // The arming Escape stopped nothing: no stop to settle, no guard.
+    expect(manager.isInterruptPending("s1")).toBe(false);
     manager.updateSession("s1", { status: "idle" });
     expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("reads the screen once more when the redraw trails the previous key", async () => {
+    const { interrupt, sent, capturePane, attributedAt } = opencode(() => {});
+    let reads = 0;
+    capturePane.mockImplementation(async () =>
+      ++reads === 1 ? "  ctrl+p commands" : OPENCODE_ARMED,
+    );
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape", "Escape"]);
+    expect(sent).toHaveLength(2);
+    expect(attributedAt).toEqual([false, true]);
   });
 
   it("sends the stopping key while the pane shows the interrupt armed, and only then attributes", async () => {
@@ -570,7 +588,7 @@ describe("POST /sessions/:id/interrupt: between keys", () => {
       m.updateSession("s1", { status: "working" });
     });
 
-    expect((await interrupt("s1")).body.keys).toEqual(["Escape"]);
+    expect((await interrupt("s1")).body.reason).toBe("not-working");
     expect(sent).toHaveLength(1);
   });
 
@@ -581,7 +599,7 @@ describe("POST /sessions/:id/interrupt: between keys", () => {
       }),
     );
 
-    expect((await interrupt("s1")).body.keys).toEqual(["Escape"]);
+    expect((await interrupt("s1")).body.reason).toBe("not-working");
     expect(sent).toHaveLength(1);
   });
 
@@ -605,7 +623,7 @@ describe("POST /sessions/:id/interrupt: between keys", () => {
 
     const { body } = await interrupt("s1");
 
-    expect(body.keys).toEqual(["Escape"]);
+    expect(body.reason).toBe("not-working");
     expect(attributedAt).toEqual([false]);
     manager.updateSession("s1", { status: "idle" });
     expect(manager.getSession("s1")?.endReason ?? null).toBeNull();

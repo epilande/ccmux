@@ -392,10 +392,10 @@ export function classifyPaneContent(content: string): PaneDetectionResult {
 }
 
 /**
- * Whether a fresh capture of an agent's pane still shows a turn running: the
- * interrupt route's check before each key after the first, since the row it
- * holds can lag the pane by a scan (a turn that ended on its own between two
- * keys would take the next one at its idle composer).
+ * Whether a fresh capture of an agent's visible screen still shows a turn
+ * running: the interrupt route's check before each key after the first,
+ * since the row it holds can lag the pane by a scan (a turn that ended on
+ * its own between two keys would take the next one at its idle composer).
  *
  * Positive evidence only. Claude: `esc to interrupt` in the footer under the
  * composer (what its INSERT-mode prelude Escape leaves there), or its
