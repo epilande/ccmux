@@ -16,7 +16,7 @@ import {
   resolveClaudeProjectDirs,
 } from "../lib/config";
 import { INTERRUPT_RESCAN_MS } from "../lib/interrupt";
-import { ScanScheduler } from "./scan-scheduler";
+import { MinIntervalGate, ScanScheduler } from "./scan-scheduler";
 import { readFirstLine } from "./parser";
 import { reconcileSessionMarkerLinks } from "./adapters/link";
 import {
@@ -202,6 +202,9 @@ export class Daemon {
         ? INTERRUPT_RESCAN_MS
         : SCAN_INTERVAL_MS,
   });
+  /** Keeps the destructive cleanup on the `SCAN_INTERVAL_MS` cadence its
+   *  two-scan hedge is sized for, when an interrupt speeds the scans up. */
+  private destructiveCleanupGate = new MinIntervalGate(SCAN_INTERVAL_MS);
   private running = false;
   /** Consecutive-scan-failure tracker; drives the degraded/recovered banner
    *  and health snapshot. */
@@ -626,12 +629,17 @@ export class Daemon {
         processTree,
       );
       matchSessionsToPanes(this.sessionManager, processes, panes, processTree);
-      this.stalePending = cleanupStaleSessions(
-        this.sessionManager,
-        processes,
-        panes,
-        this.stalePending,
-      );
+      // Both cleanups confirm a removal on its second sighting; a scan
+      // brought forward by an interrupt neither proposes nor confirms one.
+      const runDestructiveCleanup = this.destructiveCleanupGate.tryRun();
+      if (runDestructiveCleanup) {
+        this.stalePending = cleanupStaleSessions(
+          this.sessionManager,
+          processes,
+          panes,
+          this.stalePending,
+        );
+      }
       this.sessionManager.dedupe();
 
       const activePids = new Set(processes.map((p) => p.pid));
@@ -649,17 +657,19 @@ export class Daemon {
       // Sweep stale markers BEFORE the link passes: a
       // marker this scan already knows is dead must not win a link and
       // route enrichment at a pane for one more cycle.
-      const cleanupStartNs = DaemonPerf.markerCleanupStart();
-      cleanupStaleMarkers(
-        activePids,
-        activeTtys,
-        (marker) =>
-          this.hookManager
-            .getAdapter(marker.agent_type)
-            ?.isSessionStillLive(marker) ?? true,
-        this.markerPidReapPending,
-      );
-      DaemonPerf.markerCleanupEnd(cleanupStartNs);
+      if (runDestructiveCleanup) {
+        const cleanupStartNs = DaemonPerf.markerCleanupStart();
+        cleanupStaleMarkers(
+          activePids,
+          activeTtys,
+          (marker) =>
+            this.hookManager
+              .getAdapter(marker.agent_type)
+              ?.isSessionStillLive(marker) ?? true,
+          this.markerPidReapPending,
+        );
+        DaemonPerf.markerCleanupEnd(cleanupStartNs);
+      }
 
       await this.runLinkPasses(processes, panes, processStartTimeByPid);
       await reconcileAll(this.buildReconcilerDeps(), {

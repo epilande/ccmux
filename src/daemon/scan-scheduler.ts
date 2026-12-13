@@ -88,3 +88,30 @@ export class ScanScheduler {
     if (!this.stopped) this.schedule(this.deps.nextDelayMs());
   }
 }
+
+/**
+ * Holds an action to one run per `intervalMs`, however often the scans that
+ * reach it come. The daemon's destructive cleanup (stale sessions, dead
+ * markers) confirms a removal on its second consecutive sighting, a hedge
+ * sized for scans `SCAN_INTERVAL_MS` apart: a live pid that process
+ * discovery misses for a moment (macOS lsof) is back by the next scan. A
+ * pending interrupt's short scan interval would shrink that window to about
+ * a second, so the cleanup runs through this gate and keeps its own cadence.
+ */
+export class MinIntervalGate {
+  private lastRunAt = Number.NEGATIVE_INFINITY;
+
+  constructor(
+    private readonly intervalMs: number,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** True, counting this as a run, once `intervalMs` has passed since the
+   *  last counted run (and always the first time). */
+  tryRun(): boolean {
+    const now = this.now();
+    if (now - this.lastRunAt < this.intervalMs) return false;
+    this.lastRunAt = now;
+    return true;
+  }
+}

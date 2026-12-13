@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { ScanScheduler } from "./scan-scheduler";
+import { MinIntervalGate, ScanScheduler } from "./scan-scheduler";
 
 /** A scheduler on a fake clock and timer list, with a scan the test can hold
  *  open to model one in flight. */
@@ -152,5 +152,30 @@ describe("ScanScheduler", () => {
       console.error = error;
       scheduler.stop();
     }
+  });
+});
+
+describe("MinIntervalGate", () => {
+  it("holds destructive cleanup to the 5s cadence while scans run every 1.3s", () => {
+    // A live pid process discovery misses once (macOS lsof) is proposed on
+    // one cleanup run and confirmed on the next: with interrupt-paced scans
+    // that next run must still be 5s away, not 1.3s.
+    let now = 0;
+    const gate = new MinIntervalGate(5_000, () => now);
+    const ran: number[] = [];
+    for (now = 0; now <= 11_700; now += 1_300) {
+      if (gate.tryRun()) ran.push(now);
+    }
+    expect(ran).toEqual([0, 5_200, 10_400]);
+  });
+
+  it("runs on every scan at the normal cadence", () => {
+    let now = 0;
+    const gate = new MinIntervalGate(5_000, () => now);
+    const ran: number[] = [];
+    for (now = 0; now <= 20_000; now += 5_000) {
+      if (gate.tryRun()) ran.push(now);
+    }
+    expect(ran).toEqual([0, 5_000, 10_000, 15_000, 20_000]);
   });
 });
