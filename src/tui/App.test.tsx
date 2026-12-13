@@ -12708,6 +12708,54 @@ describe("App interrupt (i)", () => {
     }
   });
 
+  it("lets a new prompt on a row that never left working be interrupted at once", async () => {
+    // An early Claude stop writes nothing to idle the row on, and the next
+    // prompt arrived before a scan did: same statusChangedAt, new input.
+    const { interrupted, restore } = withInterruptFetch();
+    try {
+      await renderBoard();
+      await press("i");
+      expect(interrupted).toEqual(["s1"]);
+      sseCallbacks!.onSessionUpdated(
+        mockEnrichedSession({
+          cwd: "/code/alpha",
+          id: "s1",
+          project: "alpha",
+          tmuxPane: "%10",
+          status: "working",
+          lastUserInputAt: "2024-01-15T12:00:05Z",
+        }),
+      );
+      await settle();
+      await press("i");
+      expect(interrupted).toEqual(["s1", "s1"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("gives the slot back on a cooldown refusal, so a retry asks the daemon again", async () => {
+    // That 429 can be an older request's, still in flight for the previous
+    // turn: this press typed nothing, and once that request ends the daemon
+    // takes the retry. The daemon, not this copy, answers for a real repeat.
+    let reply: { status: number; body: Record<string, unknown> } = {
+      status: 429,
+      body: { reason: "cooldown", error: "Session was just interrupted" },
+    };
+    const { interrupted, restore } = withInterruptFetch(() => reply);
+    try {
+      await renderBoard();
+      await press("i");
+      expect(frame()).toContain(squish("Nothing to interrupt (just sent)"));
+      reply = { status: 200, body: { success: true } };
+      await press("i");
+      expect(interrupted).toEqual(["s1", "s1"]);
+      expect(frame()).toContain(squish("Interrupted 1 session"));
+    } finally {
+      restore();
+    }
+  });
+
   it("counts the daemon's cooldown refusal as just sent", async () => {
     const { interrupted, restore } = withInterruptFetch(() => ({
       status: 429,

@@ -179,6 +179,14 @@ const BINDING_HINT_TOAST_MS = 6000;
 /** How often an empty board re-checks whether the tmux server is reachable. */
 const SERVER_INFO_RECHECK_MS = 5000;
 
+/** A row this picker sent an interrupt: when, and the turn it was for (the
+ *  row's `statusChangedAt` and `lastUserInputAt` then). */
+interface InterruptReservation {
+  at: number;
+  statusChangedAt: string | null;
+  lastUserInputAt: string | null;
+}
+
 interface AppProps {
   initialPreview?: boolean;
   iconStyle?: IconStyle;
@@ -2760,14 +2768,9 @@ export function App(props: AppProps) {
       });
   }
 
-  /** When each row last had an interrupt sent from this picker: its half of
-   *  the double-tap guard (see {@link interruptSessions}). */
-  /** Rows this picker sent an interrupt, with the turn it was sent to (the
-   *  row's `statusChangedAt` then). */
-  const interruptSentAt = new Map<
-    string,
-    { at: number; statusChangedAt: string | null }
-  >();
+  /** Rows this picker sent an interrupt, with the turn it was sent to: its
+   *  half of the double-tap guard (see {@link interruptSessions}). */
+  const interruptSentAt = new Map<string, InterruptReservation>();
 
   /**
    * `i`: stop the turn each target is running, through the daemon's
@@ -2783,9 +2786,13 @@ export function App(props: AppProps) {
    * status lags the key, so a double-tap would otherwise send a second key
    * into the composer the first one just returned it to. The slot is taken
    * before the request goes out, so it also covers a press while one is in
-   * flight, and a new turn (a fresh `statusChangedAt`) is free at once. The
-   * daemon keeps the same guard for every client; this copy is what lets
-   * the toast say "just sent" without a round trip.
+   * flight. A new turn is free at once: a fresh `statusChangedAt`, or a
+   * fresh `lastUserInputAt` for a prompt sent while the row never left
+   * `working` (an early Claude stop writes nothing to idle it on). The
+   * daemon keeps the same guard for every client and is the one that
+   * answers for it: this copy only lets the toast say "just sent" without a
+   * round trip, so any refusal, a 429 included, gives the slot back (that
+   * 429 can be an older request's, still in flight for the previous turn).
    *
    * `ensureSameServer()` runs before anything is sent, as on every path
    * that acts on a pane by its `%N` id.
@@ -2797,7 +2804,11 @@ export function App(props: AppProps) {
     }
     const justSent = (session: EnrichedSession) => {
       const sent = interruptSentAt.get(session.id);
-      return sent !== undefined && sent.statusChangedAt === session.statusChangedAt;
+      return (
+        sent !== undefined &&
+        sent.statusChangedAt === session.statusChangedAt &&
+        sent.lastUserInputAt === session.lastUserInputAt
+      );
     };
     const skips: InterruptSkips = {};
     const skip = (reason: InterruptSkip) => {
@@ -2821,15 +2832,21 @@ export function App(props: AppProps) {
       return;
     }
     if (!ensureSameServer()) return;
-    for (const session of toSend) {
-      interruptSentAt.set(session.id, {
-        at: now,
-        statusChangedAt: session.statusChangedAt,
-      });
-    }
 
     void Promise.all(
       toSend.map(async (session): Promise<string | null> => {
+        const reservation: InterruptReservation = {
+          at: now,
+          statusChangedAt: session.statusChangedAt,
+          lastUserInputAt: session.lastUserInputAt,
+        };
+        interruptSentAt.set(session.id, reservation);
+        // Only this request's own slot: a later press may have replaced it.
+        const release = () => {
+          if (interruptSentAt.get(session.id) === reservation) {
+            interruptSentAt.delete(session.id);
+          }
+        };
         try {
           const response = await fetch(
             `${getDaemonUrl()}/sessions/${encodeURIComponent(session.id)}/interrupt`,
@@ -2840,12 +2857,11 @@ export function App(props: AppProps) {
             error?: string;
             reason?: string;
           } | null;
-          // A refusal that typed nothing frees the row for the next press.
-          if (body?.reason !== "cooldown") interruptSentAt.delete(session.id);
+          release();
           skip(interruptSkipFromRefusal(body?.reason));
           return body?.error ?? response.statusText;
         } catch (err: unknown) {
-          interruptSentAt.delete(session.id);
+          release();
           skip("failed");
           return errText(err);
         }
