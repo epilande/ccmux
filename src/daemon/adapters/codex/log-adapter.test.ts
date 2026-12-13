@@ -213,6 +213,8 @@ describe("CodexLogAdapter", () => {
       expect(state.prompts).toEqual(["hello world"]);
       expect(state.lastUserInputAt).toBe("2026-04-01T12:00:02Z");
       expect(state.lastActivityAt).toBe("2026-04-01T12:00:04Z");
+      // task_complete is the turn's own end, which outranks an interrupt tag.
+      expect(state.turnCompleted).toBe(true);
       expect(newOffset).toBeGreaterThan(0);
     });
 
@@ -275,6 +277,8 @@ describe("CodexLogAdapter", () => {
 
       let { state } = await adapter.deriveFullState(logPath);
       expect(state.status).toBe("idle");
+      // A stop, not a finish: an interrupt tag reads it as the user's.
+      expect(state.turnCompleted).toBeUndefined();
 
       writeFileSync(
         logPath,

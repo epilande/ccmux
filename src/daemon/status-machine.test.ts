@@ -574,6 +574,43 @@ describe("status-machine", () => {
       expect(state.lastUserInputAt).toBe("2024-01-15T12:00:00Z");
     });
 
+    it("marks a turn_duration end as completed, never an interrupt", () => {
+      // What lets an agent's own normal finish outrank an interrupt tag.
+      // Claude writes no turn_duration for an interrupted turn.
+      const turnDuration = parseLine({
+        type: "system",
+        subtype: "turn_duration",
+        uuid: "s1",
+        parentUuid: "a1",
+        timestamp: "2024-01-15T12:00:09Z",
+        durationMs: 9000,
+      });
+      const lastPrompt = parseLine({
+        type: "last-prompt",
+        lastPrompt: "Write an essay on tea",
+      });
+      expect(
+        deriveStateFromEntries([prompt, streaming, turnDuration]).turnCompleted,
+      ).toBe(true);
+      // Untimestamped bookkeeping after the end keeps it.
+      expect(
+        deriveStateFromEntries([prompt, streaming, turnDuration, lastPrompt])
+          .turnCompleted,
+      ).toBe(true);
+      expect(
+        deriveStateFromEntries([
+          prompt,
+          streaming,
+          interrupt("[Request interrupted by user]"),
+        ]).turnCompleted,
+      ).toBeUndefined();
+      // A new prompt outdates it.
+      expect(
+        deriveStateFromEntries([prompt, streaming, turnDuration, prompt])
+          .turnCompleted,
+      ).toBeUndefined();
+    });
+
     it("ends the turn and clears the pending tool on an escaped tool call", () => {
       const toolUse = parseLine({
         type: "assistant",

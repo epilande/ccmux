@@ -147,7 +147,8 @@ describe("AttentionTransitions: interrupted turns", () => {
     h.transitions.start();
     const id = h.createSession();
     h.sessionManager.updateSession(id, { status: "working" });
-    h.sessionManager.markInterruptRequested(id);
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
     h.sessionManager.updateSession(id, { status: "idle" });
     await flush();
 
@@ -164,11 +165,43 @@ describe("AttentionTransitions: interrupted turns", () => {
     expect(h.attention(id)).toBe("unread");
 
     h.sessionManager.updateSession(id, { status: "working" });
-    h.sessionManager.markInterruptRequested(id);
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
     h.sessionManager.updateSession(id, { status: "idle" });
     await flush();
 
     expect(h.attention(id)).toBeNull();
+    h.transitions.stop();
+  });
+
+  it("marks unread a turn the agent's log records as complete, though tagged", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.updateSession(id, { status: "idle", turnCompleted: true });
+    await flush();
+
+    expect(h.attention(id)).toBe("unread");
+    h.transitions.stop();
+  });
+
+  it("marks unread the finish of a prompt sent after the tag, with no idle seen between", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.updateSession(id, {
+      lastUserInputAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    h.sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.attention(id)).toBe("unread");
     h.transitions.stop();
   });
 
@@ -180,7 +213,8 @@ describe("AttentionTransitions: interrupted turns", () => {
       h.transitions.start();
       const id = h.createSession();
       h.sessionManager.updateSession(id, { status: "working" });
-      h.sessionManager.markInterruptRequested(id);
+      h.sessionManager.markInterruptSending(id);
+      h.sessionManager.attributeInterrupt(id);
       setSystemTime(new Date(start.getTime() + INTERRUPT_TAG_TTL_MS));
       h.sessionManager.updateSession(id, { status: "idle" });
       await flush();

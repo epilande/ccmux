@@ -227,14 +227,41 @@ export async function sendKeyToPane(
   paneId: string,
   key: string,
 ): Promise<boolean> {
+  return (await sendKeyToPaneOutcome(paneId, key)) === "sent";
+}
+
+/**
+ * What became of one named key sent to a pane, for a caller that must tell
+ * a key that never left from one that may have landed:
+ *
+ * - `sent`: `tmux send-keys` exited 0.
+ * - `not-sent`: tmux could not be started, or it exited with an error.
+ *   `send-keys` with one key fails only before it writes anything (the
+ *   target pane, the key name, the server), so a failing exit is a key that
+ *   did not reach the pane.
+ * - `unknown`: tmux was started and did not exit normally (a signal), or
+ *   its exit could not be read.
+ */
+export type KeySendOutcome = "sent" | "not-sent" | "unknown";
+
+export async function sendKeyToPaneOutcome(
+  paneId: string,
+  key: string,
+): Promise<KeySendOutcome> {
+  let proc: ReturnType<typeof Bun.spawn>;
   try {
-    const proc = Bun.spawn(tmuxArgv("send-keys", "-t", paneId, key), {
+    proc = Bun.spawn(tmuxArgv("send-keys", "-t", paneId, key), {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const exitCode = await proc.exited;
-    return exitCode === 0;
   } catch {
-    return false;
+    return "not-sent";
+  }
+  try {
+    const exitCode = await proc.exited;
+    if (proc.signalCode) return "unknown";
+    return exitCode === 0 ? "sent" : "not-sent";
+  } catch {
+    return "unknown";
   }
 }

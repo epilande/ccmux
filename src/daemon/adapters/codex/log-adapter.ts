@@ -42,10 +42,13 @@ function applyEventMsg(
 ): SessionState {
   switch (payload.type) {
     case "task_started":
-      return { ...state, status: "working" };
+      return { ...state, status: "working", turnCompleted: undefined };
+    // `task_complete` is the turn's own end; `turn_aborted` is a stop
+    // (Escape), which an interrupt tag reads as the user's.
     case "task_complete":
+      return { ...state, status: "idle", turnCompleted: true };
     case "turn_aborted":
-      return { ...state, status: "idle" };
+      return { ...state, status: "idle", turnCompleted: undefined };
     case "user_message": {
       const next: SessionState = { ...state, lastUserInputAt: timestamp };
       if ("message" in payload && typeof payload.message === "string") {

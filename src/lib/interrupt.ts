@@ -26,22 +26,27 @@ export interface InterruptSpec {
 }
 
 /**
- * How long a sent interrupt stays pending on its session (the interrupt tag,
- * `SessionManager.markInterruptRequested`). While it is pending:
+ * How long an interrupt tag lives (`SessionManager.markInterruptSending`).
+ * It is set as the first key goes out, and while it is live a second
+ * interrupt is refused: a key that lands does not flip the row to idle at
+ * once (the status waits on the agent's next marker, log line or pane scan),
+ * and a double-tap would pass the `working` gate again and hit the idle
+ * composer the first key returned it to.
  *
- * - a second interrupt is refused, since a key that lands does not flip the
- *   row to idle at once (the status waits on the agent's next marker, log
- *   line or pane scan), and a double-tap would pass the `working` gate again
- *   and hit the idle composer the first key returned it to;
+ * Once the key that stops the turn goes out (the last of the sequence), the
+ * tag is also attributed (`SessionManager.attributeInterrupt`):
+ *
  * - the row's next drop to idle is read as the stop the user asked for
- *   (`endReason: "interrupted"`): no Finished notification, no unread mark;
+ *   (`endReason: "interrupted"`): no Finished notification, no unread mark,
+ *   unless the agent's own record says the turn finished normally;
  * - Claude's stale-pane check runs without its 30s activity guard, and the
  *   daemon scans every {@link INTERRUPT_RESCAN_MS}, so a turn stopped before
  *   it wrote anything (no transcript record) idles in about a second.
  *
- * Bounded so that keys which missed cannot silence a real finish later on.
- * Long enough for the slowest agent here to settle, and to outlast Copilot's
- * "Ctrl+C again to exit" window.
+ * The tag belongs to one turn: its end consumes it, and a prompt sent after
+ * it drops it. Bounded so that keys which missed cannot silence a real
+ * finish later on. Long enough for the slowest agent here to settle, and to
+ * outlast Copilot's "Ctrl+C again to exit" window.
  */
 export const INTERRUPT_TAG_TTL_MS = 10_000;
 
@@ -72,7 +77,7 @@ const RULE_LINE = /^\s*[─━]{8,}\s*$/;
  * non-blank line alone. A footer the capture missed sends no prelude, which
  * is the safe miss: the one key leaves the mode and the turn runs on.
  */
-function paneFooter(paneContent: string): string {
+export function paneFooter(paneContent: string): string {
   const lines = paneContent.split("\n").filter((line) => line.trim() !== "");
   let lastRule = -1;
   for (const [index, line] of lines.entries()) {

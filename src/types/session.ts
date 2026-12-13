@@ -184,8 +184,8 @@ export interface Session {
   /** Status before the last transition */
   previousStatus: SessionStatus | null;
   /**
-   * Set on an `idle` edge that ended a turn ccmux was asked to interrupt
-   * (see `SessionManager.markInterruptRequested`), so that edge reads as the
+   * Set on an `idle` edge that ended a turn ccmux typed the stopping key
+   * into (see `SessionManager.attributeInterrupt`), so that edge reads as the
    * stop the user asked for rather than a finish: no Finished notification
    * and no unread mark. Absent or null on every other edge; the next status
    * edge clears it.
@@ -272,6 +272,14 @@ export interface SessionState {
   lastActivityAt?: string;
   /** Last user input timestamp (for stable sorting) */
   lastUserInputAt?: string;
+  /** Set by a log adapter on the agent's own record that a turn ran to its
+   * end (Claude's `turn_duration`, `stop_hook_summary`, a `Stop` progress or
+   * `result` entry; Codex's `task_complete`), and cleared by anything that
+   * starts work again. Read only on the idle edge it arrives with: such an
+   * end outranks an interrupt tag (`SessionManager.updateSession`), since
+   * the keys went out but the turn had already finished on its own. Never
+   * stored on the session. */
+  turnCompleted?: boolean;
   /** Whether a Task tool (subagent) is currently running */
   hasActiveSubagent?: boolean;
   /** Tool use IDs waiting for permission (for parallel tool call tracking) */

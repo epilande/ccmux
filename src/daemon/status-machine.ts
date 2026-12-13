@@ -94,7 +94,12 @@ export function processEntry(
   entry: LogEntry,
   currentState: SessionState,
 ): SessionState {
-  const next = processEntryByType(entry, currentState);
+  let next = processEntryByType(entry, currentState);
+  // `turnCompleted` speaks for the turn that just ended, so anything that
+  // starts work again outdates it.
+  if (next.status !== "idle" && next.turnCompleted !== undefined) {
+    next = { ...next, turnCompleted: undefined };
+  }
   // Claude writes some entries with no `timestamp` (`mode`, `last-prompt`,
   // `ai-title`, `file-history-snapshot`, ...), and on a first turn they land
   // right after the prompt. The cascade reads `lastActivityAt` as the log's
@@ -176,6 +181,7 @@ function processProgressEntry(
         pendingTaskIds: undefined,
         hasActiveSubagent: false,
         lastActivityAt: entry.timestamp,
+        ...(entry.progress.type === "Stop" ? { turnCompleted: true } : {}),
       };
     default:
       return { ...currentState, lastActivityAt: entry.timestamp };
@@ -198,6 +204,7 @@ function processResultEntry(
     pendingTaskIds: undefined,
     hasActiveSubagent: false,
     lastActivityAt: entry.timestamp,
+    turnCompleted: true,
   };
 }
 
@@ -398,6 +405,7 @@ function processUserEntry(
   if (kind === "interrupt") {
     return {
       ...currentState,
+      turnCompleted: undefined,
       status: "idle",
       attentionType: null,
       pendingTool: null,
@@ -535,6 +543,9 @@ function processSystemEntry(
       pendingTaskIds: undefined,
       hasActiveSubagent: false,
       lastActivityAt: entry.timestamp,
+      // Written only when a turn runs to its end: an interrupt leaves its
+      // own record and no `turn_duration` (Claude Code 2.1.346).
+      turnCompleted: true,
     };
   }
   return { ...currentState, lastActivityAt: entry.timestamp };

@@ -1,6 +1,7 @@
 import type { AttentionType, TmuxPane } from "../types/session";
-import { CLAUDE_AGENT_DEF } from "../lib/agents";
-import { detectTerminalStatus } from "./terminal-detector";
+import { CLAUDE_AGENT_DEF, type AgentDef } from "../lib/agents";
+import { paneFooter } from "../lib/interrupt";
+import { detectTerminalStatus, matchTerminalRule } from "./terminal-detector";
 import { tryCapturePane } from "./pane-io";
 import { stripAnsi } from "../lib/strip-ansi";
 
@@ -388,6 +389,34 @@ export function classifyPaneContent(content: string): PaneDetectionResult {
   }
 
   return paneDetectionResult("active");
+}
+
+/**
+ * Whether a fresh capture of an agent's pane still shows a turn running: the
+ * interrupt route's check before each key after the first, since the row it
+ * holds can lag the pane by a scan (a turn that ended on its own between two
+ * keys would take the next one at its idle composer).
+ *
+ * Positive evidence only. Claude: `esc to interrupt` in the footer under the
+ * composer (what its INSERT-mode prelude Escape leaves there), or its
+ * spinner status line. Any other agent: one of its `working` terminal rules.
+ * `null` when the agent has no rule that could say so; the caller then has
+ * only the row to go on.
+ */
+export function paneShowsTurnRunning(
+  content: string,
+  agent: AgentDef,
+): boolean | null {
+  if (agent.name === "claude") {
+    return (
+      paneFooter(stripAnsi(content)).includes("esc to interrupt") ||
+      classifyPaneContent(content).state === "working"
+    );
+  }
+  if (!agent.terminalRules.some((rule) => rule.status === "working")) {
+    return null;
+  }
+  return matchTerminalRule(content, agent)?.status === "working";
 }
 
 /**

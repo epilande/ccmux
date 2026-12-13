@@ -211,6 +211,20 @@ export function getMarkerKey(session: Session): string {
 
 type SessionEventType = "created" | "updated" | "removed";
 
+/**
+ * One session's interrupt tag (`SessionManager.markInterruptSending`). Live
+ * for {@link INTERRUPT_TAG_TTL_MS} from `at`, the time the interrupt's first
+ * key went out. Bounded so that keys which missed cannot hold a session
+ * forever.
+ */
+interface InterruptTag {
+  at: number;
+  /** The key that stops the turn went out: the turn's next drop to idle is
+   *  the user's stop, not a finish. Without it the tag is only the guard
+   *  against a second interrupt. */
+  attributed: boolean;
+}
+
 export interface SessionEvent {
   type: SessionEventType;
   session?: Session;
@@ -239,13 +253,16 @@ export class SessionManager extends EventEmitter {
   private sessions: Map<string, Session> = new Map();
 
   /**
-   * When ccmux last typed interrupt keys into each session (the interrupt
-   * tag), keyed by session id. Live for {@link INTERRUPT_TAG_TTL_MS}; the
-   * session's next drop to idle consumes it and is stamped
-   * `endReason: "interrupted"`. Not on `Session`: it is the daemon's own
-   * bookkeeping, and what clients need from it is the `endReason` it leaves.
+   * The interrupt tag of each session ccmux is typing, or just typed,
+   * interrupt keys into, keyed by session id. Two things with one lifetime
+   * (see {@link InterruptTag}): the duplicate guard, and the attribution of
+   * the turn's end to the user's stop. Both end with the turn they were set
+   * on: its drop to idle consumes the tag, and a prompt newer than the tag
+   * drops it even when no idle was ever seen in between. Not on `Session`:
+   * it is the daemon's own bookkeeping, and what clients need from it is the
+   * `endReason` it leaves.
    */
-  private interruptRequestedAt: Map<string, number> = new Map();
+  private interruptTags: Map<string, InterruptTag> = new Map();
 
   /** @param now The clock the interrupt tag's expiry reads. */
   constructor(private readonly now: () => number = Date.now) {
@@ -314,7 +331,7 @@ export class SessionManager extends EventEmitter {
       this.bumpStatusRevision(session.id);
     }
     // A replaced agent is not the turn an interrupt was sent to.
-    this.interruptRequestedAt.delete(session.id);
+    this.interruptTags.delete(session.id);
     if (session.endReason != null) {
       session.endReason = null;
       changed = true;
@@ -609,13 +626,30 @@ export class SessionManager extends EventEmitter {
 
     let changed = false;
 
+    // A prompt sent after the tag was set starts a new turn, which the tag
+    // was never meant for, whether or not the end of the stopped turn was
+    // ever seen (an early Claude stop writes no record, and the next prompt
+    // can land before the scan that would have idled the row). Checked
+    // ahead of the status edge: an idle in the same update is that new
+    // turn's end.
+    if (this.promptOutdatesInterruptTag(sessionId, state.lastUserInputAt)) {
+      this.interruptTags.delete(sessionId);
+    }
+
     const statusChanged =
       state.status !== undefined && state.status !== session.status;
     if (statusChanged) {
       const endsTurn =
         state.status === "idle" &&
         (session.status === "working" || session.status === "waiting");
-      if (endsTurn && this.consumeInterruptTag(sessionId)) {
+      // An agent's own record that the turn finished normally (Claude's
+      // `turn_duration`, Codex's `task_complete`) outranks the tag: the keys
+      // went out, but the turn had ended on its own.
+      const stoppedByUser =
+        endsTurn &&
+        this.consumeInterruptTag(sessionId) &&
+        state.turnCompleted !== true;
+      if (stoppedByUser) {
         session.endReason = "interrupted";
       } else if (session.endReason != null) {
         session.endReason = null;
@@ -850,43 +884,102 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Tag a session as just sent its agent's interrupt keys (the interrupt
-   * route calls this right before the first key). Until the tag is consumed
-   * or expires ({@link INTERRUPT_TAG_TTL_MS}), the route refuses a second
-   * interrupt, the reconciler checks the pane without waiting out its 30s
-   * activity guard, and the session's next drop to idle is stamped
-   * `endReason: "interrupted"`. Emits nothing: no client-visible field
-   * changes until that edge.
+   * Set a session's interrupt tag, unattributed, as the interrupt route
+   * types its first key: from here a second interrupt is refused (a key that
+   * lands does not flip the row to idle at once, so a double-tap would pass
+   * the `working` gate again and hit the composer). The turn's end is not
+   * the user's stop yet; {@link attributeInterrupt} says so once the key
+   * that stops it goes out. Emits nothing: no client-visible field changes
+   * until the turn's end.
    */
-  markInterruptRequested(sessionId: string): void {
+  markInterruptSending(sessionId: string): void {
     if (!this.sessions.has(sessionId)) return;
-    this.interruptRequestedAt.set(sessionId, this.now());
+    this.interruptTags.set(sessionId, { at: this.now(), attributed: false });
   }
 
-  /** Whether a session holds a live interrupt tag. Expired tags are dropped
-   *  here, so a lookup is also the sweep. */
+  /**
+   * Attribute the session's coming end of turn to the user's stop, as the
+   * route types the key that actually stops it (the last of the sequence:
+   * Claude's prelude only leaves vim INSERT, OpenCode's first Escape only
+   * arms its interrupt). Until the tag is consumed or expires, the
+   * reconciler checks the pane without waiting out its 30s activity guard,
+   * the daemon scans every `INTERRUPT_RESCAN_MS`, and the next drop to idle
+   * is stamped `endReason: "interrupted"`. A no-op without a live tag.
+   */
+  attributeInterrupt(sessionId: string): void {
+    const tag = this.liveInterruptTag(sessionId);
+    if (tag) tag.attributed = true;
+  }
+
+  /**
+   * Take back what a failed key claimed: the attribution, since the stopping
+   * key definitely never reached the pane, and with `keepGuard: false` the
+   * whole tag, when no key of the interrupt reached it either.
+   */
+  withdrawInterrupt(sessionId: string, keepGuard: boolean): void {
+    if (!keepGuard) {
+      this.interruptTags.delete(sessionId);
+      return;
+    }
+    const tag = this.liveInterruptTag(sessionId);
+    if (tag) tag.attributed = false;
+  }
+
+  /** Whether a session holds a live interrupt tag, attributed or not: the
+   *  interrupt route's duplicate guard. */
   isInterruptPending(sessionId: string): boolean {
-    const at = this.interruptRequestedAt.get(sessionId);
-    if (at === undefined) return false;
-    if (this.now() - at < INTERRUPT_TAG_TTL_MS) return true;
-    this.interruptRequestedAt.delete(sessionId);
-    return false;
+    return this.liveInterruptTag(sessionId) !== null;
   }
 
-  /** Whether any session holds a live interrupt tag: the daemon scans on a
+  /** Whether a session's coming end of turn is attributed to the user's
+   *  stop (see {@link attributeInterrupt}). */
+  isInterruptAttributed(sessionId: string): boolean {
+    return this.liveInterruptTag(sessionId)?.attributed === true;
+  }
+
+  /** Whether any session holds a live attributed tag: the daemon scans on a
    *  short interval while one does (`INTERRUPT_RESCAN_MS`). */
-  hasPendingInterrupts(): boolean {
-    for (const sessionId of [...this.interruptRequestedAt.keys()]) {
-      if (this.isInterruptPending(sessionId)) return true;
+  hasAttributedInterrupts(): boolean {
+    for (const sessionId of [...this.interruptTags.keys()]) {
+      if (this.isInterruptAttributed(sessionId)) return true;
     }
     return false;
   }
 
-  /** Read and clear a session's interrupt tag: true when it was live. */
+  /** A session's tag while it is live. Expired tags are dropped here, so a
+   *  lookup is also the sweep. */
+  private liveInterruptTag(sessionId: string): InterruptTag | null {
+    const tag = this.interruptTags.get(sessionId);
+    if (!tag) return null;
+    if (this.now() - tag.at < INTERRUPT_TAG_TTL_MS) return tag;
+    this.interruptTags.delete(sessionId);
+    return null;
+  }
+
+  /** Read and clear a session's interrupt tag: true when it was live and
+   *  attributed. */
   private consumeInterruptTag(sessionId: string): boolean {
-    const pending = this.isInterruptPending(sessionId);
-    this.interruptRequestedAt.delete(sessionId);
-    return pending;
+    const attributed = this.isInterruptAttributed(sessionId);
+    this.interruptTags.delete(sessionId);
+    return attributed;
+  }
+
+  /**
+   * Whether an update's `lastUserInputAt` is a prompt sent after the
+   * session's tag was set. Compared by time, not by change: the log entry of
+   * the very prompt being stopped can be read only after the keys went out
+   * (the watcher's 1s debounce), and it must not drop the tag. Both clocks
+   * are this machine's (the agent stamps its log, the daemon its tag).
+   */
+  private promptOutdatesInterruptTag(
+    sessionId: string,
+    lastUserInputAt: string | null | undefined,
+  ): boolean {
+    if (!lastUserInputAt) return false;
+    const tag = this.interruptTags.get(sessionId);
+    if (!tag) return false;
+    const promptAt = Date.parse(lastUserInputAt);
+    return Number.isFinite(promptAt) && promptAt > tag.at;
   }
 
   /**
@@ -1084,7 +1177,7 @@ export class SessionManager extends EventEmitter {
     const existed = this.sessions.delete(sessionId);
     this.attentionRevisions.delete(sessionId);
     this.statusRevisions.delete(sessionId);
-    this.interruptRequestedAt.delete(sessionId);
+    this.interruptTags.delete(sessionId);
     if (existed) {
       this.emit("change", { type: "removed", sessionId } as SessionEvent);
     }

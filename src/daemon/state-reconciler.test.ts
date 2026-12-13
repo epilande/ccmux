@@ -3387,7 +3387,10 @@ describe("reconcileAll", () => {
     // inside the guard that would otherwise skip the pane until 30s.
     const T0 = new Date("2024-01-15T12:00:00Z").getTime();
 
-    function tagged(trackingMode: "native" | "pane", tag = true) {
+    function tagged(
+      trackingMode: "native" | "pane",
+      tag: boolean | "guard-only" = true,
+    ) {
       let clock = T0;
       const manager = new SessionManager(() => clock);
       const id = makeSession(manager, {
@@ -3397,7 +3400,8 @@ describe("reconcileAll", () => {
         tmuxPane: "%1",
         lastActivityAt: new Date(T0 - 1_000).toISOString(),
       });
-      if (tag) manager.markInterruptRequested(id);
+      if (tag) manager.markInterruptSending(id);
+      if (tag === true) manager.attributeInterrupt(id);
       clock += INTERRUPT_RESCAN_MS;
       const deps = makeDeps(manager, { now: () => clock });
       return { manager, id, deps, advance: (ms: number) => (clock += ms) };
@@ -3434,6 +3438,19 @@ describe("reconcileAll", () => {
       await reconcileAll(deps, snapshot());
       expect(manager.getSession(id)!.status).toBe("working");
       expect(inspected).toBe(false);
+    });
+
+    it("keeps the guard while only the duplicate guard is set (the stopping key never went out)", async () => {
+      let inspected = false;
+      mockDetectPaneState = async () => {
+        inspected = true;
+        return { state: "active", attentionType: null, pendingTool: null };
+      };
+      const { manager, id, deps } = tagged("native", "guard-only");
+      await reconcileAll(deps, snapshot());
+      expect(manager.getSession(id)!.status).toBe("working");
+      expect(inspected).toBe(false);
+      expect(deps.sessionManager.isInterruptAttributed?.(id)).toBe(false);
     });
 
     it("keeps the guard once the tag has expired", async () => {

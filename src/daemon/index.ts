@@ -193,12 +193,13 @@ export class Daemon {
   private server: DaemonServer;
   private agents: AgentDef[] = [];
   /** The periodic scan loop. Scans every `SCAN_INTERVAL_MS`, or every
-   *  `INTERRUPT_RESCAN_MS` while an interrupt is pending, so a turn stopped
-   *  through `i` settles in about a second (see `INTERRUPT_TAG_TTL_MS`). */
+   *  `INTERRUPT_RESCAN_MS` while an interrupt's stop is awaited, so a turn
+   *  stopped through `i` settles in about a second (see
+   *  `INTERRUPT_TAG_TTL_MS`). */
   private scanScheduler = new ScanScheduler({
     scan: () => this.scan(),
     nextDelayMs: () =>
-      this.sessionManager.hasPendingInterrupts()
+      this.sessionManager.hasAttributedInterrupts()
         ? INTERRUPT_RESCAN_MS
         : SCAN_INTERVAL_MS,
   });

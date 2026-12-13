@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from "bun:test";
-import { CLAUDE_AGENT_DEF } from "../lib/agents";
+import { BUILTIN_AGENTS, CLAUDE_AGENT_DEF } from "../lib/agents";
 import type { TmuxPane } from "../types/session";
 import {
   classifyClaudePromptPane,
@@ -8,6 +8,7 @@ import {
   detectPaneState,
   isNonAgentCommand,
   isShellCommand,
+  paneShowsTurnRunning,
   showsIdleClaudeComposer,
 } from "./pane-classify";
 import * as paneIo from "./pane-io";
@@ -909,5 +910,42 @@ describe("showsIdleClaudeComposer", () => {
   it("looks past ANSI styling around the prompt glyph", () => {
     const styled = COMPOSER.replace("❯ ", "\x1b[36m❯\x1b[0m ");
     expect(idleComposer(styled)).toBe(true);
+  });
+});
+
+describe("paneShowsTurnRunning", () => {
+  const agent = (name: string) => BUILTIN_AGENTS.find((a) => a.name === name)!;
+  const RULE = "────────────────────";
+
+  it("reads OpenCode's working and armed footers as running, its idle one as not", () => {
+    expect(paneShowsTurnRunning("answer\n  ⬝⬝■■  esc interrupt", agent("opencode"))).toBe(true);
+    expect(
+      paneShowsTurnRunning("answer\n  ⬝⬝■■  esc again to interrupt", agent("opencode")),
+    ).toBe(true);
+    expect(paneShowsTurnRunning("answer\n  ctrl+p commands", agent("opencode"))).toBe(false);
+  });
+
+  it("reads Claude's footer after its INSERT prelude, or its spinner line", () => {
+    const claude = agent("claude");
+    expect(
+      paneShowsTurnRunning(`answer\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on · esc to interrupt`, claude),
+    ).toBe(true);
+    expect(
+      paneShowsTurnRunning(`✻ Pondering… (3s · ↓ 10 tokens)\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`, claude),
+    ).toBe(true);
+    expect(paneShowsTurnRunning(`answer\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`, claude)).toBe(false);
+  });
+
+  it("does not take a quoted `esc to interrupt` above the composer for Claude's footer", () => {
+    expect(
+      paneShowsTurnRunning(
+        `the footer says esc to interrupt\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`,
+        agent("claude"),
+      ),
+    ).toBe(false);
+  });
+
+  it("has no verdict for an agent without a working rule", () => {
+    expect(paneShowsTurnRunning("anything", { ...agent("codex"), terminalRules: [] })).toBeNull();
   });
 });

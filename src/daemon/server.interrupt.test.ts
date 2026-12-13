@@ -17,6 +17,7 @@ import { BUILTIN_AGENTS } from "../lib/agents";
 import type { AgentDef } from "../lib/agents";
 import { INTERRUPT_RESCAN_MS, INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 import type { SessionStatus, TmuxPane } from "../types/session";
+import type { KeySendOutcome } from "./pane-io";
 
 type Internals = {
   handleInterruptSession(
@@ -33,6 +34,15 @@ type Body = {
 };
 
 const LOG_PATH = "/Users/test/.claude/projects/-Users-test-proj/s1.jsonl";
+
+/** OpenCode's footer while a turn runs: what lets its second Escape go. */
+const OPENCODE_WORKING = "  ⬝⬝⬝■■■■  esc interrupt";
+/** OpenCode's footer once its first Escape has armed the interrupt. */
+const OPENCODE_ARMED = "  ⬝⬝⬝■■■■  esc again to interrupt";
+/** Claude in vim INSERT mid-turn, and after the prelude Escape left it. */
+const CLAUDE_INSERT = "answer...\n────────────\n❯ \n────────────\n  -- INSERT -- ⏵⏵ auto mode on\n";
+const CLAUDE_NORMAL_WORKING =
+  "answer...\n────────────\n❯ \n────────────\n  ⏵⏵ auto mode on · esc to interrupt\n";
 
 function pane(paneId: string, sessionName = "main"): TmuxPane {
   return {
@@ -56,7 +66,7 @@ function createServer(
     agents?: AgentDef[];
     foreground?: string | null;
     capture?: string;
-    sendOk?: boolean;
+    send?: KeySendOutcome;
   } = {},
 ) {
   const agents = options.agents ?? BUILTIN_AGENTS;
@@ -65,10 +75,12 @@ function createServer(
   const requestScanSoon = mock((_delayMs: number) => {});
   const paneCache = new Map<string, TmuxPane>();
   const sent: { pane: string; key: string; at: number }[] = [];
-  const sendKeyToPane = mock(async (paneId: string, key: string) => {
-    sent.push({ pane: paneId, key, at: performance.now() });
-    return options.sendOk ?? true;
-  });
+  const sendKeyToPane = mock(
+    async (paneId: string, key: string): Promise<KeySendOutcome> => {
+      sent.push({ pane: paneId, key, at: performance.now() });
+      return options.send ?? "sent";
+    },
+  );
   const capturePane = mock(async () => options.capture ?? "");
   const getPaneCommand = mock(async () =>
     options.foreground === undefined ? "claude" : options.foreground,
@@ -148,6 +160,7 @@ describe("POST /sessions/:id/interrupt: keys per agent", () => {
   ])("types %s's keys into its own pane", async (agentType, keys) => {
     const { addSession, interrupt, sent } = createServer({
       foreground: agentType,
+      capture: agentType === "opencode" ? OPENCODE_WORKING : "",
     });
     addSession("s1", agentType, "working");
 
@@ -162,6 +175,7 @@ describe("POST /sessions/:id/interrupt: keys per agent", () => {
   it("spaces two keys apart, so OpenCode counts two presses", async () => {
     const { addSession, interrupt, sent } = createServer({
       foreground: "opencode",
+      capture: OPENCODE_ARMED,
     });
     addSession("s1", "opencode", "working");
 
@@ -172,9 +186,10 @@ describe("POST /sessions/:id/interrupt: keys per agent", () => {
   });
 
   it("sends Claude's prelude Escape first when vim mode is in INSERT", async () => {
-    const { addSession, interrupt, sent, capturePane } = createServer({
-      capture: "answer...\n❯ \n  -- INSERT -- ⏵⏵ auto mode on\n",
-    });
+    const { addSession, interrupt, sent, capturePane } = createServer();
+    capturePane.mockImplementation(async () =>
+      sent.length === 0 ? CLAUDE_INSERT : CLAUDE_NORMAL_WORKING,
+    );
     addSession("s1", "claude", "working");
 
     const { body } = await interrupt("s1");
@@ -325,7 +340,7 @@ describe("POST /sessions/:id/interrupt: refusals", () => {
   });
 
   it("reports a failed send", async () => {
-    const { addSession, interrupt } = createServer({ sendOk: false });
+    const { addSession, interrupt } = createServer({ send: "not-sent" });
     addSession("s1", "claude", "working");
     const { status, body } = await interrupt("s1");
     expect(status).toBe(500);
@@ -341,6 +356,7 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
     expect((await interrupt("s1")).status).toBe(200);
 
     expect(manager.isInterruptPending("s1")).toBe(true);
+    expect(manager.isInterruptAttributed("s1")).toBe(true);
     expect(requestScanSoon).toHaveBeenCalledWith(INTERRUPT_RESCAN_MS);
   });
 
@@ -382,16 +398,65 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("is kept when a send fails: a key may already have landed", async () => {
+  it("is withdrawn when the only key definitely never left, so a finish still notifies", async () => {
+    const { addSession, manager, interrupt, sendKeyToPane, sent } =
+      createServer({ send: "not-sent" });
+    addSession("s1", "claude", "working");
+
+    expect((await interrupt("s1")).body.reason).toBe("send-failed");
+    expect(manager.isInterruptPending("s1")).toBe(false);
+    // A natural finish now is a finish.
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+    // And a retry on the next turn is not refused.
+    manager.updateSession("s1", { status: "working" });
+    sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      sent.push({ pane: paneId, key, at: performance.now() });
+      return "sent";
+    });
+    expect((await interrupt("s1")).status).toBe(200);
+  });
+
+  it("keeps only the guard when the stopping key failed after an earlier one landed", async () => {
+    const { addSession, manager, interrupt, sendKeyToPane, sent } =
+      createServer({ foreground: "opencode", capture: OPENCODE_ARMED });
+    addSession("s1", "opencode", "working");
+    sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      sent.push({ pane: paneId, key, at: performance.now() });
+      return sent.length === 1 ? "sent" : "not-sent";
+    });
+
+    expect((await interrupt("s1")).body.reason).toBe("send-failed");
+    expect(manager.isInterruptPending("s1")).toBe(true);
+    expect(manager.isInterruptAttributed("s1")).toBe(false);
+    expect((await interrupt("s1")).body.reason).toBe("cooldown");
+  });
+
+  it("is kept whole when a key's fate is unknown: it may have landed", async () => {
     const { addSession, manager, interrupt, requestScanSoon } = createServer({
-      sendOk: false,
+      send: "unknown",
     });
     addSession("s1", "claude", "working");
 
     expect((await interrupt("s1")).body.reason).toBe("send-failed");
-    expect(manager.isInterruptPending("s1")).toBe(true);
+    expect(manager.isInterruptAttributed("s1")).toBe(true);
     expect((await interrupt("s1")).body.reason).toBe("cooldown");
     expect(requestScanSoon).toHaveBeenCalledTimes(1);
+  });
+
+  it("is dropped by a new prompt though the row never went idle, so that turn can be stopped", async () => {
+    // An early Claude stop writes no record; the next prompt lands before
+    // the scan that would idle the row.
+    const { addSession, manager, interrupt, sent } = createServer();
+    addSession("s1", "claude", "working");
+
+    expect((await interrupt("s1")).status).toBe(200);
+    // Sent after the tag (the manager's clock), before the next press.
+    manager.updateSession("s1", { lastUserInputAt: new Date().toISOString() });
+
+    expect(manager.isInterruptPending("s1")).toBe(false);
+    expect((await interrupt("s1")).status).toBe(200);
+    expect(sent).toHaveLength(2);
   });
 
   it("is per session: another row is not held back", async () => {
@@ -441,31 +506,123 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
 });
 
 describe("POST /sessions/:id/interrupt: between keys", () => {
-  it("stops a multi-key sequence once the turn has ended on an earlier key", async () => {
-    const { addSession, manager, interrupt, sent, sendKeyToPane } =
-      createServer({ foreground: "opencode" });
+  /** An OpenCode row whose first key runs `afterFirst` (what happens in
+   *  the agent and the store inside the 150ms gap). */
+  function opencode(afterFirst: (manager: SessionManager) => void, capture = OPENCODE_ARMED) {
+    const harness = createServer({ foreground: "opencode", capture });
+    const { addSession, manager, sent, sendKeyToPane } = harness;
     addSession("s1", "opencode", "working");
-    // The first Escape ends the turn (the agent idles inside the 150ms gap),
-    // so the second would land on the idle composer.
+    const attributedAt: boolean[] = [];
     sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      attributedAt.push(manager.isInterruptAttributed("s1"));
       sent.push({ pane: paneId, key, at: performance.now() });
-      manager.updateSession("s1", { status: "idle" });
-      return true;
+      if (sent.length === 1) afterFirst(manager);
+      return "sent";
     });
+    return { ...harness, attributedAt };
+  }
+
+  it("stops once the row has seen the turn end, and does not call it a stop", async () => {
+    // OpenCode's first Escape only arms its interrupt: a turn that idles in
+    // the gap finished on its own.
+    const { manager, interrupt, sent } = opencode((m) =>
+      m.updateSession("s1", { status: "idle" }),
+    );
 
     const { status, body } = await interrupt("s1");
 
     expect(status).toBe(200);
     expect(body.keys).toEqual(["Escape"]);
     expect(sent.map((s) => s.key)).toEqual(["Escape"]);
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("stops on fresh pane evidence while the row still lags at working", async () => {
+    // The store has not seen the finish (no scan yet); the pane has.
+    const { manager, interrupt, sent } = opencode(() => {}, "  ctrl+p commands");
+
+    const { body } = await interrupt("s1");
+
+    expect(body.keys).toEqual(["Escape"]);
+    expect(sent).toHaveLength(1);
+    // The guard holds a double-tap off, but the end is not the user's stop.
+    expect(manager.isInterruptPending("s1")).toBe(true);
+    expect(manager.isInterruptAttributed("s1")).toBe(false);
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("sends the stopping key while the pane shows the interrupt armed, and only then attributes", async () => {
+    const { manager, interrupt, sent, attributedAt } = opencode(() => {});
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape", "Escape"]);
+    expect(sent).toHaveLength(2);
+    expect(attributedAt).toEqual([false, true]);
+    manager.updateSession("s1", { status: "idle" });
     expect(manager.getSession("s1")?.endReason).toBe("interrupted");
   });
 
-  it("sends the whole sequence while the row stays working", async () => {
-    const { addSession, interrupt, sent } = createServer({
-      foreground: "opencode",
+  it("stops when the turn ended and a new one started in the same pane", async () => {
+    // working -> idle -> working between the keys: the row reads working on
+    // the same pane, but it is not the turn the gates passed.
+    const { interrupt, sent } = opencode((m) => {
+      m.updateSession("s1", { status: "idle" });
+      m.updateSession("s1", { status: "working" });
     });
-    addSession("s1", "opencode", "working");
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape"]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("stops when a new prompt arrived without the row leaving working", async () => {
+    const { interrupt, sent } = opencode((m) =>
+      m.updateSession("s1", {
+        lastUserInputAt: new Date(Date.now() + 1_000).toISOString(),
+      }),
+    );
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape"]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends Claude's stopping Escape after the prelude only while the pane still shows the turn", async () => {
+    const { addSession, manager, interrupt, sent, capturePane, sendKeyToPane } =
+      createServer();
+    addSession("s1", "claude", "working");
+    const attributedAt: boolean[] = [];
+    sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      attributedAt.push(manager.isInterruptAttributed("s1"));
+      sent.push({ pane: paneId, key, at: performance.now() });
+      return "sent";
+    });
+    // The prelude left INSERT, and the turn finished on its own meanwhile:
+    // the composer is idle, NORMAL mode, nothing running.
+    capturePane.mockImplementation(async () =>
+      sent.length === 0
+        ? CLAUDE_INSERT
+        : "answer.\n────────────\n❯ \n────────────\n  ⏵⏵ auto mode on\n",
+    );
+
+    const { body } = await interrupt("s1");
+
+    expect(body.keys).toEqual(["Escape"]);
+    expect(attributedAt).toEqual([false]);
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("goes on the row alone for an agent with no working pane rule", async () => {
+    const custom: AgentDef = {
+      ...BUILTIN_AGENTS.find((a) => a.name === "codex")!,
+      name: "custom",
+      terminalRules: [],
+      interrupt: { keys: ["Escape", "Escape"] },
+    };
+    const { addSession, interrupt, sent } = createServer({
+      agents: [custom],
+      foreground: "custom",
+    });
+    addSession("s1", "custom", "working");
 
     expect((await interrupt("s1")).body.keys).toEqual(["Escape", "Escape"]);
     expect(sent).toHaveLength(2);
