@@ -210,8 +210,9 @@ const DEFAULT_COLUMNS: ColumnsConfig = {
 export const SIDEBAR_DEFAULT_COLUMNS: ColumnsConfig = {
   row1: {
     // `window` is opt-in, not a default: on the 30-col rail it takes 3
-    // columns plus a gap (4 with a 3-digit index), so prompts and branch
-    // names that otherwise fit get clipped. The numeric sort stays on
+    // columns plus a gap (more with a 3-digit or larger index), so
+    // prompts and branch names that otherwise fit get clipped. The
+    // numeric sort stays on
     // either way; users who want the column add it under
     // `sidebar.columns`, on the right side of the row.
     left: ["index", "status", "project"],
@@ -407,8 +408,9 @@ export function prColumnWidth(
 
 /**
  * The width a window column needs to fit every one of `sessions`' window
- * indices as `:N`: 3 columns up to window 99, 4 up to 999. A fixed 3 would clip a
- * 3-digit index, so window 100 would read as `:10`.
+ * indices as `:N`: 3 columns up to window 99, 4 up to 999, and wider past
+ * that. A fixed 3 would clip a 3-digit index, so window 100 would read as
+ * `:10`; capping at 4 would clip window 1234 the same way.
  */
 export function windowColumnWidth(sessions: EnrichedSession[]): number {
   let widest = 3;
@@ -416,7 +418,7 @@ export function windowColumnWidth(sessions: EnrichedSession[]): number {
     const index = tmuxWindowIndex(session);
     if (index !== null) widest = Math.max(widest, 1 + String(index).length);
   }
-  return Math.min(4, widest);
+  return widest;
 }
 
 /**

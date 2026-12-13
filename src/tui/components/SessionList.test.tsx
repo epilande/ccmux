@@ -498,6 +498,26 @@ describe("SessionList", () => {
     expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
   });
 
+  it("renders a 4-digit window index in full through the list", async () => {
+    const items: FlatItem[] = [
+      makeSessionItem("w1234", "dev", { tmuxTarget: "dev:1234.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    // `:1234` needs 5 columns. A width capped at 4 cannot show it whole.
+    expect(rows[0]).toContain(":1234");
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
   it("keeps the window column at 4 with a 3-digit window inside a collapsed group", async () => {
     // The collapsed group's members are not visible rows, but they still
     // count for the column width: otherwise the column would jump from 3

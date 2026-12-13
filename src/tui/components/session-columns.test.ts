@@ -2279,8 +2279,13 @@ describe("windowColumnWidth", () => {
     ).toBe(4);
   });
 
-  it("caps at 4 columns even past window 999", () => {
-    expect(windowColumnWidth([withTarget("dev:1234.0")])).toBe(4);
+  it("widens past 4 columns for an index over 999", () => {
+    // `:1234` is 5 columns. Capping at 4 put it in a four-column cell,
+    // so the complete index could not fit.
+    expect(windowColumnWidth([withTarget("dev:1234.0")])).toBe(5);
+    expect(
+      windowColumnWidth([withTarget("dev:2.0"), withTarget("dev:12345.0")]),
+    ).toBe(6);
   });
 });
 
