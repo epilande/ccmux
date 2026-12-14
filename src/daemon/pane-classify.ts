@@ -399,9 +399,13 @@ export function classifyPaneContent(content: string): PaneDetectionResult {
  *
  * Positive evidence only. Claude: `esc to interrupt` in the footer under the
  * composer (what its INSERT-mode prelude Escape leaves there), or its
- * spinner status line. Any other agent: one of its `working` terminal rules.
- * `null` when the agent has no rule that could say so; the caller then has
- * only the row to go on.
+ * spinner status line. Any other agent: one of its `working` terminal rules,
+ * matched in the same footer (OpenCode draws `esc interrupt` under its
+ * composer's bottom edge), so an answer quoting the control does not pass.
+ * A custom agent whose control is not in its footer reads as not running,
+ * which cuts its sequence short rather than sending a key blind. `null`
+ * when the agent has no rule that could say so; the caller then has only
+ * the row to go on.
  */
 export function paneShowsTurnRunning(
   content: string,
@@ -416,7 +420,12 @@ export function paneShowsTurnRunning(
   if (!agent.terminalRules.some((rule) => rule.status === "working")) {
     return null;
   }
-  return matchTerminalRule(content, agent)?.status === "working";
+  // The footer only: an answer above the composer can quote the control
+  // (`esc interrupt`), and the turn it quotes from has ended.
+  return (
+    matchTerminalRule(paneFooter(stripAnsi(content)), agent)?.status ===
+    "working"
+  );
 }
 
 /**

@@ -65,14 +65,18 @@ export const INTERRUPT_RESCAN_MS = 1_300;
 export const INTERRUPT_KEY_GAP_MS = 150;
 
 /** A full-width horizontal rule: the border a TUI draws around its composer.
- *  Box-drawing dashes only, so a prose line with a dash in it never counts. */
-const RULE_LINE = /^\s*[─━]{8,}\s*$/;
+ *  Box-drawing dashes only, so a prose line with a dash in it never counts:
+ *  Claude's `─` borders, and OpenCode's composer bottom edge (`╹▀▀▀…`, the
+ *  same on 1.19.6, 2.0.21 and 2.5.1), under which it draws `esc interrupt`. */
+const RULE_LINE = /^\s*╹?(?:[─━]{8,}|▀{8,})\s*$/;
 
 /**
- * The lines of a capture a prelude's marker is looked for in: the footer
- * under the composer, never the conversation above it, which can quote the
- * marker (a NORMAL-mode Claude whose last answer mentions `-- INSERT --`
- * must not get a second Escape at its idle composer). That is everything
+ * The lines of a capture a prelude's marker, or the running turn's
+ * interrupt control between keys (`paneShowsTurnRunning`), is looked for in:
+ * the footer under the composer, never the conversation above it, which can
+ * quote either (a NORMAL-mode Claude whose last answer mentions
+ * `-- INSERT --` must not get a second Escape at its idle composer, nor an
+ * OpenCode one whose answer quotes `esc interrupt`). That is everything
  * below the last horizontal rule, or with no rule in the capture, the last
  * non-blank line alone. A footer the capture missed sends no prelude, which
  * is the safe miss: the one key leaves the mode and the turn runs on.

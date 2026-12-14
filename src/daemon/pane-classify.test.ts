@@ -925,6 +925,46 @@ describe("paneShowsTurnRunning", () => {
     expect(paneShowsTurnRunning("answer\n  ctrl+p commands", agent("opencode"))).toBe(false);
   });
 
+  // OpenCode's own layout (captured on 1.19.6, 2.0.21 and 2.5.1): the
+  // composer box, its `╹▀▀▀` bottom edge, and the control under it.
+  const OC_EDGE = "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀";
+  const ocScreen = (answer: string, footer: string) =>
+    `  ┃  Write an essay\n\n     ${answer}\n\n  ┃\n  ┃  Build · MiMo OpenCode\n${OC_EDGE}\n${footer}\n`;
+
+  it("reads OpenCode's control under its composer edge, as every version draws it", () => {
+    const opencode = agent("opencode");
+    expect(paneShowsTurnRunning(ocScreen("Tea began", "   ⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt"), opencode)).toBe(true);
+    expect(
+      paneShowsTurnRunning(
+        ocScreen("Tea began", "   ■■■■■⬝⬝⬝ esc interrupt        shift+tab agents  ctrl+p commands    /tmp/x:main"),
+        opencode,
+      ),
+    ).toBe(true);
+    expect(
+      paneShowsTurnRunning(ocScreen("Tea began", "   ⬝⬝⬝⬝⬝⬝⬝⬝  esc again to interrupt"), opencode),
+    ).toBe(true);
+    expect(
+      paneShowsTurnRunning(ocScreen("Tea began", "  /tmp/x:main  14.6K (7%)  ctrl+p commands"), opencode),
+    ).toBe(false);
+  });
+
+  // The review's case: a finished answer that quotes the control, at an
+  // idle composer, took the second Escape when any of the last 30 lines
+  // could match.
+  it("does not take an OpenCode answer quoting `esc interrupt` for the running control", () => {
+    const opencode = agent("opencode");
+    expect(
+      paneShowsTurnRunning(
+        ocScreen("The footer reads ⬝⬝⬝ esc interrupt while it works.", "  /tmp/x:main  ctrl+p commands"),
+        opencode,
+      ),
+    ).toBe(false);
+    // With no composer edge in the capture, only the last line is the footer.
+    expect(
+      paneShowsTurnRunning("it shows esc interrupt while working\n> \n  ctrl+p commands", opencode),
+    ).toBe(false);
+  });
+
   it("reads Claude's footer after its INSERT prelude, or its spinner line", () => {
     const claude = agent("claude");
     expect(
