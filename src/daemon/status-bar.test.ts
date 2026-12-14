@@ -4,6 +4,7 @@ import { StatusBar, statusBarValues } from "./status-bar";
 import type { StatusBarConfig } from "../lib/preferences";
 import type { IconStyle } from "../lib/icons";
 import type { SessionStatus } from "../types/session";
+import { tmuxBatchArgs } from "../lib/tmux-exec";
 
 const panes = [
   { paneId: "%1", windowId: "@10" },
@@ -752,6 +753,56 @@ describe("status bar", () => {
     await bar.refresh();
     expect(batches).toHaveLength(2);
     await bar.stop();
+  });
+
+  it("splits a pass too long for one tmux command line and commits each part", async () => {
+    const sessions = new SessionManager();
+    const batches: string[][][] = [];
+    // The second invocation fails; the others land.
+    const bar = new StatusBar(sessions, {}, async (commands) => {
+      batches.push(commands);
+      return batches.length !== 2;
+    });
+    const many = Array.from({ length: 300 }, (_, i) => ({
+      paneId: `%${i}`,
+      windowId: `@${i}`,
+    }));
+    for (const pane of many) {
+      const session = sessions.createPaneTrackedSession({
+        paneId: pane.paneId, agentType: "claude", cwd: "/repo", pid: 123,
+      });
+      sessions.updateSession(session.id, { status: "working" });
+    }
+    // tmux refuses a command over 1000 args or 16 KB packed.
+    const fits = (batch: string[][]) => {
+      const args = tmuxBatchArgs(batch);
+      const bytes = args.reduce(
+        (sum, arg) => sum + Buffer.byteLength(arg) + 1,
+        0,
+      );
+      return args.length <= 1000 && bytes < 16384;
+    };
+    bar.updatePanes(many);
+    bar.start();
+    await bar.refresh();
+    expect(batches.length).toBeGreaterThan(2);
+    for (const batch of batches) expect(fits(batch)).toBe(true);
+    expect(batches.flat()).toHaveLength(4 + 300 * 2);
+    const failed = batches[1];
+    batches.length = 0;
+    await bar.refresh();
+    expect(batches).toEqual([failed]);
+    batches.length = 0;
+    await bar.refresh();
+    expect(batches).toEqual([]);
+    await bar.stop();
+    expect(batches.length).toBeGreaterThan(1);
+    for (const batch of batches) expect(fits(batch)).toBe(true);
+    expect(batches.flat()).toHaveLength(4 + 300);
+    for (const pane of many)
+      expect(batches.flat()).toContainEqual([
+        "set-option", "-qwu", "-t", pane.windowId, "@ccmux_state_mark",
+      ]);
   });
 
   it("uses custom icons/colors and falls back on malformed hand-edited values", () => {

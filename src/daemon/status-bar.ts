@@ -12,7 +12,7 @@ import {
   NERDFONT_SPINNER_FRAMES,
   type IconStyle,
 } from "../lib/icons";
-import { tmuxArgv, tmuxBatchArgs } from "../lib/tmux-exec";
+import { tmuxArgv, tmuxBatchArgs, tmuxBatches } from "../lib/tmux-exec";
 import type { Session, SessionStatus, TmuxPane } from "../types/session";
 import { isVisibleSession, type SessionManager } from "./sessions";
 
@@ -38,7 +38,7 @@ type StatusSession = Pick<
 type WindowPane = Pick<TmuxPane, "paneId" | "windowId">;
 /** Runs every command in ONE tmux invocation; true when all of them succeed. */
 type RunTmux = (commands: string[][]) => Promise<boolean>;
-type Write = { args: string[]; commit: () => void };
+type Write = { args: string[]; commit?: () => void };
 
 type MarkState = SessionStatus | "unread";
 const STATE_PRIORITY: Record<MarkState, number> = {
@@ -248,13 +248,22 @@ export class StatusBar {
     return this.pending;
   }
 
-  private async write(commands: string[][]): Promise<boolean> {
-    // A no-server scan can arrive while the preceding write is in flight.
-    if (!this.serverAvailable || commands.length === 0) return false;
-    try {
-      return await this.run(commands);
-    } catch {
-      return false;
+  /**
+   * Every set-option makes tmux redraw every attached client in full, so
+   * separate writes cost one full repaint each, and one invocation repaints
+   * once. A write list too long for one tmux command line goes in several.
+   * A failed invocation commits none of its writes, so the next pass sends
+   * them again.
+   */
+  private async write(writes: readonly Write[]): Promise<void> {
+    for (const batch of tmuxBatches(writes, (write) => write.args)) {
+      // A no-server scan can arrive while the preceding write is in flight.
+      if (!this.serverAvailable) return;
+      let ok = false;
+      try {
+        ok = await this.run(batch.map((write) => write.args));
+      } catch {}
+      if (ok) for (const write of batch) write.commit?.();
     }
   }
 
@@ -298,11 +307,7 @@ export class StatusBar {
     }
     this.windowWrites(windows, this.windows, "@ccmux_mark", writes);
     this.windowWrites(stateMarks, this.stateMarks, "@ccmux_state_mark", writes);
-    // Every set-option makes tmux redraw every attached client in full, so
-    // separate writes cost one full repaint each, and one invocation repaints
-    // once. A failed batch caches nothing and is retried whole.
-    if (await this.write(writes.map((write) => write.args)))
-      for (const write of writes) write.commit();
+    await this.write(writes);
   }
 
   private windowWrites(
@@ -313,10 +318,7 @@ export class StatusBar {
   ): void {
     for (const window of cache.keys()) {
       if (!values.has(window)) {
-        writes.push({
-          args: ["set-option", "-qwu", "-t", window, option],
-          commit: () => {},
-        });
+        writes.push({ args: ["set-option", "-qwu", "-t", window, option] });
         // No longer on the tracked server: a destroyed window needs no retry.
         cache.delete(window);
       }
@@ -340,7 +342,9 @@ export class StatusBar {
     this.active = false;
     this.sessions.off("change", this.listener);
     await this.pending;
-    const unsets = GLOBAL_OPTIONS.map((name) => ["set-option", "-gu", name]);
+    const unsets: Write[] = GLOBAL_OPTIONS.map((name) => ({
+      args: ["set-option", "-gu", name],
+    }));
     // Windows cached as null are already clear.
     for (const [option, cache] of [
       ["@ccmux_mark", this.windows],
@@ -348,7 +352,7 @@ export class StatusBar {
     ] as const) {
       for (const [window, value] of cache) {
         if (value === null) continue;
-        unsets.push(["set-option", "-qwu", "-t", window, option]);
+        unsets.push({ args: ["set-option", "-qwu", "-t", window, option] });
       }
       cache.clear();
     }
