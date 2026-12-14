@@ -123,6 +123,7 @@ function createServer(
     sent,
     capturePane,
     getPaneCommand,
+    sendKeyToPane,
     addSession,
     interrupt,
     advance: (ms: number) => (now += ms),
@@ -398,5 +399,27 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
     foreground = "claude";
     expect((await interrupt("s1")).status).toBe(200);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("POST /sessions/:id/interrupt: between keys", () => {
+  it("stops a multi-key sequence once the turn ended on an earlier key", async () => {
+    const { addSession, manager, interrupt, sent, sendKeyToPane } =
+      createServer({ foreground: "opencode" });
+    addSession("s1", "opencode", "working");
+    // The first Escape ends the turn inside the 150ms gap, so the second
+    // would land on the idle composer.
+    sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      sent.push({ pane: paneId, key, at: performance.now() });
+      manager.updateSession("s1", { status: "idle" });
+      return true;
+    });
+
+    const { status, body } = await interrupt("s1");
+
+    expect(status).toBe(200);
+    expect(body.keys).toEqual(["Escape"]);
+    expect(sent.map((s) => s.key)).toEqual(["Escape"]);
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
   });
 });
