@@ -1,8 +1,8 @@
 /**
  * `POST /sessions/:id/interrupt`: the gates the daemon re-checks against its
  * own state before typing an agent's interrupt keys into a pane, the keys it
- * types per agent, and the per-session cooldown that keeps a double-tap from
- * reaching an idle composer. Every pane effect is injected through
+ * types per agent, and the per-session interrupt tag that keeps a double-tap
+ * from reaching an idle composer. Every pane effect is injected through
  * `PaneSendDeps`, so nothing here touches tmux.
  */
 
@@ -15,7 +15,7 @@ import { InvocationRegistry } from "./invokers/registry";
 import { stubInvoker } from "./invokers/test-helpers";
 import { BUILTIN_AGENTS } from "../lib/agents";
 import type { AgentDef } from "../lib/agents";
-import { INTERRUPT_COOLDOWN_MS } from "../lib/interrupt";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 import type { SessionStatus, TmuxPane } from "../types/session";
 
 type Internals = {
@@ -23,7 +23,6 @@ type Internals = {
     sessionId: string,
     headers: Record<string, string>,
   ): Promise<Response>;
-  interruptClock: () => number;
 };
 
 type Body = {
@@ -61,7 +60,8 @@ function createServer(
   } = {},
 ) {
   const agents = options.agents ?? BUILTIN_AGENTS;
-  const manager = new SessionManager();
+  let now = 1_000_000;
+  const manager = new SessionManager(() => now);
   const paneCache = new Map<string, TmuxPane>();
   const sent: { pane: string; key: string; at: number }[] = [];
   const sendKeyToPane = mock(async (paneId: string, key: string) => {
@@ -96,8 +96,6 @@ function createServer(
     null,
   );
   const internals = server as unknown as Internals;
-  let now = 1_000_000;
-  internals.interruptClock = () => now;
 
   /** A row of `agentType` on pane `%5` in `status`. */
   function addSession(
@@ -321,23 +319,23 @@ describe("POST /sessions/:id/interrupt: refusals", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("reports a failed send", async () => {
-    const { addSession, interrupt } = createServer({ sendOk: false });
+  it("reports a failed send, keeping the tag since an earlier key may have landed", async () => {
+    const { addSession, manager, interrupt } = createServer({ sendOk: false });
     addSession("s1", "claude", "working");
     const { status, body } = await interrupt("s1");
     expect(status).toBe(500);
     expect(body.reason).toBe("send-failed");
+    expect(manager.isInterruptPending("s1")).toBe(true);
   });
 });
 
-describe("POST /sessions/:id/interrupt: cooldown", () => {
-  it("refuses a second interrupt of the same session inside the cooldown", async () => {
+describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
+  it("refuses a second interrupt while the row still reads working", async () => {
     const { addSession, interrupt, sent, advance } = createServer();
     addSession("s1", "claude", "working");
 
     expect((await interrupt("s1")).status).toBe(200);
-    // The row still reads working: the agent's next marker has not landed.
-    advance(INTERRUPT_COOLDOWN_MS - 1);
+    advance(INTERRUPT_TAG_TTL_MS - 1);
     const second = await interrupt("s1");
 
     expect(second.status).toBe(429);
@@ -345,14 +343,27 @@ describe("POST /sessions/:id/interrupt: cooldown", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("takes the next interrupt once the cooldown has passed", async () => {
+  it("takes the next interrupt once the tag has expired", async () => {
     const { addSession, interrupt, sent, advance } = createServer();
     addSession("s1", "claude", "working");
 
     await interrupt("s1");
-    advance(INTERRUPT_COOLDOWN_MS);
+    advance(INTERRUPT_TAG_TTL_MS);
     expect((await interrupt("s1")).status).toBe(200);
     expect(sent).toHaveLength(2);
+  });
+
+  it("stamps the drop to idle as interrupted, and frees the row's next turn", async () => {
+    const { addSession, manager, interrupt } = createServer();
+    addSession("s1", "claude", "working");
+
+    await interrupt("s1");
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+
+    manager.updateSession("s1", { status: "working" });
+    expect(manager.getSession("s1")?.endReason).toBeNull();
+    expect((await interrupt("s1")).status).toBe(200);
   });
 
   it("is per session: another row is not held back", async () => {
@@ -375,24 +386,17 @@ describe("POST /sessions/:id/interrupt: cooldown", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("frees the slot when nothing was typed, so the next press can retry", async () => {
+  it("sets no tag when nothing was typed, so the next press can retry", async () => {
     let foreground: string | null = "zsh";
-    const { addSession, interrupt, getPaneCommand, sent } = createServer();
+    const { addSession, manager, interrupt, getPaneCommand, sent } =
+      createServer();
     getPaneCommand.mockImplementation(async () => foreground);
     addSession("s1", "claude", "working");
 
     expect((await interrupt("s1")).body.reason).toBe("not-at-agent");
+    expect(manager.isInterruptPending("s1")).toBe(false);
     foreground = "claude";
     expect((await interrupt("s1")).status).toBe(200);
     expect(sent).toHaveLength(1);
-  });
-
-  it("does not start the cooldown for a refusal before the slot", async () => {
-    const { addSession, manager, interrupt } = createServer();
-    addSession("s1", "claude", "idle");
-
-    expect((await interrupt("s1")).status).toBe(409);
-    manager.updateSession("s1", { status: "working" });
-    expect((await interrupt("s1")).status).toBe(200);
   });
 });

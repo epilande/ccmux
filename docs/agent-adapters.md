@@ -83,7 +83,7 @@ Structural notes for anyone extending this:
 
 ## Interrupting a turn
 
-`AgentDef.interrupt` holds the keys `POST /sessions/:id/interrupt` (the picker's `i`) types to stop a running turn. Leaving it undefined refuses interrupt for that agent. There is no default, because Escape and Ctrl+C each stop some agents and do nothing, or arm an exit, in others. A custom agent sets `interrupt: {"keys": [...]}` in ccmux.json (tmux key names only). The route sends only into a `working` row, once per 5s per session, so a key that misses its turn does not land on the composer twice.
+`AgentDef.interrupt` holds the keys `POST /sessions/:id/interrupt` (the picker's `i`) types to stop a running turn. Leaving it undefined refuses interrupt for that agent. There is no default, because Escape and Ctrl+C each stop some agents and do nothing, or arm an exit, in others. A custom agent sets `interrupt: {"keys": [...]}` in ccmux.json (tmux key names only). The route sends only into a `working` row, and refuses a second interrupt while the first is pending (the 10s interrupt tag, see [`architecture.md`](architecture.md#interrupting-a-turn-sessionsidinterrupt)), so a key that misses its turn does not land on the composer twice.
 
 | Agent | Keys | Evidence |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ Structural notes for anyone extending this:
 | oh-my-pi | `Escape` | `app.interrupt` defaults to `escape` in omp 19.6.0, and the working label carries a `⟦esc⟧` hint. Not run live: no provider login here. |
 | Antigravity | `Escape` | Live on agy 1.5.30: "Interrupted · What should Antigravity CLI do instead?". |
 | Gemini CLI | `Escape` | From the working footer (`esc to cancel` / `esc to interrupt`). Not verified live: Gemini CLI is not installed here. |
-| Copilot | `C-c` | Live on Copilot CLI 1.0.125: "Operation cancelled by user". That version's working footer reads `ctrl+c interrupt`, and Escape does NOT stop the turn. An idle Ctrl+C arms `ctrl+c again to exit`, which is what the working gate and the cooldown guard against. |
+| Copilot | `C-c` | Live on Copilot CLI 1.0.125: "Operation cancelled by user". That version's working footer reads `ctrl+c interrupt`, and Escape does NOT stop the turn. An idle Ctrl+C arms `ctrl+c again to exit`, which is what the working gate and the interrupt tag guard against. |
 
 ## Claude-specific caveats
 

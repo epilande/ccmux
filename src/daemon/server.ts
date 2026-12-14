@@ -18,11 +18,7 @@ import {
 } from "../lib/worktree-layout";
 import { listTmuxClientTtys } from "../lib/tmux-client";
 import { tmuxArgv } from "../lib/tmux-exec";
-import {
-  INTERRUPT_COOLDOWN_MS,
-  INTERRUPT_KEY_GAP_MS,
-  interruptKeySequence,
-} from "../lib/interrupt";
+import { INTERRUPT_KEY_GAP_MS, interruptKeySequence } from "../lib/interrupt";
 import { attemptedTmuxSocketPath } from "../lib/tmux-socket";
 import { findOrphanedTmuxServer } from "./orphaned-tmux-server";
 import {
@@ -860,11 +856,9 @@ export class DaemonServer {
   private invocationManager: InvocationManager;
   private getHookAdapter: (agentName: string) => HookAdapter | null;
   private paneSendDeps: PaneSendDeps;
-  /** When each session last took an interrupt (see
-   *  {@link handleInterruptSession}), for its per-session cooldown. */
-  private interruptedAt = new Map<string, number>();
-  /** The interrupt cooldown's clock: a field so tests can move it. */
-  private interruptClock: () => number = Date.now;
+  /** Sessions with an interrupt request between its gates and its last key
+   *  (see {@link handleInterruptSession}). */
+  private interruptsInFlight = new Set<string>();
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -3930,11 +3924,12 @@ export class DaemonServer {
    * - Only a `working` row takes the keys. Escape on a `waiting` row is a
    *   permission Deny, and on an idle one it clears a draft or arms rewind;
    *   Ctrl+C at idle arms an exit.
-   * - A second interrupt inside {@link INTERRUPT_COOLDOWN_MS} is refused
-   *   (429): the first key does not flip the row to idle until the agent's
-   *   next marker, log line or scan, so a double-tap would pass the gate
-   *   above and land on the composer. The slot is taken BEFORE any await, so
-   *   two requests racing in cannot both pass.
+   * - A second interrupt is refused (429) while the first is in flight, and
+   *   then while its interrupt tag is live (`markInterruptRequested`): a key
+   *   that lands does not flip the row to idle until the agent's next marker,
+   *   log line or scan, so a double-tap would pass the gate above and land on
+   *   the composer. The in-flight slot is taken BEFORE any await, so two
+   *   requests racing in cannot both pass.
    * - A pane whose foreground is no longer the agent (a shell, an editor)
    *   gets nothing, the same fail-closed check every send runs.
    */
@@ -3976,55 +3971,58 @@ export class DaemonServer {
       );
     }
 
-    const now = this.interruptClock();
-    for (const [id, at] of this.interruptedAt) {
-      if (now - at >= INTERRUPT_COOLDOWN_MS) this.interruptedAt.delete(id);
-    }
-    if (this.interruptedAt.has(sessionId)) {
+    if (
+      this.interruptsInFlight.has(sessionId) ||
+      this.sessionManager.isInterruptPending(sessionId)
+    ) {
       return refuse(429, "cooldown", "Session was just interrupted");
     }
-    this.interruptedAt.set(sessionId, now);
 
-    const { live, foreground } = await checkForegroundLiveness(
-      pane,
-      this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand,
-    );
-    if (!live) {
-      // Nothing was typed, so the next press is free to try again.
-      this.interruptedAt.delete(sessionId);
-      return refuse(
-        409,
-        "not-at-agent",
-        `Session is no longer at the agent (pane foreground is "${foreground ?? "unknown"}")`,
+    this.interruptsInFlight.add(sessionId);
+    try {
+      const { live, foreground } = await checkForegroundLiveness(
+        pane,
+        this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand,
       );
-    }
-
-    const paneContent = spec.prelude
-      ? await (this.paneSendDeps.capturePane ?? capturePane)(pane, 20)
-      : "";
-    const keys = interruptKeySequence(spec, paneContent);
-    // The awaits above took a beat: a turn that ended meanwhile must not
-    // get a key meant for it. Nothing was typed, so the slot is freed.
-    const current = this.sessionManager.getSession(sessionId);
-    if (current?.status !== "working" || current.tmuxPane !== pane) {
-      this.interruptedAt.delete(sessionId);
-      return refuse(
-        409,
-        "not-working",
-        "Session stopped working before the interrupt was sent",
-      );
-    }
-    const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPane;
-    for (const [index, key] of keys.entries()) {
-      if (index > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
-      // Target the stable `%N` id, as every send does. A failure keeps the
-      // cooldown: an earlier key may already have landed.
-      if (!(await sendKey(pane, key))) {
-        return refuse(500, "send-failed", `tmux send-keys ${key} failed`);
+      if (!live) {
+        return refuse(
+          409,
+          "not-at-agent",
+          `Session is no longer at the agent (pane foreground is "${foreground ?? "unknown"}")`,
+        );
       }
-    }
 
-    return Response.json({ success: true, keys }, { headers });
+      const paneContent = spec.prelude
+        ? await (this.paneSendDeps.capturePane ?? capturePane)(pane, 20)
+        : "";
+      const keys = interruptKeySequence(spec, paneContent);
+      // The awaits above took a beat: a turn that ended meanwhile must not
+      // get a key meant for it.
+      const current = this.sessionManager.getSession(sessionId);
+      if (current?.status !== "working" || current.tmuxPane !== pane) {
+        return refuse(
+          409,
+          "not-working",
+          "Session stopped working before the interrupt was sent",
+        );
+      }
+
+      // The tag makes the row's next drop to idle the stop the user asked
+      // for, and lifts Claude's 30s stale-pane guard. It stays when a send
+      // fails: an earlier key may already have landed.
+      this.sessionManager.markInterruptRequested(sessionId);
+      const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPane;
+      for (const [index, key] of keys.entries()) {
+        if (index > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+        // Target the stable `%N` id, as every send does.
+        if (!(await sendKey(pane, key))) {
+          return refuse(500, "send-failed", `tmux send-keys ${key} failed`);
+        }
+      }
+      return Response.json({ success: true, keys }, { headers });
+    } finally {
+      this.interruptsInFlight.delete(sessionId);
+    }
   }
 
   /**

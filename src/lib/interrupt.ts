@@ -26,13 +26,17 @@ export interface InterruptSpec {
 }
 
 /**
- * How long one session refuses a second interrupt. A key that lands does not
- * flip the row to idle at once: the status waits on the agent's next marker,
- * log line or pane scan, so a double-tap would pass the `working` gate again
- * and hit the idle composer. Copilot's idle Ctrl+C arms an exit for a few
- * seconds, so this is sized to outlast that window as well as the lag.
+ * How long a sent interrupt stays pending on its session (the interrupt tag,
+ * `SessionManager.markInterruptRequested`). A key that lands does not flip
+ * the row to idle at once: the status waits on the agent's next marker, log
+ * line or pane scan. While the tag is live a second interrupt is refused, so
+ * a double-tap cannot hit the idle composer the first key returned it to,
+ * and the row's next drop to idle reads as the stop the user asked for (no
+ * Finished, no unread). Bounded so keys that missed cannot silence a real
+ * finish later, and long enough to span a normal scan and Copilot's "Ctrl+C
+ * again to exit" window.
  */
-export const INTERRUPT_COOLDOWN_MS = 5_000;
+export const INTERRUPT_TAG_TTL_MS = 10_000;
 
 /**
  * The gap between two keys of one interrupt. Two Escapes sent back to back
