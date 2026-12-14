@@ -611,6 +611,40 @@ describe("status-machine", () => {
       ).toBeUndefined();
     });
 
+    // The review's probe: the watcher read the terminal entry, which idles
+    // the row, before `turn_duration`, so the interrupt tag took that edge.
+    it("marks a terminal answer entry as completed, as the first word of the finish", () => {
+      const answer = (stop_reason: string | null, type = "text") =>
+        parseLine({
+          type: "assistant",
+          uuid: `a-${stop_reason}-${type}`,
+          parentUuid: "u1",
+          timestamp: "2024-01-15T12:00:08Z",
+          message: {
+            role: "assistant",
+            content:
+              type === "text"
+                ? [{ type: "text", text: "Tea spread west." }]
+                : [{ type: "thinking", thinking: "..." }],
+            stop_reason,
+          },
+        });
+      for (const stop of ["end_turn", "stop_sequence"]) {
+        const state = deriveStateFromEntries([prompt, answer(stop)]);
+        expect(state.status).toBe("idle");
+        expect(state.turnCompleted).toBe(true);
+      }
+      // An interrupted answer's entries carry no stop_reason, and a thinking
+      // block's `end_turn` comes before the answer it is part of.
+      expect(
+        deriveStateFromEntries([prompt, answer(null)]).turnCompleted,
+      ).toBeUndefined();
+      expect(
+        deriveStateFromEntries([prompt, answer("end_turn", "thinking")])
+          .turnCompleted,
+      ).toBeUndefined();
+    });
+
     it("ends the turn and clears the pending tool on an escaped tool call", () => {
       const toolUse = parseLine({
         type: "assistant",

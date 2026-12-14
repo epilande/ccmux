@@ -350,6 +350,11 @@ function processAssistantEntry(
   // end their transcripts with it (observed live), and treating it as
   // terminal makes their completion instant instead of waiting out the
   // silence-based stale sweep.
+  //
+  // It is also the model's own record that the turn ran to its end
+  // (`turnCompleted`): an interrupted turn's last entry carries no
+  // `stop_reason` (checked on 2.1.346), and this entry can be read, and idle
+  // the row, before the `turn_duration` that follows it.
   if (
     !thinkingOnly &&
     (entry.message.stop_reason === "end_turn" ||
@@ -357,6 +362,7 @@ function processAssistantEntry(
   ) {
     return {
       ...newState,
+      turnCompleted: true,
       status: "idle",
       attentionType: null,
       pendingTool: null,

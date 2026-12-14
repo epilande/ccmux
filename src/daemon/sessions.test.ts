@@ -12,7 +12,8 @@ import {
   getMarkerKey,
   type SessionEvent,
 } from "./sessions";
-import { decodeProjectPath } from "./parser";
+import { decodeProjectPath, parseLogEntries } from "./parser";
+import { applyEntriesToState } from "./status-machine";
 import { encodeProjectPath } from "./binder/primitives";
 import type { Session } from "../types/session";
 import type { SessionPidMarker } from "./session-markers";
@@ -1619,6 +1620,38 @@ describe("SessionManager interrupt tag", () => {
       manager.attributeInterrupt("s1");
       expect(manager.isInterruptAttributed("s1")).toBe(false);
     });
+  });
+
+  // The review's probe: the watcher read Claude's terminal answer entry,
+  // which idles the row, in one pass and its `turn_duration` in the next.
+  // The first read took the tag, and the second could not give the finish
+  // back.
+  it("reads a finish whose answer entry is read before its turn_duration as a finish", () => {
+    const { manager } = setup();
+    stop(manager);
+    const [answer] = parseLogEntries(
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        timestamp: at(T0 + 500),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Tea spread west." }],
+          stop_reason: "end_turn",
+        },
+      }),
+    );
+    const working = {
+      status: "working" as const,
+      attentionType: null,
+      pendingTool: null,
+      inPlanMode: false,
+    };
+    manager.updateSession("s1", applyEntriesToState(working, [answer]));
+
+    expect(manager.getSession("s1")?.status).toBe("idle");
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
   });
 
   it("lets the agent's own record of a normal finish outrank the tag", () => {
