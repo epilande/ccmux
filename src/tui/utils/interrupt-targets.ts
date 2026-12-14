@@ -4,24 +4,14 @@ import { bulkRestartable } from "./invoke-actions";
 /**
  * Why a row the picker's `i` was pointed at gets no interrupt. The first
  * three are read off the row before anything is sent; `just sent` is the
- * double-tap guard (here and in the daemon), and `failed` is any other
- * refusal the daemon answers with.
+ * daemon's double-tap refusal, and `failed` is any other refusal.
  */
 export type InterruptSkip =
   | "not working"
-  | "just sent"
   | "invoke"
   | "no pane"
+  | "just sent"
   | "failed";
-
-/** The order skips are listed in a toast: the common ones first. */
-const SKIP_ORDER: readonly InterruptSkip[] = [
-  "not working",
-  "just sent",
-  "invoke",
-  "no pane",
-  "failed",
-];
 
 /**
  * Whether `i` leaves this row out, and why, or `null` when it is one to
@@ -43,63 +33,41 @@ export function interruptSkipReason(
   return session.status === "working" ? null : "not working";
 }
 
+const REFUSALS: Record<string, InterruptSkip> = {
+  "not-working": "not working",
+  cooldown: "just sent",
+  invoke: "invoke",
+  "no-pane": "no pane",
+};
+
 /** How the daemon's refusal `reason` reads in the toast. */
 export function interruptSkipFromRefusal(
   reason: string | undefined,
 ): InterruptSkip {
-  switch (reason) {
-    case "not-working":
-      return "not working";
-    case "cooldown":
-      return "just sent";
-    case "invoke":
-      return "invoke";
-    case "no-pane":
-      return "no pane";
-    default:
-      return "failed";
-  }
+  return (reason && REFUSALS[reason]) || "failed";
 }
-
-export type InterruptSkips = Partial<Record<InterruptSkip, number>>;
 
 /**
- * The toast for one `i`: how many rows were interrupted and why the rest
- * were not. `full` names every reason; `short` is what a narrow card gets
- * instead of a wrapped line, keeping the counts.
- *
- * One target reads without counts (`Nothing to interrupt (not working)`),
- * since "1 not working" says nothing more about the only row there is.
+ * The one toast an `i` ends in: how many rows were interrupted, and the
+ * skipped rows' reason when they share one (`Interrupted 2 · 1 not
+ * working`), else their count (`Interrupted 1 · 3 skipped`). A lone target
+ * reads without a count: `Nothing to interrupt (not working)`.
  */
-export function interruptSummary(
+export function interruptToast(
   sent: number,
-  skips: InterruptSkips,
-): { full: string; short: string } {
-  const present = SKIP_ORDER.filter((skip) => (skips[skip] ?? 0) > 0);
-  const skipped = present.reduce((sum, skip) => sum + (skips[skip] ?? 0), 0);
-  if (skipped === 0) {
-    const text = `Interrupted ${sent} session${sent === 1 ? "" : "s"}`;
-    return { full: text, short: text };
+  skips: readonly InterruptSkip[],
+): string {
+  if (skips.length === 0) {
+    return `Interrupted ${sent} session${sent === 1 ? "" : "s"}`;
   }
-  const counted = present.map((skip) => `${skips[skip]} ${skip}`).join(", ");
-  if (sent === 0) {
-    const reasons = skipped === 1 ? present.join(", ") : counted;
-    return {
-      full: `Nothing to interrupt (${reasons})`,
-      short: `Nothing to interrupt (${skipped} skipped)`,
-    };
+  if (sent === 0 && skips.length === 1) {
+    return `Nothing to interrupt (${skips[0]})`;
   }
-  return {
-    full: `Interrupted ${sent} · ${counted}`,
-    short: `Interrupted ${sent} · skipped ${skipped}`,
-  };
-}
-
-/** The fit a toast is drawn with: the full text when the card holds it on
- *  one line, else the short one. */
-export function fitInterruptSummary(summary: {
-  full: string;
-  short: string;
-}): (width: number) => string {
-  return (width) => (summary.full.length <= width ? summary.full : summary.short);
+  const why =
+    new Set(skips).size === 1
+      ? `${skips.length} ${skips[0]}`
+      : `${skips.length} skipped`;
+  return sent === 0
+    ? `Nothing to interrupt (${why})`
+    : `Interrupted ${sent} · ${why}`;
 }

@@ -1,9 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import {
-  fitInterruptSummary,
   interruptSkipFromRefusal,
   interruptSkipReason,
-  interruptSummary,
+  interruptToast,
 } from "./interrupt-targets";
 
 const row = (overrides: Record<string, unknown> = {}) => ({
@@ -48,52 +47,18 @@ describe("interruptSkipFromRefusal", () => {
   });
 });
 
-describe("interruptSummary", () => {
-  it("counts the interrupted sessions", () => {
-    expect(interruptSummary(1, {}).full).toBe("Interrupted 1 session");
-    expect(interruptSummary(3, {}).full).toBe("Interrupted 3 sessions");
-  });
-
-  it("names the reason without a count for the only target", () => {
-    expect(interruptSummary(0, { "not working": 1 }).full).toBe(
-      "Nothing to interrupt (not working)",
-    );
-  });
-
-  it("counts each reason, common ones first", () => {
-    expect(
-      interruptSummary(0, { "no pane": 1, "not working": 2 }).full,
-    ).toBe("Nothing to interrupt (2 not working, 1 no pane)");
-    expect(interruptSummary(2, { "not working": 1 }).full).toBe(
-      "Interrupted 2 · 1 not working",
-    );
-  });
-
-  it("keeps the common cases inside the toast card's 36 columns", () => {
-    for (const text of [
-      interruptSummary(0, { "not working": 1 }).full,
-      interruptSummary(0, { "just sent": 1 }).full,
-      interruptSummary(0, { "not working": 9 }).full,
-      interruptSummary(9, { "not working": 9 }).full,
-      interruptSummary(9, { failed: 9 }).full,
-    ]) {
-      expect(text.length).toBeLessThanOrEqual(36);
-    }
-  });
-
-  it("fits a summary that would wrap to its short form", () => {
-    const summary = interruptSummary(1, {
-      "not working": 1,
-      invoke: 1,
-      "no pane": 1,
-    });
-    expect(summary.full).toBe("Interrupted 1 · 1 not working, 1 invoke, 1 no pane");
-    expect(fitInterruptSummary(summary)(36)).toBe("Interrupted 1 · skipped 3");
-    expect(fitInterruptSummary(summary)(80)).toBe(summary.full);
-    expect(
-      fitInterruptSummary(interruptSummary(0, { "not working": 2, "no pane": 1 }))(
-        36,
-      ),
-    ).toBe("Nothing to interrupt (3 skipped)");
+describe("interruptToast", () => {
+  it.each([
+    [1, [], "Interrupted 1 session"],
+    [3, [], "Interrupted 3 sessions"],
+    [0, ["not working"], "Nothing to interrupt (not working)"],
+    [0, ["just sent", "just sent"], "Nothing to interrupt (2 just sent)"],
+    [2, ["not working"], "Interrupted 2 · 1 not working"],
+    [1, ["not working", "invoke", "no pane"], "Interrupted 1 · 3 skipped"],
+    [0, ["not working", "no pane"], "Nothing to interrupt (2 skipped)"],
+  ] as const)("%p sent, %p skipped: %p", (sent, skips, text) => {
+    expect(interruptToast(sent, skips)).toBe(text);
+    // Inside the toast card's 36 columns, so it never wraps.
+    expect(text.length).toBeLessThanOrEqual(36);
   });
 });

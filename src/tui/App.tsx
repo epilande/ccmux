@@ -46,14 +46,11 @@ import {
   restartActionPath,
 } from "./utils/invoke-actions";
 import {
-  fitInterruptSummary,
   interruptSkipFromRefusal,
   interruptSkipReason,
-  interruptSummary,
+  interruptToast,
   type InterruptSkip,
-  type InterruptSkips,
 } from "./utils/interrupt-targets";
-import { INTERRUPT_COOLDOWN_MS } from "../lib/interrupt";
 import {
   formatReviewPrompt,
   HUNK_INSTALL_HINT,
@@ -2760,10 +2757,6 @@ export function App(props: AppProps) {
       });
   }
 
-  /** When each row last had an interrupt sent from this picker: its half of
-   *  the double-tap guard (see {@link interruptSessions}). */
-  const interruptSentAt = new Map<string, number>();
-
   /**
    * `i`: stop the turn each target is running, through the daemon's
    * `POST /sessions/:id/interrupt`, which types the agent's own interrupt
@@ -2772,46 +2765,25 @@ export function App(props: AppProps) {
    * nothing.
    *
    * Rows that cannot or need not be interrupted are left out up front and
-   * named in the one toast the press ends in (see `interruptSkipReason`).
-   * A row sent an interrupt in the last {@link INTERRUPT_COOLDOWN_MS} is left
-   * out too: its status lags the key, so a double-tap would otherwise send a
-   * second key into the composer the first one just returned it to. The
-   * slot is taken before the request goes out, so it also covers a press
-   * while one is in flight. The daemon keeps the same guard for every
-   * client; this copy is what lets the toast say "just sent" without a round
-   * trip.
-   *
-   * `ensureSameServer()` runs before anything is sent, as on every path
-   * that acts on a pane by its `%N` id.
+   * counted in the one toast the press ends in (see `interruptSkipReason`).
+   * A double-tap is the daemon's to refuse: it tags each interrupted
+   * session, and its 429 reads here as "just sent". `ensureSameServer()`
+   * runs before anything is sent, as on every path that acts on a pane by
+   * its `%N` id.
    */
   function interruptSessions(targets: readonly EnrichedSession[]): void {
-    const now = Date.now();
-    for (const [id, at] of interruptSentAt) {
-      if (now - at >= INTERRUPT_COOLDOWN_MS) interruptSentAt.delete(id);
-    }
-    const skips: InterruptSkips = {};
-    const skip = (reason: InterruptSkip) => {
-      skips[reason] = (skips[reason] ?? 0) + 1;
-    };
+    const skips: InterruptSkip[] = [];
     const toSend: EnrichedSession[] = [];
     for (const session of targets) {
-      const reason =
-        interruptSkipReason(session) ??
-        (interruptSentAt.has(session.id) ? "just sent" : null);
-      if (reason) skip(reason);
+      const reason = interruptSkipReason(session);
+      if (reason) skips.push(reason);
       else toSend.push(session);
     }
-    const toast = (sent: number, durationMs: number) =>
-      store.actions.showFittedToast(
-        fitInterruptSummary(interruptSummary(sent, skips)),
-        durationMs,
-      );
     if (toSend.length === 0) {
-      toast(0, 3_000);
+      store.actions.showToast(interruptToast(0, skips), 3_000);
       return;
     }
     if (!ensureSameServer()) return;
-    for (const session of toSend) interruptSentAt.set(session.id, now);
 
     void Promise.all(
       toSend.map(async (session): Promise<string | null> => {
@@ -2825,22 +2797,21 @@ export function App(props: AppProps) {
             error?: string;
             reason?: string;
           } | null;
-          // A refusal that typed nothing frees the row for the next press.
-          if (body?.reason !== "cooldown") interruptSentAt.delete(session.id);
-          skip(interruptSkipFromRefusal(body?.reason));
+          skips.push(interruptSkipFromRefusal(body?.reason));
           return body?.error ?? response.statusText;
         } catch (err: unknown) {
-          interruptSentAt.delete(session.id);
-          skip("failed");
+          skips.push("failed");
           return errText(err);
         }
       }),
     ).then((errors) => {
       const sent = errors.filter((error) => error === null).length;
       // The one row's own words beat "1 failed" when that is all there was.
-      const lone = targets.length === 1 && skips.failed === 1 ? errors[0] : null;
-      if (lone) store.actions.showToast(`Interrupt failed: ${lone}`, 3_000);
-      else toast(sent, sent === targets.length ? 2_000 : 3_000);
+      const lone = targets.length === 1 && skips[0] === "failed";
+      store.actions.showToast(
+        lone ? `Interrupt failed: ${errors[0]}` : interruptToast(sent, skips),
+        sent === targets.length ? 2_000 : 3_000,
+      );
     });
   }
 

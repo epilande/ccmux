@@ -7,7 +7,6 @@ import {
   mock,
   beforeEach,
   spyOn,
-  setSystemTime,
 } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { createMockMouse, MouseButtons } from "@opentui/core/testing";
@@ -12496,10 +12495,6 @@ describe("App interrupt (i)", () => {
     await settle();
   }
 
-  afterEach(() => {
-    setSystemTime();
-  });
-
   it("interrupts the selected working row through the daemon", async () => {
     const { interrupted, restore } = withInterruptFetch();
     try {
@@ -12589,8 +12584,8 @@ describe("App interrupt (i)", () => {
       await press("a");
       await press("i");
       expect(interrupted).toEqual(["s1"]);
-      // Four reasons do not fit the card on one line, so it keeps the count.
-      expect(frame()).toContain(squish("Interrupted 1 · skipped 3"));
+      // Mixed reasons read as one count.
+      expect(frame()).toContain(squish("Interrupted 1 · 3 skipped"));
     } finally {
       restore();
     }
@@ -12640,41 +12635,7 @@ describe("App interrupt (i)", () => {
     }
   });
 
-  it("sends one interrupt for a double-tap, and says the second was just sent", async () => {
-    const { interrupted, restore } = withInterruptFetch();
-    try {
-      await renderBoard();
-      setup.mockInput.pressKey("i");
-      setup.mockInput.pressKey("i"); // before the first request resolves
-      await settle();
-      expect(interrupted).toEqual(["s1"]);
-      await press("i"); // after it resolved, still inside the cooldown
-      expect(interrupted).toEqual(["s1"]);
-      expect(frame()).toContain(squish("Nothing to interrupt (just sent)"));
-    } finally {
-      restore();
-    }
-  });
-
-  it("lets the same row be interrupted again once the cooldown has passed", async () => {
-    const { interrupted, restore } = withInterruptFetch();
-    try {
-      const start = new Date("2024-01-15T12:00:00Z");
-      setSystemTime(start);
-      await renderBoard();
-      await press("i");
-      setSystemTime(new Date(start.getTime() + 4_000));
-      await press("i");
-      expect(interrupted).toEqual(["s1"]);
-      setSystemTime(new Date(start.getTime() + 5_000));
-      await press("i");
-      expect(interrupted).toEqual(["s1", "s1"]);
-    } finally {
-      restore();
-    }
-  });
-
-  it("counts the daemon's cooldown refusal as just sent", async () => {
+  it("leaves a double-tap to the daemon, whose refusal reads as just sent", async () => {
     const { interrupted, restore } = withInterruptFetch(() => ({
       status: 429,
       body: { reason: "cooldown", error: "Session was just interrupted" },
@@ -12688,23 +12649,6 @@ describe("App interrupt (i)", () => {
       await press("i");
       expect(interrupted.sort()).toEqual(["s1", "s3"]);
       expect(frame()).toContain(squish("Nothing to interrupt (2 just sent)"));
-    } finally {
-      restore();
-    }
-  });
-
-  it("frees a row the daemon refused without typing, so the next press retries", async () => {
-    // The row went idle between the board's copy and the daemon's check.
-    const { interrupted, restore } = withInterruptFetch(() => ({
-      status: 409,
-      body: { reason: "not-working", error: "Session is idle" },
-    }));
-    try {
-      await renderBoard();
-      await press("i");
-      expect(frame()).toContain(squish("Nothing to interrupt (not working)"));
-      await press("i");
-      expect(interrupted).toEqual(["s1", "s1"]);
     } finally {
       restore();
     }
