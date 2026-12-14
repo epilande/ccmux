@@ -411,7 +411,7 @@ describe("rows redesign", () => {
             columns={{
               row1: {
                 left: ["index", "status", "project"],
-                right: ["window", "pr:short", "agent:short"],
+                right: ["pr:short", "agent:short", "window"],
               },
             }}
           />

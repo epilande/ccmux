@@ -706,7 +706,7 @@ describe("SessionItem sidebar mode", () => {
             columns={{
               row1: {
                 left: ["index", "status", "project"],
-                right: ["window", "pr:short", "agent:short"],
+                right: ["pr:short", "agent:short", "window"],
               },
             }}
           />
@@ -726,7 +726,7 @@ describe("SessionItem sidebar mode", () => {
     expect(windowSpan.attributes & TextAttributes.DIM).not.toBe(0);
     const { span: indexSpan } = spanStartOnLine0(spans, "1");
     expect(indexSpan.attributes & TextAttributes.DIM).toBe(0);
-    // On the right: after the project text ends, before the agent code.
+    // On the right: after the project text ends, and last, after the agent code.
     const { span: projectSpan, start: projectStart } = spanStartOnLine0(
       spans,
       "myapp",
@@ -735,7 +735,7 @@ describe("SessionItem sidebar mode", () => {
     expect(windowStart).toBeGreaterThanOrEqual(
       projectStart + projectSpan.width,
     );
-    expect(windowStart).toBeLessThan(agentStart);
+    expect(windowStart).toBeGreaterThan(agentStart);
   });
 
   it("renders the short PR label on row 1 in sidebar mode", async () => {

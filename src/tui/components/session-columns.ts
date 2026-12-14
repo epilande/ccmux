@@ -214,7 +214,7 @@ export const SIDEBAR_DEFAULT_COLUMNS: ColumnsConfig = {
     // prompts and branch names that otherwise fit get clipped. The
     // numeric sort stays on
     // either way; users who want the column add it under
-    // `sidebar.columns`, on the right side of the row.
+    // `sidebar.columns`, last on the right side of the row.
     left: ["index", "status", "project"],
     right: ["pr:short", "agent:short"],
   },

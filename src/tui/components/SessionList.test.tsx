@@ -486,7 +486,7 @@ describe("SessionList", () => {
       {
         row1: {
           left: ["index", "status", "project"],
-          right: ["window", "pr:short", "agent:short"],
+          right: ["pr:short", "agent:short", "window"],
         },
       },
       30,
@@ -496,6 +496,40 @@ describe("SessionList", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain(":100");
     expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("keeps :N in one column with and without a PR badge in the README order (pr, agent, window)", async () => {
+    // The sidebar sizes the `pr` cell to each row's own badge, so a right
+    // side cell placed before `pr` moves 3 columns between a row with
+    // `#25` and one without. With `window` last it cannot move.
+    const items: FlatItem[] = [
+      makeSessionItem("with-pr", "dev", {
+        tmuxTarget: "dev:3.0",
+        branchPRs: [{ id: "25", href: "https://github.com/x/y/pull/25" }],
+      }),
+      makeSessionItem("no-pr", "dev", { tmuxTarget: "dev:4.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      {
+        row1: {
+          left: ["index", "status", "project"],
+          right: ["pr:short", "agent:short", "window"],
+        },
+      },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    const withPr = rows.find((l) => l.includes(":3"))!;
+    const noPr = rows.find((l) => l.includes(":4"))!;
+    // The badge must actually render on one row and not the other, or
+    // equal columns would prove nothing.
+    expect(withPr).toContain("#25");
+    expect(noPr).not.toContain("#25");
+    expect(withPr.indexOf(":3")).toBe(noPr.indexOf(":4"));
   });
 
   it("renders a 4-digit window index in full through the list", async () => {
@@ -1414,7 +1448,10 @@ describe("SessionList column header", () => {
   it("stays off when not asked, in the sidebar, and below md", async () => {
     const off = await renderHeaderCase({ columnHeader: false });
     expect(off.some((l) => l.includes("version"))).toBe(false);
-    const sidebar = await renderHeaderCase({ columnHeader: true, sidebar: true });
+    const sidebar = await renderHeaderCase({
+      columnHeader: true,
+      sidebar: true,
+    });
     expect(sidebar.some((l) => l.includes("version"))).toBe(false);
     const narrow = await renderHeaderCase({ columnHeader: true, width: 79 });
     expect(narrow.some((l) => l.includes("version"))).toBe(false);
