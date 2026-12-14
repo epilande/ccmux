@@ -34,6 +34,22 @@ export function tmuxArgv(...args: string[]): string[] {
 }
 
 /**
+ * Join several tmux commands into the args of ONE invocation, separated by
+ * `;`. tmux parses any argument that ends in `;` as a separator, so such an
+ * argument is sent as `...\;`, which tmux turns back into the original value.
+ * tmux stops at the first command that fails, so a caller whose commands can
+ * miss their target passes `-q` on them.
+ */
+export function tmuxBatchArgs(commands: readonly string[][]): string[] {
+  return commands.flatMap((command, index) => [
+    ...(index === 0 ? [] : [";"]),
+    ...command.map((arg) =>
+      arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg,
+    ),
+  ]);
+}
+
+/**
  * Run a tmux command synchronously and return its stdout, or null on failure.
  *
  * Synchronous (unlike ccmux's other tmux queries) because the "osc"

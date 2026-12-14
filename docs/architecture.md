@@ -680,7 +680,7 @@ Checkout proof remains asymmetric: PRs match `headRefOid` to the local tip, neve
 | Agent-to-invoker dispatch                                                                                                                | `src/daemon/invokers/registry.ts`                   |
 | Claude interactive-tmux invoker                                                                                                          | `src/daemon/invokers/claude-invoker.ts`             |
 | Subprocess invoker (Codex/Cursor/etc.)                                                                                                   | `src/daemon/invokers/subprocess-invoker.ts`         |
-| Tmux status counts and window attention marks (default-on publishing, explicit opt-out, serialized writes; pauses without a server)      | `src/daemon/status-bar.ts`                          |
+| Tmux status counts and window attention marks (default-on publishing, explicit opt-out, one tmux call per pass; pauses without a server) | `src/daemon/status-bar.ts`                          |
 | Notification trigger engine (debounce, gating, payload build)                                                                            | `src/daemon/notifier.ts`                            |
 | Unread/read decided on status edges (finish-time focus lookup, stale-verdict guard)                                                      | `src/daemon/attention-transitions.ts`               |
 | Notification backend resolution + delivery (dependency-free)                                                                             | `src/lib/notify.ts`                                 |

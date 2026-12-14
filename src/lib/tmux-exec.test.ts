@@ -4,6 +4,7 @@ import { markDaemonProcess, resetTmuxSocketCache } from "./tmux-socket";
 import {
   tmuxArgv,
   tmuxArgvFor,
+  tmuxBatchArgs,
   tmuxShellPrefix,
   tmuxSocketArgs,
 } from "./tmux-exec";
@@ -148,6 +149,40 @@ describe("per-process rule reaches the builder", () => {
       "-L",
       "work",
       "list-panes",
+    ]);
+  });
+});
+
+describe("tmuxBatchArgs", () => {
+  it("joins commands with a lone ; between them", () => {
+    expect(
+      tmuxBatchArgs([
+        ["set-option", "-g", "@a", "1"],
+        ["set-option", "-qwu", "-t", "@1", "@b"],
+      ]),
+    ).toEqual([
+      "set-option", "-g", "@a", "1",
+      ";",
+      "set-option", "-qwu", "-t", "@1", "@b",
+    ]);
+  });
+
+  it("leaves a single command unchanged", () => {
+    expect(tmuxBatchArgs([["set-option", "-g", "@a", "x"]])).toEqual([
+      "set-option", "-g", "@a", "x",
+    ]);
+  });
+
+  // tmux strips a trailing `;` as a separator, and turns a `\` before it into
+  // the `;`: sending `...\;` reproduces any value that ends in `;`.
+  it.each([
+    ["x;", "x\\;"],
+    [";", "\\;"],
+    ["x\\;", "x\\\\;"],
+    ["a;b", "a;b"],
+  ])("escapes a trailing ; in %p as %p", (value, sent) => {
+    expect(tmuxBatchArgs([["set-option", "-g", "@a", value]])).toEqual([
+      "set-option", "-g", "@a", sent,
     ]);
   });
 });
