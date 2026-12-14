@@ -12,6 +12,10 @@ import {
   showsIdleClaudeComposer,
 } from "./pane-classify";
 import * as paneIo from "./pane-io";
+import {
+  OPENCODE_SIDEBAR_IDLE,
+  OPENCODE_SIDEBAR_WORKING,
+} from "./opencode-pane-test-captures";
 
 describe("classifyPaneTitle", () => {
   it("should detect working from braille spinner chars", () => {
@@ -963,6 +967,23 @@ describe("paneShowsTurnRunning", () => {
     expect(
       paneShowsTurnRunning("it shows esc interrupt while working\n> \n  ctrl+p commands", opencode),
     ).toBe(false);
+  });
+
+  // Captured from OpenCode 1.19.6 at 140 columns with its sidebar open: the
+  // sidebar's wrapped cwd:branch shares the composer edge's row. Missing the
+  // edge there made the answer's own `────` the last rule, the quoted control
+  // under it the footer, and the idle pane took the second Escape.
+  it("reads a wide OpenCode with its sidebar on the composer edge's row", () => {
+    const opencode = agent("opencode");
+    expect(paneShowsTurnRunning(OPENCODE_SIDEBAR_IDLE, opencode)).toBe(false);
+    expect(paneShowsTurnRunning(OPENCODE_SIDEBAR_WORKING, opencode)).toBe(true);
+    // Mid-turn with the sidebar's text on the edge row as well.
+    const edge = OPENCODE_SIDEBAR_WORKING.split("\n").find((line) => line.startsWith("  ╹▀"))!;
+    const workingSidebarOnEdge = OPENCODE_SIDEBAR_WORKING.replace(
+      edge,
+      `${edge}    for-the-sidebar-check`,
+    );
+    expect(paneShowsTurnRunning(workingSidebarOnEdge, opencode)).toBe(true);
   });
 
   it("reads Claude's footer after its INSERT prelude, or its spinner line", () => {

@@ -65,10 +65,18 @@ export const INTERRUPT_RESCAN_MS = 1_300;
 export const INTERRUPT_KEY_GAP_MS = 150;
 
 /** A full-width horizontal rule: the border a TUI draws around its composer.
- *  Box-drawing dashes only, so a prose line with a dash in it never counts:
+ *  Box-drawing dashes only, and nothing else on the line, so neither a prose
+ *  line with a dash in it nor an answer's own `────` beside a sidebar counts:
  *  Claude's `─` borders, and OpenCode's composer bottom edge (`╹▀▀▀…`, the
  *  same on 1.19.6, 2.0.21 and 2.5.1), under which it draws `esc interrupt`. */
 const RULE_LINE = /^\s*╹?(?:[─━]{8,}|▀{8,})\s*$/;
+
+/** OpenCode's composer bottom edge by its start alone: `╹`, a run of `▀`,
+ *  then a blank or the end. Past 120 columns OpenCode draws a sidebar on the
+ *  right, and a long cwd:branch wraps its last line onto the edge's own row,
+ *  which `RULE_LINE` then misses. A `╹▀` row is the edge whatever follows it;
+ *  a `─` rule with text after it stays a body line. */
+const OPENCODE_COMPOSER_EDGE = /^\s*╹▀{8,}(?:\s|$)/;
 
 /**
  * The lines of a capture a prelude's marker, or the running turn's
@@ -85,7 +93,9 @@ export function paneFooter(paneContent: string): string {
   const lines = paneContent.split("\n").filter((line) => line.trim() !== "");
   let lastRule = -1;
   for (const [index, line] of lines.entries()) {
-    if (RULE_LINE.test(line)) lastRule = index;
+    if (RULE_LINE.test(line) || OPENCODE_COMPOSER_EDGE.test(line)) {
+      lastRule = index;
+    }
   }
   const footer = lastRule === -1 ? lines.slice(-1) : lines.slice(lastRule + 1);
   return footer.join("\n").toLowerCase();

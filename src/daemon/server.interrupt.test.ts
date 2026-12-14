@@ -18,6 +18,7 @@ import type { AgentDef } from "../lib/agents";
 import { INTERRUPT_RESCAN_MS, INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 import type { SessionStatus, TmuxPane } from "../types/session";
 import type { KeySendOutcome } from "./pane-io";
+import { OPENCODE_SIDEBAR_IDLE } from "./opencode-pane-test-captures";
 
 type Internals = {
   handleInterruptSession(
@@ -598,6 +599,18 @@ describe("POST /sessions/:id/interrupt: between keys", () => {
     expect(manager.isInterruptPending("s1")).toBe(false);
     manager.updateSession("s1", { status: "idle" });
     expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("stops at a wide OpenCode gone idle with its sidebar on the composer edge's row", async () => {
+    // The captured idle screen: its answer has its own `────` rule and quotes
+    // `esc interrupt`, and the sidebar's text shares the edge's row.
+    const { interrupt, sent } = opencode(() => {}, OPENCODE_SIDEBAR_IDLE);
+
+    const { status, body } = await interrupt("s1");
+
+    expect(status).toBe(409);
+    expect(body.reason).toBe("not-working");
+    expect(sent.map((s) => s.key)).toEqual(["Escape"]);
   });
 
   it("reads the screen once more when the redraw trails the previous key", async () => {

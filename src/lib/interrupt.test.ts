@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { interruptKeySequence, parseInterruptSpec } from "./interrupt";
+import {
+  interruptKeySequence,
+  paneFooter,
+  parseInterruptSpec,
+} from "./interrupt";
 
 /** Claude's footer while working, with vim mode on and in INSERT. */
 const CLAUDE_INSERT_FOOTER = [
@@ -102,6 +106,49 @@ describe("interruptKeySequence", () => {
     const spec = { keys: ["Escape"] };
     interruptKeySequence(spec, "").push("Enter");
     expect(spec.keys).toEqual(["Escape"]);
+  });
+});
+
+describe("paneFooter", () => {
+  const EDGE = "  ╹" + "▀".repeat(60);
+
+  it("finds OpenCode's composer edge with its sidebar's text on the same row", () => {
+    // Past 120 columns OpenCode's sidebar can wrap a long cwd:branch onto
+    // the edge's own row.
+    const screen = [
+      "     ────────────────",
+      "     Press esc interrupt to stop a long run.",
+      "  ┃  Build · DeepSeek OpenCode          wrap:feature/a-long-branch-",
+      `${EDGE}    for-the-sidebar-check`,
+      "   /tmp/a-long-cwd   8.9K (4%) ctrl+p commands",
+      "   wrap                                • OpenCode 1.19.6",
+    ].join("\n");
+    expect(paneFooter(screen)).toBe(
+      "   /tmp/a-long-cwd   8.9k (4%) ctrl+p commands\n   wrap                                • opencode 1.19.6",
+    );
+  });
+
+  it("still finds the edge alone on its row", () => {
+    expect(paneFooter(`  ┃  prompt\n${EDGE}\n  ⬝⬝⬝ esc interrupt`)).toBe(
+      "  ⬝⬝⬝ esc interrupt",
+    );
+  });
+
+  it("does not take a dash rule with text after it for the composer border", () => {
+    // An answer's own `────` beside OpenCode's sidebar is a body line: with
+    // no composer edge in the capture, the footer is the last line, not the
+    // quote under that rule.
+    expect(
+      paneFooter(
+        "     ────────────────         Context\n     Press esc interrupt to stop.\n  ctrl+p commands",
+      ),
+    ).toBe("  ctrl+p commands");
+    // Nor a `▀` run that does not start with OpenCode's `╹`.
+    expect(
+      paneFooter(
+        `  ${"▀".repeat(20)}   sidebar\n     Press esc interrupt to stop.\n  ctrl+p commands`,
+      ),
+    ).toBe("  ctrl+p commands");
   });
 });
 
