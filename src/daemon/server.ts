@@ -4170,10 +4170,24 @@ export class DaemonServer {
       }
       const stopsTurn = index === keys.length - 1;
       if (stopsTurn) this.sessionManager.attributeInterrupt(sessionId);
-      // Target the stable `%N` id, as every send does.
-      const outcome = await sendKey(pane, key);
+      // Target the stable `%N` id, as every send does. The attribution is
+      // provisional until the send says what became of the key, and settled
+      // whatever happens, since the session holds its next drop to idle
+      // until then.
+      let outcome: KeySendOutcome = "unknown";
+      try {
+        outcome = await sendKey(pane, key);
+      } finally {
+        if (stopsTurn) {
+          this.sessionManager.settleInterruptDelivery(
+            sessionId,
+            outcome,
+            sent.length > 0,
+          );
+        }
+      }
       if (outcome !== "sent") {
-        if (outcome === "not-sent") {
+        if (outcome === "not-sent" && !stopsTurn) {
           this.sessionManager.withdrawInterrupt(sessionId, sent.length > 0);
         }
         this.requestScanSoon(INTERRUPT_RESCAN_MS);

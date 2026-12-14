@@ -149,6 +149,7 @@ describe("AttentionTransitions: interrupted turns", () => {
     h.sessionManager.updateSession(id, { status: "working" });
     h.sessionManager.markInterruptSending(id);
     h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
     h.sessionManager.updateSession(id, { status: "idle" });
     await flush();
 
@@ -167,6 +168,7 @@ describe("AttentionTransitions: interrupted turns", () => {
     h.sessionManager.updateSession(id, { status: "working" });
     h.sessionManager.markInterruptSending(id);
     h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
     h.sessionManager.updateSession(id, { status: "idle" });
     await flush();
 
@@ -181,6 +183,7 @@ describe("AttentionTransitions: interrupted turns", () => {
     h.sessionManager.updateSession(id, { status: "working" });
     h.sessionManager.markInterruptSending(id);
     h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
     h.sessionManager.updateSession(id, { status: "idle", turnCompleted: true });
     await flush();
 
@@ -195,6 +198,7 @@ describe("AttentionTransitions: interrupted turns", () => {
     h.sessionManager.updateSession(id, { status: "working" });
     h.sessionManager.markInterruptSending(id);
     h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
     h.sessionManager.updateSession(id, {
       lastUserInputAt: new Date(Date.now() + 1_000).toISOString(),
     });
@@ -215,6 +219,7 @@ describe("AttentionTransitions: interrupted turns", () => {
       h.sessionManager.updateSession(id, { status: "working" });
       h.sessionManager.markInterruptSending(id);
       h.sessionManager.attributeInterrupt(id);
+      h.sessionManager.settleInterruptDelivery(id, "sent", false);
       setSystemTime(new Date(start.getTime() + INTERRUPT_TAG_TTL_MS));
       h.sessionManager.updateSession(id, { status: "idle" });
       await flush();

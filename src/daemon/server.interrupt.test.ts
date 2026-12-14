@@ -435,6 +435,45 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
     expect((await interrupt("s1")).body.reason).toBe("cooldown");
   });
 
+  // The review's probe: the row idled while the stopping key was on its
+  // way, and tmux then said it never left. That idle is the turn's finish.
+  it("reads an idle that came in while a failed stopping key was on its way as a finish", async () => {
+    const { addSession, manager, interrupt, sendKeyToPane } = createServer();
+    addSession("s1", "claude", "working");
+    sendKeyToPane.mockImplementation(async () => {
+      manager.updateSession("s1", { status: "idle" });
+      return "not-sent";
+    });
+
+    expect((await interrupt("s1")).status).toBe(500);
+    expect(manager.getSession("s1")?.status).toBe("idle");
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  it("still reads an idle that came in while the stopping key landed as the stop", async () => {
+    const { addSession, manager, interrupt, sendKeyToPane } = createServer();
+    addSession("s1", "claude", "working");
+    sendKeyToPane.mockImplementation(async () => {
+      manager.updateSession("s1", { status: "idle" });
+      return "sent";
+    });
+
+    expect((await interrupt("s1")).status).toBe(200);
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+  });
+
+  it("releases what the session held when the send throws", async () => {
+    const { addSession, manager, interrupt, sendKeyToPane } = createServer();
+    addSession("s1", "claude", "working");
+    sendKeyToPane.mockImplementation(async () => {
+      manager.updateSession("s1", { status: "idle" });
+      throw new Error("spawn exploded");
+    });
+
+    await expect(interrupt("s1")).rejects.toThrow("spawn exploded");
+    expect(manager.getSession("s1")?.status).toBe("idle");
+  });
+
   it("is kept whole when a key's fate is unknown: it may have landed", async () => {
     const { addSession, manager, interrupt, requestScanSoon } = createServer({
       send: "unknown",

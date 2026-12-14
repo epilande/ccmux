@@ -1521,6 +1521,7 @@ describe("SessionManager interrupt tag", () => {
   function stop(manager: SessionManager, id = "s1") {
     manager.markInterruptSending(id);
     manager.attributeInterrupt(id);
+    manager.settleInterruptDelivery(id, "sent", false);
   }
   const at = (ms: number) => new Date(ms).toISOString();
 
@@ -1652,6 +1653,74 @@ describe("SessionManager interrupt tag", () => {
 
     expect(manager.getSession("s1")?.status).toBe("idle");
     expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  describe("while the stopping key is on its way", () => {
+    /** The route between typing the stopping key and hearing from tmux. */
+    function sending(manager: SessionManager) {
+      manager.markInterruptSending("s1");
+      manager.attributeInterrupt("s1");
+    }
+
+    // The review's probe: an idle edge while the send was pending took the
+    // attribution, and tmux then said the key never left.
+    it("holds a drop to idle, and reads it as a finish once the key turns out never to have left", () => {
+      const { manager } = setup();
+      const events: SessionEvent[] = [];
+      manager.on("change", (event: SessionEvent) => events.push(event));
+      sending(manager);
+
+      manager.updateSession("s1", { status: "idle" });
+      expect(manager.getSession("s1")?.status).toBe("working");
+      expect(events).toEqual([]);
+
+      manager.settleInterruptDelivery("s1", "not-sent", false);
+      expect(manager.getSession("s1")?.status).toBe("idle");
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+      expect(manager.isInterruptPending("s1")).toBe(false);
+      expect(events).toHaveLength(1);
+    });
+
+    it("reads a held drop as the stop once the key landed, or may have", () => {
+      for (const outcome of ["sent", "unknown"] as const) {
+        const { manager } = setup();
+        sending(manager);
+        manager.updateSession("s1", { status: "idle" });
+        manager.settleInterruptDelivery("s1", outcome, false);
+        expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+      }
+    });
+
+    it("applies what came after a held drop in the order it came", () => {
+      const { manager } = setup();
+      sending(manager);
+      manager.updateSession("s1", { status: "idle" });
+      manager.updateSession("s1", { gitBranch: "main" });
+      manager.updateSession("s1", { status: "working" });
+      expect(manager.getSession("s1")?.gitBranch ?? null).toBeNull();
+
+      manager.settleInterruptDelivery("s1", "sent", false);
+      const session = manager.getSession("s1");
+      expect(session?.status).toBe("working");
+      expect(session?.previousStatus).toBe("idle");
+      expect(session?.gitBranch).toBe("main");
+    });
+
+    it("holds nothing that is not a drop to idle", () => {
+      const { manager } = setup();
+      sending(manager);
+      manager.updateSession("s1", { status: "waiting", attentionType: "permission" });
+      expect(manager.getSession("s1")?.status).toBe("waiting");
+    });
+
+    it("forgets what it held with the session", () => {
+      const { manager } = setup();
+      sending(manager);
+      manager.updateSession("s1", { status: "idle" });
+      manager.removeSession("s1");
+      manager.settleInterruptDelivery("s1", "sent", false);
+      expect(manager.getSession("s1")).toBeUndefined();
+    });
   });
 
   it("lets the agent's own record of a normal finish outrank the tag", () => {

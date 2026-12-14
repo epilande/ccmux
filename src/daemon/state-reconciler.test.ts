@@ -3401,7 +3401,10 @@ describe("reconcileAll", () => {
         lastActivityAt: new Date(T0 - 1_000).toISOString(),
       });
       if (tag) manager.markInterruptSending(id);
-      if (tag === true) manager.attributeInterrupt(id);
+      if (tag === true) {
+        manager.attributeInterrupt(id);
+        manager.settleInterruptDelivery(id, "sent", false);
+      }
       clock += INTERRUPT_RESCAN_MS;
       const deps = makeDeps(manager, { now: () => clock });
       return { manager, id, deps, advance: (ms: number) => (clock += ms) };

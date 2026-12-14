@@ -16,6 +16,7 @@ import { deriveProject } from "./project-derivation";
 import { encodeProjectPath, findSoftEvictTargets } from "./binder/primitives";
 import { worktreeCheckoutRoot } from "../lib/worktree-paths";
 import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
+import type { KeySendOutcome } from "./pane-io";
 
 interface PaneTrackedSessionInput {
   agentType: string;
@@ -223,6 +224,10 @@ interface InterruptTag {
    *  the user's stop, not a finish. Without it the tag is only the guard
    *  against a second interrupt. */
   attributed: boolean;
+  /** The stopping key is on its way and tmux has not said whether it got
+   *  there. A drop to idle meanwhile is held until it does
+   *  (`settleInterruptDelivery`): a key that never left stopped nothing. */
+  deliveryPending?: boolean;
 }
 
 export interface SessionEvent {
@@ -263,6 +268,16 @@ export class SessionManager extends EventEmitter {
    * `endReason` it leaves.
    */
   private interruptTags: Map<string, InterruptTag> = new Map();
+
+  /**
+   * Updates held back while a session's stopping key is in flight, keyed by
+   * session id: the drop to idle that arrived first, and every update after
+   * it, in order. Whether that drop is the user's stop or a finish turns on
+   * whether the key got there, and the edge's effects (`endReason`, which
+   * the notifier and attention read as it is emitted) cannot be taken back.
+   * Held for one `tmux send-keys`, released by `settleInterruptDelivery`.
+   */
+  private heldUpdates: Map<string, Partial<SessionState>[]> = new Map();
 
   /** @param now The clock the interrupt tag's expiry reads. */
   constructor(private readonly now: () => number = Date.now) {
@@ -332,6 +347,7 @@ export class SessionManager extends EventEmitter {
     }
     // A replaced agent is not the turn an interrupt was sent to.
     this.interruptTags.delete(session.id);
+    this.heldUpdates.delete(session.id);
     if (session.endReason != null) {
       session.endReason = null;
       changed = true;
@@ -624,6 +640,13 @@ export class SessionManager extends EventEmitter {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
 
+    // Queued behind a held drop to idle, to keep the order they came in.
+    const held = this.heldUpdates.get(sessionId);
+    if (held) {
+      held.push(state);
+      return true;
+    }
+
     let changed = false;
 
     // A prompt sent after the tag was set starts a new turn, which the tag
@@ -642,6 +665,12 @@ export class SessionManager extends EventEmitter {
       const endsTurn =
         state.status === "idle" &&
         (session.status === "working" || session.status === "waiting");
+      // The stopping key is still on its way: hold the edge until tmux says
+      // whether it landed, rather than call it either way now.
+      if (endsTurn && this.liveInterruptTag(sessionId)?.deliveryPending) {
+        this.heldUpdates.set(sessionId, [state]);
+        return true;
+      }
       // An agent's own record that the turn finished normally (Claude's
       // `turn_duration`, Codex's `task_complete`) outranks the tag: the keys
       // went out, but the turn had ended on its own.
@@ -904,11 +933,39 @@ export class SessionManager extends EventEmitter {
    * arms its interrupt). Until the tag is consumed or expires, the
    * reconciler checks the pane without waiting out its 30s activity guard,
    * the daemon scans every `INTERRUPT_RESCAN_MS`, and the next drop to idle
-   * is stamped `endReason: "interrupted"`. A no-op without a live tag.
+   * is stamped `endReason: "interrupted"`. Provisional until the route calls
+   * {@link settleInterruptDelivery} with the key's send result: a drop to
+   * idle in between is held until then. A no-op without a live tag.
    */
   attributeInterrupt(sessionId: string): void {
     const tag = this.liveInterruptTag(sessionId);
-    if (tag) tag.attributed = true;
+    if (tag) {
+      tag.attributed = true;
+      tag.deliveryPending = true;
+    }
+  }
+
+  /**
+   * Settle the attribution {@link attributeInterrupt} made provisionally,
+   * once tmux says what became of the stopping key, then apply any updates
+   * held meanwhile. A key that got there, or may have (`unknown`), keeps it.
+   * One that definitely never left withdraws it (see
+   * {@link withdrawInterrupt}, with `keepGuard` true when an earlier key of
+   * the interrupt did land), so a drop to idle that came in while it was on
+   * its way is the finish it is.
+   */
+  settleInterruptDelivery(
+    sessionId: string,
+    outcome: KeySendOutcome,
+    keepGuard: boolean,
+  ): void {
+    const tag = this.interruptTags.get(sessionId);
+    if (tag) tag.deliveryPending = false;
+    if (outcome === "not-sent") this.withdrawInterrupt(sessionId, keepGuard);
+    const held = this.heldUpdates.get(sessionId);
+    if (!held) return;
+    this.heldUpdates.delete(sessionId);
+    for (const update of held) this.updateSession(sessionId, update);
   }
 
   /**
@@ -1178,6 +1235,7 @@ export class SessionManager extends EventEmitter {
     this.attentionRevisions.delete(sessionId);
     this.statusRevisions.delete(sessionId);
     this.interruptTags.delete(sessionId);
+    this.heldUpdates.delete(sessionId);
     if (existed) {
       this.emit("change", { type: "removed", sessionId } as SessionEvent);
     }

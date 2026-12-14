@@ -221,6 +221,7 @@ describe("Notifier: interrupted turns", () => {
     await tick();
     sessionManager.markInterruptSending(id);
     sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
     sessionManager.updateSession(id, { status: "idle" });
     // A later non-status update re-evaluates the same edge.
     sessionManager.updateSession(id, { gitBranch: "main" });
@@ -236,6 +237,7 @@ describe("Notifier: interrupted turns", () => {
     await tick();
     sessionManager.markInterruptSending(id);
     sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
     advance(INTERRUPT_TAG_TTL_MS);
     sessionManager.updateSession(id, { status: "idle" });
     await flush();
@@ -251,6 +253,7 @@ describe("Notifier: interrupted turns", () => {
     await tick();
     sessionManager.markInterruptSending(id);
     sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
     sessionManager.updateSession(id, { status: "idle" });
     sessionManager.updateSession(id, { status: "working" });
     sessionManager.updateSession(id, { status: "idle" });
@@ -280,6 +283,7 @@ describe("Notifier: interrupted turns", () => {
     await tick();
     sessionManager.markInterruptSending(id);
     sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
     sessionManager.updateSession(id, { status: "idle", turnCompleted: true });
     await flush();
 
@@ -296,6 +300,7 @@ describe("Notifier: interrupted turns", () => {
     await tick();
     sessionManager.markInterruptSending(id);
     sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
     advance(800);
     sessionManager.updateSession(id, {
       status: "working",
