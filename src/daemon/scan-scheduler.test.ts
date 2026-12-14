@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { MinIntervalGate, ScanScheduler } from "./scan-scheduler";
+import { ScanScheduler, SightingRuns } from "./scan-scheduler";
 
 /** A scheduler on a fake clock and timer list, with a scan the test can hold
  *  open to model one in flight. */
@@ -155,27 +155,54 @@ describe("ScanScheduler", () => {
   });
 });
 
-describe("MinIntervalGate", () => {
-  it("holds destructive cleanup to the 5s cadence while scans run every 1.3s", () => {
-    // A live pid process discovery misses once (macOS lsof) is proposed on
-    // one cleanup run and confirmed on the next: with interrupt-paced scans
-    // that next run must still be 5s away, not 1.3s.
+describe("SightingRuns", () => {
+  function runs() {
     let now = 0;
-    const gate = new MinIntervalGate(5_000, () => now);
-    const ran: number[] = [];
-    for (now = 0; now <= 11_700; now += 1_300) {
-      if (gate.tryRun()) ran.push(now);
+    const ledger = new SightingRuns(5_000, () => now);
+    return { ledger, at: (ms: number) => (now = ms) };
+  }
+
+  it("confirms a sighting only once its unbroken run spans the interval", () => {
+    // Scans every 1.3s while an interrupt is pending: the second sighting
+    // comes 1.3s after the first, and must not confirm a removal yet.
+    const { ledger, at } = runs();
+    const confirmedAt: number[] = [];
+    for (let t = 0; t <= 6_500; t += 1_300) {
+      at(t);
+      if (ledger.confirmable().has("remove:s1")) confirmedAt.push(t);
+      ledger.record(["remove:s1"]);
     }
-    expect(ran).toEqual([0, 5_200, 10_400]);
+    expect(confirmedAt).toEqual([5_200, 6_500]);
   });
 
-  it("runs on every scan at the normal cadence", () => {
-    let now = 0;
-    const gate = new MinIntervalGate(5_000, () => now);
-    const ran: number[] = [];
-    for (now = 0; now <= 20_000; now += 5_000) {
-      if (gate.tryRun()) ran.push(now);
+  it("confirms on the second sighting at the regular cadence", () => {
+    const { ledger, at } = runs();
+    ledger.record(["remove:s1"]);
+    at(5_000);
+    expect(ledger.confirmable()).toEqual(new Set(["remove:s1"]));
+  });
+
+  // The review's probe: two one-scan misses 5.2s apart, the pid seen on
+  // every scan between, removed a live session's marker while the cleanup
+  // ran only every 5s and so never saw it come back.
+  it("ends a run on any scan that does not see it, so two isolated misses never add up", () => {
+    const { ledger, at } = runs();
+    const seenOn = new Set([1_300, 2_600, 3_900]);
+    const confirmedAt: number[] = [];
+    for (let t = 0; t <= 5_200; t += 1_300) {
+      at(t);
+      if (ledger.confirmable().has("reap:s1")) confirmedAt.push(t);
+      ledger.record(seenOn.has(t) ? [] : ["reap:s1"]);
     }
-    expect(ran).toEqual([0, 5_000, 10_000, 15_000, 20_000]);
+    expect(confirmedAt).toEqual([]);
+  });
+
+  it("keeps each key's run separately", () => {
+    const { ledger, at } = runs();
+    ledger.record(["a"]);
+    at(3_000);
+    ledger.record(["a", "b"]);
+    at(5_000);
+    expect(ledger.confirmable()).toEqual(new Set(["a"]));
   });
 });

@@ -25,6 +25,9 @@ import {
 } from "./session-markers";
 import type { SessionPidMarker } from "./session-markers";
 import { ClaudeHookAdapter } from "./adapters/claude/hook-adapter";
+import { SightingRuns } from "./scan-scheduler";
+
+const { SCAN_INTERVAL_MS } = actualConfig;
 
 function makeMarker(
   overrides: Partial<SessionPidMarker> = {},
@@ -183,6 +186,42 @@ describe("session-markers", () => {
       // The proposal was dropped, so a later single miss starts over.
       expect(cleanup(new Set(), undefined, () => true)).toBe(0);
       expect(existsSync(join(testMarkersDir, "s1.json"))).toBe(true);
+    });
+
+    // Wired the way the daemon is (`index.ts`): the cleanup runs on every
+    // scan, and a reap needs a run of misses spanning the regular interval.
+    describe("with the daemon's SightingRuns", () => {
+      function scans() {
+        let now = 0;
+        const runs = new SightingRuns(SCAN_INTERVAL_MS, () => now);
+        return (at: number, activePids: Set<number>) => {
+          now = at;
+          const pending = runs.confirmable();
+          const cleaned = cleanupStaleMarkers(activePids, undefined, () => true, pending);
+          runs.record(pending);
+          return cleaned;
+        };
+      }
+
+      // The review's probe: misses at 0 and 5.2s, seen on every scan between.
+      it("keeps a marker whose pid was seen on the scans between two misses", () => {
+        writeMarker("s1", makeMarker({ pid: 100, session_id: "s1" }));
+        const scan = scans();
+        for (const at of [0, 1_300, 2_600, 3_900, 5_200]) {
+          scan(at, at === 0 || at === 5_200 ? new Set() : new Set([100]));
+        }
+        expect(existsSync(join(testMarkersDir, "s1.json"))).toBe(true);
+      });
+
+      it("reaps a dead pid only once its misses span the interval, however fast the scans", () => {
+        writeMarker("s1", makeMarker({ pid: 100, session_id: "s1" }));
+        const scan = scans();
+        for (const at of [0, 1_300, 2_600, 3_900]) {
+          expect(scan(at, new Set())).toBe(0);
+        }
+        expect(scan(5_200, new Set())).toBe(1);
+        expect(existsSync(join(testMarkersDir, "s1.json"))).toBe(false);
+      });
     });
 
     it("counts a re-exec under a new PID as its own first scan", () => {

@@ -90,28 +90,47 @@ export class ScanScheduler {
 }
 
 /**
- * Holds an action to one run per `intervalMs`, however often the scans that
- * reach it come. The daemon's destructive cleanup (stale sessions, dead
- * markers) confirms a removal on its second consecutive sighting, a hedge
- * sized for scans `SCAN_INTERVAL_MS` apart: a live pid that process
+ * Two-sighting hysteresis on a clock, for the daemon's destructive cleanup
+ * (stale sessions, dead markers). Both confirm a removal on a second sighting,
+ * a hedge sized for scans `SCAN_INTERVAL_MS` apart: a live pid that process
  * discovery misses for a moment (macOS lsof) is back by the next scan. A
  * pending interrupt's short scan interval would shrink that window to about
- * a second, so the cleanup runs through this gate and keeps its own cadence.
+ * a second, so a sighting confirms only once its run is `minSpanMs` old.
+ *
+ * A run is unbroken sightings on every scan. The cleanups still run on every
+ * scan, so a scan that sees the pid again ends the run at once; counting only
+ * the scans spaced `minSpanMs` apart would miss that recovery, and two
+ * one-scan misses 5s apart, with the pid seen on every scan between, would
+ * read as one dead process.
  */
-export class MinIntervalGate {
-  private lastRunAt = Number.NEGATIVE_INFINITY;
+export class SightingRuns {
+  /** Each key's first sighting in its current run. */
+  private readonly runStart = new Map<string, number>();
 
   constructor(
-    private readonly intervalMs: number,
+    private readonly minSpanMs: number,
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** True, counting this as a run, once `intervalMs` has passed since the
-   *  last counted run (and always the first time). */
-  tryRun(): boolean {
+  /** The keys a sighting on this scan may confirm: those whose run began at
+   *  least `minSpanMs` ago. */
+  confirmable(): Set<string> {
+    const cutoff = this.now() - this.minSpanMs;
+    const keys = new Set<string>();
+    for (const [key, startedAt] of this.runStart) {
+      if (startedAt <= cutoff) keys.add(key);
+    }
+    return keys;
+  }
+
+  /** Record this scan's unconfirmed sightings: a key seen again keeps its
+   *  run, a new one starts one, and any other ends its run (it recovered, or
+   *  was confirmed and acted on). */
+  record(sightings: Iterable<string>): void {
     const now = this.now();
-    if (now - this.lastRunAt < this.intervalMs) return false;
-    this.lastRunAt = now;
-    return true;
+    const next = new Map<string, number>();
+    for (const key of sightings) next.set(key, this.runStart.get(key) ?? now);
+    this.runStart.clear();
+    for (const [key, startedAt] of next) this.runStart.set(key, startedAt);
   }
 }
