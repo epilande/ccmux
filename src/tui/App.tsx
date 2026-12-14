@@ -2789,7 +2789,7 @@ export function App(props: AppProps) {
       toSend.map(async (session): Promise<string | null> => {
         try {
           const response = await fetch(
-            `${getDaemonUrl()}/sessions/${encodeURIComponent(session.id)}/interrupt`,
+            `${getDaemonUrl()}/sessions/${session.id}/interrupt`,
             { method: "POST" },
           );
           if (response.ok) return null;

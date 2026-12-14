@@ -42,6 +42,7 @@ describe("interruptSkipFromRefusal", () => {
     expect(interruptSkipFromRefusal("cooldown")).toBe("just sent");
     expect(interruptSkipFromRefusal("invoke")).toBe("invoke");
     expect(interruptSkipFromRefusal("no-pane")).toBe("no pane");
+    expect(interruptSkipFromRefusal("pane-in-mode")).toBe("scrolled");
     expect(interruptSkipFromRefusal("not-at-agent")).toBe("failed");
     expect(interruptSkipFromRefusal(undefined)).toBe("failed");
   });

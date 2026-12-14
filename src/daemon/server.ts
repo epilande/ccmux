@@ -24,6 +24,7 @@ import { findOrphanedTmuxServer } from "./orphaned-tmux-server";
 import {
   capturePane,
   getPaneCurrentCommand,
+  isPaneInMode,
   resolvePaneLocation,
   sendKeyToPane,
   sendLiteralToPane,
@@ -448,6 +449,9 @@ interface PaneSendDeps {
   /** Named-key send for `POST /sessions/:id/interrupt`. Optional for the
    *  same reason; the real `sendKeyToPane` is the fallback. */
   sendKeyToPane?: (paneId: string, key: string) => Promise<boolean>;
+  /** Copy-mode probe for the same route; the real `isPaneInMode` is the
+   *  fallback. */
+  isPaneInMode?: (paneId: string) => Promise<boolean>;
 }
 
 /** Runs one actionable-notification callback (constructed in `index.ts` with
@@ -3990,6 +3994,10 @@ export class DaemonServer {
           "not-at-agent",
           `Session is no longer at the agent (pane foreground is "${foreground ?? "unknown"}")`,
         );
+      }
+      // tmux, not the agent, takes keys sent to a pane in copy-mode.
+      if (await (this.paneSendDeps.isPaneInMode ?? isPaneInMode)(pane)) {
+        return refuse(409, "pane-in-mode", "Pane is in copy-mode");
       }
 
       const paneContent = spec.prelude

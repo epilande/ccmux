@@ -57,6 +57,7 @@ function createServer(
     foreground?: string | null;
     capture?: string;
     sendOk?: boolean;
+    inMode?: boolean;
   } = {},
 ) {
   const agents = options.agents ?? BUILTIN_AGENTS;
@@ -91,6 +92,7 @@ function createServer(
       getPaneCommand,
       capturePane,
       sendKeyToPane,
+      isPaneInMode: async () => options.inMode ?? false,
     },
     null,
     null,
@@ -399,6 +401,20 @@ describe("POST /sessions/:id/interrupt: the interrupt tag", () => {
     foreground = "claude";
     expect((await interrupt("s1")).status).toBe(200);
     expect(sent).toHaveLength(1);
+  });
+
+  it("refuses a pane in copy-mode, where tmux would swallow the keys", async () => {
+    const { addSession, manager, interrupt, sent } = createServer({
+      inMode: true,
+    });
+    addSession("s1", "claude", "working");
+
+    const { status, body } = await interrupt("s1");
+
+    expect(status).toBe(409);
+    expect(body.reason).toBe("pane-in-mode");
+    expect(sent).toHaveLength(0);
+    expect(manager.isInterruptPending("s1")).toBe(false);
   });
 });
 

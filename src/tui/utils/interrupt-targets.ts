@@ -4,13 +4,15 @@ import { bulkRestartable } from "./invoke-actions";
 /**
  * Why a row the picker's `i` was pointed at gets no interrupt. The first
  * three are read off the row before anything is sent; `just sent` is the
- * daemon's double-tap refusal, and `failed` is any other refusal.
+ * daemon's double-tap refusal, `scrolled` its refusal of a pane in
+ * copy-mode, and `failed` is any other refusal.
  */
 export type InterruptSkip =
   | "not working"
   | "invoke"
   | "no pane"
   | "just sent"
+  | "scrolled"
   | "failed";
 
 /**
@@ -38,6 +40,7 @@ const REFUSALS: Record<string, InterruptSkip> = {
   cooldown: "just sent",
   invoke: "invoke",
   "no-pane": "no pane",
+  "pane-in-mode": "scrolled",
 };
 
 /** How the daemon's refusal `reason` reads in the toast. */
