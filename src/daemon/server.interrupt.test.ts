@@ -41,6 +41,9 @@ const OPENCODE_WORKING = "  ⬝⬝⬝■■■■  esc interrupt";
 const OPENCODE_ARMED = "  ⬝⬝⬝■■■■  esc again to interrupt";
 /** Claude in vim INSERT mid-turn, and after the prelude Escape left it. */
 const CLAUDE_INSERT = "answer...\n────────────\n❯ \n────────────\n  -- INSERT -- ⏵⏵ auto mode on\n";
+/** Claude's idle composer in vim NORMAL mode, the turn's summary above it. */
+const CLAUDE_NORMAL_IDLE =
+  "answer.\n✻ Baked for 1s\n────────────\n❯ \n────────────\n  -- NORMAL -- ⏵⏵ auto mode on\n";
 const CLAUDE_NORMAL_WORKING =
   "answer...\n────────────\n❯ \n────────────\n  ⏵⏵ auto mode on · esc to interrupt\n";
 
@@ -627,6 +630,61 @@ describe("POST /sessions/:id/interrupt: between keys", () => {
     expect(attributedAt).toEqual([false]);
     manager.updateSession("s1", { status: "idle" });
     expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  /** A Claude row whose first request is cut short: its prelude Escape
+   *  leaves INSERT and the turn finishes on its own in the gap, while the
+   *  row keeps reading `working` (no record, the stale-pane check waits). */
+  async function cutShortClaude() {
+    const harness = createServer();
+    const { addSession, manager, interrupt, sent, capturePane } = harness;
+    addSession("s1", "claude", "working");
+    let screen = CLAUDE_INSERT;
+    capturePane.mockImplementation(async () => screen);
+    harness.sendKeyToPane.mockImplementation(async (paneId: string, key: string) => {
+      sent.push({ pane: paneId, key, at: performance.now() });
+      screen = CLAUDE_NORMAL_IDLE;
+      return "sent";
+    });
+    expect((await interrupt("s1")).body.reason).toBe("not-working");
+    expect(sent).toHaveLength(1);
+    expect(manager.getSession("s1")?.status).toBe("working");
+    return { ...harness, setScreen: (next: string) => (screen = next) };
+  }
+
+  // The review's trace: the retry 8s later typed Escape into the idle
+  // NORMAL-mode composer.
+  it("sends a retry on a cut-short turn nothing while the pane shows that turn over", async () => {
+    const { interrupt, sent, advance, requestScanSoon } = await cutShortClaude();
+    advance(8_000);
+
+    const { status, body } = await interrupt("s1");
+
+    expect(status).toBe(409);
+    expect(body.reason).toBe("not-working");
+    expect(sent).toHaveLength(1);
+    // Both refusals ask the row to catch up.
+    expect(requestScanSoon).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a retry on a cut-short turn through when the pane shows it still running", async () => {
+    const { interrupt, sent, setScreen } = await cutShortClaude();
+    setScreen(CLAUDE_NORMAL_WORKING);
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape"]);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("asks no pane evidence before the first key once the cut-short turn is gone", async () => {
+    // working -> idle -> working: a new turn, whose screen the first read
+    // need not prove (Claude in INSERT shows nothing while it streams).
+    const { manager, interrupt, sent, setScreen } = await cutShortClaude();
+    manager.updateSession("s1", { status: "idle" });
+    manager.updateSession("s1", { status: "working" });
+    setScreen(CLAUDE_NORMAL_IDLE);
+
+    expect((await interrupt("s1")).body.keys).toEqual(["Escape"]);
+    expect(sent).toHaveLength(2);
   });
 
   it("goes on the row alone for an agent with no working pane rule", async () => {

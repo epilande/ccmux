@@ -881,6 +881,13 @@ export class DaemonServer {
    *  (see {@link handleInterruptSession}): a second request for one of them
    *  is refused while the first is still awaiting tmux. */
   private interruptsInFlight = new Set<string>();
+  /** The turn of each session whose last interrupt was cut short between
+   *  its keys (see {@link deliverInterrupt}). Such a request drops its tag,
+   *  so nothing holds a retry back while the row still reads `working`, and
+   *  a stale row can read that way for a while: Claude's stale-pane check
+   *  waits out a 30s activity guard. A retry on the same turn therefore needs
+   *  the pane to show it running before its first key. */
+  private interruptsCutShort = new Map<string, InterruptTurn>();
   /** Asks the daemon's scan loop for a scan within `delayMs`
    *  (`ScanScheduler.requestSoon`). */
   private requestScanSoon: (delayMs: number) => void;
@@ -4047,7 +4054,10 @@ export class DaemonServer {
    * the turn (Claude's prelude Escape leaves vim INSERT, OpenCode's first
    * Escape arms its interrupt). A sequence cut short never attributes, so a
    * turn that finished on its own still notifies, and it drops the guard as
-   * well (409 `not-working`): nothing it sent stopped anything. A key that definitely
+   * well (409 `not-working`): nothing it sent stopped anything. Its turn is
+   * remembered, and a retry on that same turn needs fresh pane evidence
+   * before its FIRST key, since the row can go on reading `working` (Claude's
+   * stale-pane check waits out its 30s activity guard). A key that definitely
    * never left withdraws what it claimed: the attribution, and the whole tag
    * when nothing of this interrupt reached the pane. A key whose fate is
    * unknown keeps both.
@@ -4112,6 +4122,27 @@ export class DaemonServer {
       }
       return false;
     };
+    // A retry on a turn an earlier request cut short: that request found the
+    // turn over on the screen while the row still read `working`, and the row
+    // may not have caught up since. Its first key needs the screen too.
+    const cutShort = this.interruptsCutShort.get(sessionId);
+    if (cutShort) {
+      const current = this.sessionManager.getSession(sessionId);
+      const sameCutTurn =
+        cutShort.pane === pane &&
+        cutShort.statusRevision === turn.statusRevision &&
+        !(Date.parse(current?.lastUserInputAt ?? "") > cutShort.since);
+      if (!sameCutTurn) {
+        this.interruptsCutShort.delete(sessionId);
+      } else if (!(await stillRunning())) {
+        this.requestScanSoon(INTERRUPT_RESCAN_MS);
+        return refuse(
+          409,
+          "not-working",
+          "Session stopped working before the interrupt was sent",
+        );
+      }
+    }
     const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPaneOutcome;
     const sent: string[] = [];
     for (const [index, key] of keys.entries()) {
@@ -4124,8 +4155,12 @@ export class DaemonServer {
           // gave way to a new one), and the rest would hit the composer. The
           // keys that went out stopped nothing (Claude's prelude leaves vim
           // INSERT, OpenCode's first Escape only arms), so there is no stop
-          // to settle and the guard goes too: a retry is not held back.
+          // to settle and the guard goes too. A retry on this turn is not held
+          // back, but it must find the turn on the screen before its first
+          // key, and the scan asked for here lets the row catch up.
           this.sessionManager.withdrawInterrupt(sessionId, false);
+          this.rememberCutShort(sessionId, turn);
+          this.requestScanSoon(INTERRUPT_RESCAN_MS);
           return refuse(
             409,
             "not-working",
@@ -4147,8 +4182,18 @@ export class DaemonServer {
       sent.push(key);
     }
 
+    this.interruptsCutShort.delete(sessionId);
     this.requestScanSoon(INTERRUPT_RESCAN_MS);
     return Response.json({ success: true, keys: sent }, { headers });
+  }
+
+  /** Record a cut-short interrupt's turn, dropping records of sessions that
+   *  are gone (a stale one for a live session goes at its next lookup). */
+  private rememberCutShort(sessionId: string, turn: InterruptTurn): void {
+    for (const id of this.interruptsCutShort.keys()) {
+      if (!this.sessionManager.getSession(id)) this.interruptsCutShort.delete(id);
+    }
+    this.interruptsCutShort.set(sessionId, turn);
   }
 
   /**
