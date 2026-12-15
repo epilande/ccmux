@@ -277,6 +277,36 @@ function panelessGroupKey(session: EnrichedSession): string | null {
 }
 
 /**
+ * The tmux window index of a session, parsed from its target
+ * (`session:window.pane`, so `dev:2.0` gives 2). Null when the session has
+ * no target or the target carries no numeric window.
+ */
+export function tmuxWindowIndex(session: EnrichedSession): number | null {
+  const target = session.tmuxTarget ?? "";
+  const colonIdx = target.indexOf(":");
+  const dotIdx = target.indexOf(".", colonIdx + 1);
+  if (colonIdx <= 0 || dotIdx === -1) return null;
+  const raw = target.slice(colonIdx + 1, dotIdx);
+  // Only plain decimal digits: Number("") is 0, and Number("0x1") and
+  // Number("1e2") parse, so a bare Number check would accept malformed
+  // targets like "dev:.0" as window 0.
+  if (!/^\d+$/.test(raw)) return null;
+  return Number(raw);
+}
+
+/** Compare two sessions by window index: indexed rows first in numeric
+ *  order, rows with no parseable index last. Returns 0 when both sides tie,
+ *  so a stable sort keeps their prior order. */
+function compareWindowIndex(a: FilteredSession, b: FilteredSession): number {
+  const ai = tmuxWindowIndex(a.session);
+  const bi = tmuxWindowIndex(b.session);
+  if (ai === null && bi === null) return 0;
+  if (ai === null) return 1;
+  if (bi === null) return -1;
+  return ai - bi;
+}
+
+/**
  * The key a session derives for `groupBy` before any rename: its project,
  * directory, tmux session or window. Deliberately not exported: every
  * consumer goes through {@link groupKeyOf}, so a call site that forgets the
@@ -411,6 +441,7 @@ export function groupSessions(
   filtered: FilteredSession[],
   groupBy: GroupBy,
   aliases: GroupAliases,
+  preserveOrder = false,
 ): AliasedGroupEntry[] {
   const map = groupBy === "none" ? undefined : aliases[groupBy];
   const groups = new Map<
@@ -427,7 +458,14 @@ export function groupSessions(
   }
   return [...groups.entries()].map(([key, { members, raw }]) => ({
     key,
-    members,
+    // Numeric window order applies inside tmux session groups only: under
+    // project or directory grouping the same windows belong to different
+    // sessions, so sorting them would scramble the list. While searching,
+    // members keep their relevance order instead of being re-sorted.
+    members:
+      groupBy === "session" && !preserveOrder
+        ? [...members].sort(compareWindowIndex)
+        : members,
     rawKeys: [...raw].sort((a, b) => a.localeCompare(b)),
   }));
 }
@@ -524,7 +562,18 @@ export function buildFlatItems(
     attentionBand && fs.session.status === "waiting";
   const waiting = filtered
     .filter(inBand)
-    .sort((a, b) => waitingStartedAt(a) - waitingStartedAt(b));
+    // Waiting time first: the band is first-in-first-out by how long a
+    // session has waited. The window index only breaks ties, so a session
+    // waiting 2 seconds never jumps ahead of one waiting 30 minutes.
+    // The tie-break only applies when rows group by tmux session, the
+    // same gate as the group sort below: under project or directory
+    // grouping the same windows belong to different sessions, so sorting
+    // them would scramble the list.
+    .sort(
+      (a, b) =>
+        waitingStartedAt(a) - waitingStartedAt(b) ||
+        (groupBy === "session" ? compareWindowIndex(a, b) : 0),
+    );
   const rest = filtered.filter((fs) => !inBand(fs));
   const items: FlatItem[] = [];
   const hidden = attentionBand ? hiddenWaiting : 0;
@@ -568,7 +617,7 @@ export function buildFlatItems(
     ];
   }
   const sorted = sortGroups(
-    groupSessions(rest, groupBy, aliases),
+    groupSessions(rest, groupBy, aliases, isSearching),
     pinnedGroups,
     isSearching,
   );

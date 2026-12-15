@@ -250,6 +250,7 @@ async function renderList(
   selectedIndex = 0,
   columns?: import("../../lib/preferences").ColumnsConfig,
   width = 80,
+  sidebar = false,
 ) {
   const [tick] = createSignal(0);
   setup = await testRender(
@@ -260,6 +261,7 @@ async function renderList(
           selectedIndex={selectedIndex}
           previewWidth={30}
           columns={columns}
+          sidebar={sidebar}
         />
       </TickContext.Provider>
     ),
@@ -424,6 +426,182 @@ describe("SessionList", () => {
     // Both rows keep their full path:branch (no clipped mid-word).
     expect(frame).toContain("app-one:main");
     expect(frame).toContain("app-two:main");
+  });
+
+  it("keeps the status column aligned across rows with and without a tmux target", async () => {
+    // The row with no target renders a blank window cell instead of
+    // dropping the column, so the status dot sits at the same offset on
+    // both rows. Explicit columns: `window` is opt-in, not a sidebar
+    // default, so this test pins the field's blank cell, not the defaults.
+    const items: FlatItem[] = [
+      makeSessionItem("w1", "dev", { tmuxTarget: "dev:1.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: null }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("renders a 3-digit window index in full through the list", async () => {
+    const items: FlatItem[] = [
+      makeSessionItem("w100", "dev", { tmuxTarget: "dev:100.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    // The whole list widens the window column to 4, so 100 reads as `:100`,
+    // not clipped to `:10`, and the status dots still line up.
+    expect(rows[0]).toContain(":100");
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("renders a 3-digit window index in full on the right side", async () => {
+    // The right side budgets through the same resolved entry.width the
+    // left side does: entryRightWidth returns entry.width first, and
+    // SessionList pins it to 4 for a 3-digit window before rendering.
+    // A fallback of 3 here would clip `:100` to `:10`.
+    const items: FlatItem[] = [
+      makeSessionItem("w100", "dev", { tmuxTarget: "dev:100.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      {
+        row1: {
+          left: ["index", "status", "project"],
+          right: ["pr:short", "agent:short", "window"],
+        },
+      },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain(":100");
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("keeps :N in one column with and without a PR badge in the README order (pr, agent, window)", async () => {
+    // The sidebar sizes the `pr` cell to each row's own badge, so a right
+    // side cell placed before `pr` moves 3 columns between a row with
+    // `#25` and one without. With `window` last it cannot move.
+    const items: FlatItem[] = [
+      makeSessionItem("with-pr", "dev", {
+        tmuxTarget: "dev:3.0",
+        branchPRs: [{ id: "25", href: "https://github.com/x/y/pull/25" }],
+      }),
+      makeSessionItem("no-pr", "dev", { tmuxTarget: "dev:4.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      {
+        row1: {
+          left: ["index", "status", "project"],
+          right: ["pr:short", "agent:short", "window"],
+        },
+      },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    const withPr = rows.find((l) => l.includes(":3"))!;
+    const noPr = rows.find((l) => l.includes(":4"))!;
+    // The badge must actually render on one row and not the other, or
+    // equal columns would prove nothing.
+    expect(withPr).toContain("#25");
+    expect(noPr).not.toContain("#25");
+    expect(withPr.indexOf(":3")).toBe(noPr.indexOf(":4"));
+  });
+
+  it("renders a 4-digit window index in full through the list", async () => {
+    const items: FlatItem[] = [
+      makeSessionItem("w1234", "dev", { tmuxTarget: "dev:1234.0" }),
+      makeSessionItem("w2", "dev", { tmuxTarget: "dev:2.0" }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
+    const rows = frame.split("\n").filter((l) => l.includes("●"));
+    expect(rows).toHaveLength(2);
+    // `:1234` needs 5 columns. A width capped at 4 cannot show it whole.
+    expect(rows[0]).toContain(":1234");
+    expect(rows[0]!.indexOf("●")).toBe(rows[1]!.indexOf("●"));
+  });
+
+  it("keeps the window column at 4 with a 3-digit window inside a collapsed group", async () => {
+    // The collapsed group's members are not visible rows, but they still
+    // count for the column width: otherwise the column would jump from 3
+    // to 4 when the group expands.
+    const items: FlatItem[] = [
+      {
+        type: "header",
+        groupKey: "dev",
+        label: "dev",
+        count: 2,
+        collapsed: true,
+        members: [
+          {
+            session: mockEnrichedSession({
+              id: "w100",
+              tmuxTarget: "dev:100.0",
+            }),
+            highlights: null,
+          },
+          {
+            session: mockEnrichedSession({
+              id: "w2",
+              tmuxTarget: "dev:2.0",
+            }),
+            highlights: null,
+          },
+        ],
+      },
+      makeSessionItem("w1", "other", {
+        tmuxTarget: "other:1.0",
+        cwd: "/code/solo",
+      }),
+    ];
+    const frame = await renderList(
+      items,
+      0,
+      // Explicit columns: `window` is opt-in, not a sidebar default.
+      { row1: { left: ["index", "window", "status", "project"] } },
+      30,
+      true,
+    );
+    // The collapsed header also draws a status dot, so pick out the
+    // visible session row by its project name.
+    const rows = frame
+      .split("\n")
+      .filter((l) => l.includes("●") && l.includes("solo"));
+    expect(rows).toHaveLength(1);
+    // The visible row's window column is 4 wide, so its status dot sits
+    // one column further right than with a 3-wide column.
+    expect(rows[0]!.indexOf("●")).toBe(8);
   });
 
   it("lets an unlabeled row's prompt extend into the label's space", async () => {
@@ -1270,7 +1448,10 @@ describe("SessionList column header", () => {
   it("stays off when not asked, in the sidebar, and below md", async () => {
     const off = await renderHeaderCase({ columnHeader: false });
     expect(off.some((l) => l.includes("version"))).toBe(false);
-    const sidebar = await renderHeaderCase({ columnHeader: true, sidebar: true });
+    const sidebar = await renderHeaderCase({
+      columnHeader: true,
+      sidebar: true,
+    });
     expect(sidebar.some((l) => l.includes("version"))).toBe(false);
     const narrow = await renderHeaderCase({ columnHeader: true, width: 79 });
     expect(narrow.some((l) => l.includes("version"))).toBe(false);
