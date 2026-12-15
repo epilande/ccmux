@@ -3822,6 +3822,45 @@ describe("store", () => {
       expect(s1ItemAfter).toBe(s1ItemBefore);
     });
 
+    it("reuses a header item until its own fields or members change", () => {
+      const store = createTUIStore({ sidebar: true, groupBy: "project" });
+      store.actions.setSessions([
+        createMockSession({ id: "s1", project: "alpha", status: "idle" }),
+        createMockSession({ id: "s2", project: "beta", status: "idle" }),
+        createMockSession({ id: "s3", project: "beta", status: "idle" }),
+      ]);
+      const header = (key: string) =>
+        store
+          .flatItems()
+          .find((i) => i.type === "header" && i.groupKey === key);
+      const alpha = header("alpha");
+      const beta = header("beta");
+      expect(alpha).toBeDefined();
+
+      // A status flip in beta reruns flatItems but changes neither header.
+      store.actions.updateSession(
+        createMockSession({ id: "s2", project: "beta", status: "working" }),
+      );
+      expect(header("alpha")).toBe(alpha);
+      expect(header("beta")).toBe(beta);
+
+      // A collapse is the header's own field: a new object.
+      store.actions.toggleGroupCollapse("beta");
+      expect(header("beta")).not.toBe(beta);
+      expect(header("alpha")).toBe(alpha);
+
+      // A new member changes the header's count and members.
+      store.actions.addSession(
+        createMockSession({ id: "s4", project: "alpha", status: "idle" }),
+      );
+      expect(header("alpha")).not.toBe(alpha);
+      const grown = header("alpha");
+      expect(
+        grown?.type === "header" &&
+          grown.members.map((m) => m.session.id).sort(),
+      ).toEqual(["s1", "s4"]);
+    });
+
     it("selectFlatItem selects by item identity even if list indices shifted", () => {
       const store = createTUIStore({ sidebar: true, groupBy: "none" });
       store.actions.setSessions([
