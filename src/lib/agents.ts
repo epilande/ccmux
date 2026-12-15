@@ -1,4 +1,5 @@
 import { MARKERS_DIR } from "./config";
+import { parseInterruptSpec, type InterruptSpec } from "./interrupt";
 import type {
   AgentConfig,
   Preferences,
@@ -160,6 +161,20 @@ export interface AgentDef {
    * in ccmux.json. Per-agent findings live in `docs/agent-adapters.md`.
    */
   modelFlag?: string;
+  /**
+   * The keys that interrupt this agent's turn in progress, typed into its pane
+   * by `POST /sessions/:id/interrupt` (the picker's `i`) and only while the
+   * row is `working`. See {@link InterruptSpec} for the shape and the prelude.
+   *
+   * Undefined means "this agent's interrupt has not been verified", and the
+   * route refuses it. There is no safe default: Escape and Ctrl+C each
+   * interrupt some agents and do nothing (or arm an exit) in others, and
+   * OpenCode needs Escape twice. The evidence behind each built-in's keys (a
+   * live turn for most, the agent's own keybinding table or working footer
+   * where no live run was possible) is in
+   * `docs/agent-adapters.md#interrupting-a-turn`.
+   */
+  interrupt?: InterruptSpec;
   /**
    * argv to stop a paneless background session (`trackingMode: "background"`)
    * given its daemon-short id. Only meaningful for agents with a background
@@ -459,6 +474,12 @@ function mergeAgentConfig(base: AgentDef, override: AgentConfig): AgentDef {
   if (override.modelFlag !== undefined) {
     merged.modelFlag = override.modelFlag;
   }
+  if (override.interrupt !== undefined) {
+    merged.interrupt = parseInterruptSpec(
+      override.interrupt,
+      `agents.${base.name}.interrupt`,
+    );
+  }
   if (override.sessionFilePattern !== undefined) {
     merged.sessionFilePattern = parseRegex(
       override.sessionFilePattern,
@@ -625,6 +646,17 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // by default, use -p/--print for non-interactive output" (claude --help).
     promptCommand: "{bin} '{prompt}'",
     modelFlag: "--model",
+    // Escape interrupts (`esc to interrupt`), verified on Claude Code
+    // 2.1.346, from vim NORMAL mode too. In INSERT the first Escape only
+    // leaves the mode (the footer swaps `-- INSERT --` for `esc to
+    // interrupt`) and the turn runs on, so the prelude sends one more Escape
+    // there; Escape, 150ms, Escape was verified to interrupt from INSERT. Not Ctrl+C, which
+    // would need no prelude: at an idle composer it arms an exit, where a
+    // stray Escape costs at most a draft.
+    interrupt: {
+      keys: ["Escape"],
+      prelude: { whenPaneShows: "-- INSERT --", keys: ["Escape"] },
+    },
     // `--fork-session` resumes the transcript into a NEW session id rather
     // than appending to the source, so the original keeps its history and can
     // carry on being used. Verified against a live original, including one
@@ -808,6 +840,11 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // prompt. (`opencode run` is the non-interactive one.)
     promptCommand: "{bin} --prompt '{prompt}'",
     modelFlag: "--model",
+    // Escape TWICE: the first only arms the interrupt (the footer reads `esc
+    // again to interrupt`, and stays armed for seconds), the second ends the
+    // turn (`· interrupted`). Verified on 1.19.6, 2.0.21 and 2.5.1. The keys go
+    // INTERRUPT_KEY_GAP_MS apart; back to back they can read as one press.
+    interrupt: { keys: ["Escape", "Escape"] },
     // OpenCode's permission dialog is a horizontal option row
     // (`Allow once  Allow always  Reject`) navigated with Left/Right arrows;
     // Enter confirms the highlighted option. Verified e2e on OpenCode 1.18.3:
@@ -958,6 +995,9 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // session"; `codex exec` is the non-interactive subcommand.
     promptCommand: "{bin} '{prompt}'",
     modelFlag: "--model",
+    // Escape (`esc to interrupt`): "Conversation interrupted", verified on
+    // codex-cli 0.167.0. Ctrl+C also stops a turn but arms a quit at idle.
+    interrupt: { keys: ["Escape"] },
     sessionFilePattern: CODEX_SESSION_FILE_PATTERN,
     // The marker, not the pane, decides when a Codex permission wait ends:
     // no hook fires on resolution, so the log adapter infers it and the pane
@@ -1147,6 +1187,10 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // the agent"; -p/--print is the non-interactive mode.
     promptCommand: "{bin} '{prompt}'",
     modelFlag: "--model",
+    // Ctrl+C: the composer's hint while a turn runs is `ctrl+c to stop`
+    // (still the shipped string in 2026.12.10), and the deny note above
+    // verified that it interrupts the turn on 2026.07.01.
+    interrupt: { keys: ["C-c"] },
     // `cursor` on PATH is the IDE GUI launcher (Cursor.app/.../bin/code);
     // the CLI agent ships as `cursor-agent`.
     executable: "cursor-agent",
@@ -1249,6 +1293,9 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // initial prompt interactively and continue the session".
     promptCommand: "{bin} -i '{prompt}'",
     modelFlag: "--model",
+    // Escape (`esc to cancel`): "Interrupted · What should Antigravity CLI do
+    // instead?", verified on agy 1.5.30.
+    interrupt: { keys: ["Escape"] },
     executable: "agy",
     invokeMode: {
       args: ["agy", "-p", "{prompt}"],
@@ -1270,6 +1317,9 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // cannot be flipped by a future default change.
     promptCommand: "{bin} -i '{prompt}'",
     modelFlag: "--model",
+    // Escape, from the working footer (`esc to cancel` / `esc to interrupt`,
+    // see terminalRules). Not verified against a live turn.
+    interrupt: { keys: ["Escape"] },
     commandPatterns: [
       /(?:^|\s)(?:npx|npm\s+exec)\s+@google\/gemini-cli(?:\s|$)/i,
       /\/\.bin\/gemini(?:\s|$)/i,
@@ -1416,6 +1466,9 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // (process and exit) / omp -p \"...\"".
     promptCommand: "{bin} '{prompt}'",
     modelFlag: "--model",
+    // Escape: omp's `app.interrupt` keybinding defaults to `escape` (19.6.0),
+    // and its working label carries the `⟦esc⟧` hint.
+    interrupt: { keys: ["Escape"] },
     // omp writes its JSONL transcript to
     // ~/.omp/agent/sessions/<encoded-cwd>/<ts>_<uuidv7>.jsonl, the same
     // filename shape as pi's, so the pattern is reused verbatim. ccmux does
@@ -1510,6 +1563,10 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // (process and exit) / pi -p \"...\"". pi has NO --prompt flag at all.
     promptCommand: "{bin} '{prompt}'",
     modelFlag: "--model",
+    // Escape: pi's `app.interrupt` ("Cancel / abort") defaults to `escape`
+    // (docs/keybindings.md, 1.10.0). Ctrl+C is `app.clear`, which exits on a
+    // second press.
+    interrupt: { keys: ["Escape"] },
     // pi writes its JSONL transcript to
     // ~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<uuidv7>.jsonl. ccmux does
     // not parse it in v1 (pi closes the file after each append, so the lsof
@@ -1624,6 +1681,11 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // non-interactive scripting mode.
     promptCommand: "{bin} -i '{prompt}'",
     modelFlag: "--model",
+    // Ctrl+C: "Operation cancelled by user", verified on Copilot CLI
+    // 1.0.125, whose working footer now reads `ctrl+c interrupt`. Escape
+    // does NOT stop that version's turn. An idle Ctrl+C arms `ctrl+c again to
+    // exit`, which is what the route's working gate and interrupt tag are for.
+    interrupt: { keys: ["C-c"] },
     // Copilot holds `session-state/<uuid>/session.db` open (lsof-discoverable),
     // so the no-hooks path can recover the native session id from it.
     sessionFilePattern: COPILOT_SESSION_FILE_PATTERN,
@@ -1714,6 +1776,9 @@ export function getAgents(preferences?: Preferences): AgentDef[] {
       promptCommand: override.promptCommand,
       forkCommand: override.forkCommand,
       modelFlag: override.modelFlag,
+      interrupt: override.interrupt
+        ? parseInterruptSpec(override.interrupt, `agents.${name}.interrupt`)
+        : undefined,
       sessionFilePattern: override.sessionFilePattern
         ? parseRegex(
             override.sessionFilePattern,

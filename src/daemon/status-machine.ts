@@ -389,6 +389,29 @@ function processUserEntry(
     return { ...currentState, cwd, project, version, gitBranch };
   }
 
+  // An interrupt ends the turn the way `turn_duration` does, and nothing
+  // else would say so: Claude fires no Stop hook for it, and the entry is a
+  // text array the branch below would read as tool results resuming the
+  // turn. Without this the row stays `working` until the stale-pane check
+  // catches up, which lets the picker's `i` send a second key into the
+  // composer the first one returned it to.
+  if (kind === "interrupt") {
+    return {
+      ...currentState,
+      status: "idle",
+      attentionType: null,
+      pendingTool: null,
+      pendingToolIds: undefined,
+      pendingTaskIds: undefined,
+      hasActiveSubagent: false,
+      cwd,
+      project,
+      version,
+      gitBranch,
+      lastActivityAt: entry.timestamp,
+    };
+  }
+
   // When user provides input after ExitPlanMode, exit plan mode
   const inPlanMode =
     kind !== "injected" && currentState.pendingTool === "ExitPlanMode"

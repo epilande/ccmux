@@ -78,6 +78,23 @@ export async function getPaneCurrentCommand(
 }
 
 /**
+ * Whether a tmux pane is in a mode (copy-mode, scrolled up), where tmux
+ * itself takes the keys sent to it. False on failure, like the probe above.
+ */
+export async function isPaneInMode(paneId: string): Promise<boolean> {
+  try {
+    const proc = Bun.spawn(
+      tmuxArgv("display-message", "-p", "-t", paneId, "#{pane_in_mode}"),
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const output = (await new Response(proc.stdout).text()).trim();
+    return (await proc.exited) === 0 && output === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Resolve the window (`@7`) and session (`$3`) containing a pane, and
  * thereby whether the pane exists at all. Needed by `POST /spawn`, which
  * gets a pane id from the caller but cannot hand one to `new-window`

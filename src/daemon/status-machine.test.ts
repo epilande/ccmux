@@ -528,6 +528,117 @@ describe("status-machine", () => {
   // Claude Code writes one transcript entry per content block, and each one
   // already carries the message's final stop_reason. In real transcripts the
   // thinking and text entries below share one `message.id`.
+  describe("Claude's interrupt record", () => {
+    // Shapes from a Claude Code 2.1.346 transcript: Escape mid-turn writes a
+    // text-array user entry, and no Stop hook or system entry follows it.
+    const prompt = parseLine({
+      type: "user",
+      uuid: "u1",
+      parentUuid: null,
+      timestamp: "2024-01-15T12:00:00Z",
+      message: { role: "user", content: "Write an essay on tea" },
+    });
+    const streaming = parseLine({
+      type: "assistant",
+      uuid: "a1",
+      parentUuid: "u1",
+      timestamp: "2024-01-15T12:00:05Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "# A History of Tea" }],
+        stop_reason: null,
+      },
+    });
+    const interrupt = (text: string, timestamp = "2024-01-15T12:00:09Z") =>
+      parseLine({
+        type: "user",
+        uuid: `i-${timestamp}`,
+        parentUuid: "a1",
+        timestamp,
+        message: { role: "user", content: [{ type: "text", text }] },
+      });
+
+    it("ends the turn on an interrupt mid-answer", () => {
+      expect(deriveStateFromEntries([prompt, streaming]).status).toBe(
+        "working",
+      );
+      const state = deriveStateFromEntries([
+        prompt,
+        streaming,
+        interrupt("[Request interrupted by user]"),
+      ]);
+      expect(state.status).toBe("idle");
+      expect(state.lastActivityAt).toBe("2024-01-15T12:00:09Z");
+      // Not the user's words: the prompt list and input time stay put.
+      expect(state.lastPrompt).toBe("Write an essay on tea");
+      expect(state.lastUserInputAt).toBe("2024-01-15T12:00:00Z");
+    });
+
+    it("ends the turn and clears the pending tool on an escaped tool call", () => {
+      const toolUse = parseLine({
+        type: "assistant",
+        uuid: "a2",
+        parentUuid: "u1",
+        timestamp: "2024-01-15T12:00:06Z",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: "Bash",
+              input: { command: "sleep 60" },
+            },
+          ],
+          stop_reason: "tool_use",
+        },
+      });
+      const rejected = parseLine({
+        type: "user",
+        uuid: "r1",
+        parentUuid: "a2",
+        timestamp: "2024-01-15T12:00:08Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_1",
+              content: "The user doesn't want to proceed with this tool use.",
+              is_error: true,
+            },
+          ],
+        },
+      });
+      const state = deriveStateFromEntries([
+        prompt,
+        toolUse,
+        rejected,
+        interrupt("[Request interrupted by user for tool use]"),
+      ]);
+      expect(state.status).toBe("idle");
+      expect(state.pendingTool).toBeNull();
+      expect(state.pendingToolIds).toBeUndefined();
+    });
+
+    it("works again on the next prompt", () => {
+      const next = parseLine({
+        type: "user",
+        uuid: "u2",
+        parentUuid: null,
+        timestamp: "2024-01-15T12:00:20Z",
+        message: { role: "user", content: "Shorter, please" },
+      });
+      const state = deriveStateFromEntries([
+        prompt,
+        streaming,
+        interrupt("[Request interrupted by user]"),
+        next,
+      ]);
+      expect(state.status).toBe("working");
+    });
+  });
+
   describe("thinking-only terminal entries", () => {
     const prompt: UserLogEntry = {
       type: "user",

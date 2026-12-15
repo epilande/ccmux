@@ -126,6 +126,33 @@ describe("classifyAttentionEdge", () => {
     expect(classifyAttentionEdge(null, "idle")).toBeNull();
     expect(classifyAttentionEdge("idle", "idle")).toBeNull();
   });
+
+  it("reads a turn ccmux was asked to stop as interrupted, not finished", () => {
+    expect(classifyAttentionEdge("working", "idle", "interrupted")).toBe(
+      "interrupted",
+    );
+    expect(classifyAttentionEdge("waiting", "idle", "interrupted")).toBe(
+      "interrupted",
+    );
+  });
+
+  it("never marks an interrupted turn unread, and clears the last one's mark", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    await h.turn(id);
+    expect(h.attention(id)).toBe("unread");
+    const lookups = h.lookups;
+
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptRequested(id);
+    h.sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.attention(id)).toBeNull();
+    expect(h.lookups).toBe(lookups);
+    h.transitions.stop();
+  });
 });
 
 describe("AttentionTransitions", () => {

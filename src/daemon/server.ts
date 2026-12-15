@@ -18,12 +18,15 @@ import {
 } from "../lib/worktree-layout";
 import { listTmuxClientTtys } from "../lib/tmux-client";
 import { tmuxArgv } from "../lib/tmux-exec";
+import { INTERRUPT_KEY_GAP_MS, interruptKeySequence } from "../lib/interrupt";
 import { attemptedTmuxSocketPath } from "../lib/tmux-socket";
 import { findOrphanedTmuxServer } from "./orphaned-tmux-server";
 import {
   capturePane,
   getPaneCurrentCommand,
+  isPaneInMode,
   resolvePaneLocation,
+  sendKeyToPane,
   sendLiteralToPane,
   sendPromptToPane,
 } from "./pane-io";
@@ -443,6 +446,12 @@ interface PaneSendDeps {
    *  reason as `getPaneCommand`: every injection site that predates it still
    *  type-checks, and the real `capturePane` is the fallback. */
   capturePane?: (paneId: string, lines?: number) => Promise<string>;
+  /** Named-key send for `POST /sessions/:id/interrupt`. Optional for the
+   *  same reason; the real `sendKeyToPane` is the fallback. */
+  sendKeyToPane?: (paneId: string, key: string) => Promise<boolean>;
+  /** Copy-mode probe for the same route; the real `isPaneInMode` is the
+   *  fallback. */
+  isPaneInMode?: (paneId: string) => Promise<boolean>;
 }
 
 /** Runs one actionable-notification callback (constructed in `index.ts` with
@@ -851,6 +860,9 @@ export class DaemonServer {
   private invocationManager: InvocationManager;
   private getHookAdapter: (agentName: string) => HookAdapter | null;
   private paneSendDeps: PaneSendDeps;
+  /** Sessions with an interrupt request between its gates and its last key
+   *  (see {@link handleInterruptSession}). */
+  private interruptsInFlight = new Set<string>();
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -2031,6 +2043,15 @@ export class DaemonServer {
     ) {
       const sessionId = path.slice("/sessions/".length, -"/restart".length);
       return await this.handleRestartSession(sessionId, corsHeaders);
+    }
+
+    if (
+      path.startsWith("/sessions/") &&
+      path.endsWith("/interrupt") &&
+      req.method === "POST"
+    ) {
+      const sessionId = path.slice("/sessions/".length, -"/interrupt".length);
+      return await this.handleInterruptSession(sessionId, corsHeaders);
     }
 
     if (
@@ -3891,6 +3912,135 @@ export class DaemonServer {
       { success: true, killed, failed, cancelledInvocations },
       { headers },
     );
+  }
+
+  /**
+   * `POST /sessions/:id/interrupt`: stop the turn a session is running by
+   * typing its agent's interrupt keys (`AgentDef.interrupt`) into its pane,
+   * the picker's `i`. It never ends the session.
+   *
+   * Every refusal is checked here, against the daemon's own state, rather
+   * than trusted from the caller, whose copy of the row can be a beat old:
+   *
+   * - An invoke-driven row is refused, never cancelled: a one-shot's run is
+   *   unwound through `POST /invoke/:id/cancel`, which `x` already offers.
+   * - A row with no pane (background, subprocess invoke) has nowhere to type.
+   * - Only a `working` row takes the keys. Escape on a `waiting` row is a
+   *   permission Deny, and on an idle one it clears a draft or arms rewind;
+   *   Ctrl+C at idle arms an exit.
+   * - A second interrupt is refused (429) while the first is in flight, and
+   *   then while its interrupt tag is live (`markInterruptRequested`): a key
+   *   that lands does not flip the row to idle until the agent's next marker,
+   *   log line or scan, so a double-tap would pass the gate above and land on
+   *   the composer. The in-flight slot is taken BEFORE any await, so two
+   *   requests racing in cannot both pass.
+   * - A pane whose foreground is no longer the agent (a shell, an editor)
+   *   gets nothing, the same fail-closed check every send runs.
+   */
+  private async handleInterruptSession(
+    sessionId: string,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    const refuse = (status: number, reason: string, error: string) =>
+      Response.json({ error, reason }, { status, headers });
+
+    const session = this.sessionManager.getSession(sessionId);
+    if (!session) return refuse(404, "not-found", "Session not found");
+    // Derived the way enrichment derives it (the pane's tmux session name):
+    // the stored row is deliberately invocation-unaware.
+    if (originInvocationIdFromSessionName(this.paneOf(session)?.sessionName)) {
+      return refuse(
+        409,
+        "invoke",
+        "Session is an invocation; cancel it instead of interrupting",
+      );
+    }
+    const pane = session.trackingMode === "background" ? null : session.tmuxPane;
+    if (!pane) {
+      return refuse(400, "no-pane", "Session has no associated tmux pane");
+    }
+    if (session.status !== "working") {
+      return refuse(
+        409,
+        "not-working",
+        `Session is ${session.status}; only a working session is interrupted`,
+      );
+    }
+    const spec = this.getAgentByType(session.agentType)?.interrupt;
+    if (!spec || spec.keys.length === 0) {
+      return refuse(
+        400,
+        "no-interrupt-key",
+        `No interrupt key is configured for ${session.agentType}`,
+      );
+    }
+
+    if (
+      this.interruptsInFlight.has(sessionId) ||
+      this.sessionManager.isInterruptPending(sessionId)
+    ) {
+      return refuse(429, "cooldown", "Session was just interrupted");
+    }
+
+    this.interruptsInFlight.add(sessionId);
+    try {
+      const { live, foreground } = await checkForegroundLiveness(
+        pane,
+        this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand,
+      );
+      if (!live) {
+        return refuse(
+          409,
+          "not-at-agent",
+          `Session is no longer at the agent (pane foreground is "${foreground ?? "unknown"}")`,
+        );
+      }
+      // tmux, not the agent, takes keys sent to a pane in copy-mode.
+      if (await (this.paneSendDeps.isPaneInMode ?? isPaneInMode)(pane)) {
+        return refuse(409, "pane-in-mode", "Pane is in copy-mode");
+      }
+
+      const paneContent = spec.prelude
+        ? await (this.paneSendDeps.capturePane ?? capturePane)(pane, 20)
+        : "";
+      const keys = interruptKeySequence(spec, paneContent);
+      // Every await takes a beat, and a turn that ended meanwhile must not
+      // get a key meant for it, so the row is re-read before EACH key,
+      // including the later keys of a sequence (OpenCode's second Escape,
+      // the Escape after Claude's INSERT prelude).
+      const stillWorking = () => {
+        const current = this.sessionManager.getSession(sessionId);
+        return current?.status === "working" && current.tmuxPane === pane;
+      };
+      if (!stillWorking()) {
+        return refuse(
+          409,
+          "not-working",
+          "Session stopped working before the interrupt was sent",
+        );
+      }
+
+      // The tag makes the row's next drop to idle the stop the user asked
+      // for, and lifts Claude's 30s stale-pane guard. It stays when a send
+      // fails: an earlier key may already have landed.
+      this.sessionManager.markInterruptRequested(sessionId);
+      const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPane;
+      const sent: string[] = [];
+      for (const key of keys) {
+        if (sent.length > 0) {
+          await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+          if (!stillWorking()) break;
+        }
+        // Target the stable `%N` id, as every send does.
+        if (!(await sendKey(pane, key))) {
+          return refuse(500, "send-failed", `tmux send-keys ${key} failed`);
+        }
+        sent.push(key);
+      }
+      return Response.json({ success: true, keys: sent }, { headers });
+    } finally {
+      this.interruptsInFlight.delete(sessionId);
+    }
   }
 
   /**

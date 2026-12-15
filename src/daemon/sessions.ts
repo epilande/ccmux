@@ -15,6 +15,7 @@ import { getSessionPidMarker } from "./session-markers";
 import { deriveProject } from "./project-derivation";
 import { encodeProjectPath, findSoftEvictTargets } from "./binder/primitives";
 import { worktreeCheckoutRoot } from "../lib/worktree-paths";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 
 interface PaneTrackedSessionInput {
   agentType: string;
@@ -273,6 +274,19 @@ export class SessionManager extends EventEmitter {
   private statusRevisions: Map<string, number> = new Map();
 
   /**
+   * When ccmux last typed interrupt keys into each session (the interrupt
+   * tag), keyed by session id and live for {@link INTERRUPT_TAG_TTL_MS}. The
+   * session's next drop to idle consumes it and is stamped
+   * `endReason: "interrupted"`.
+   */
+  private interruptRequestedAt: Map<string, number> = new Map();
+
+  /** @param now The clock the interrupt tag's expiry reads. */
+  constructor(private readonly now: () => number = Date.now) {
+    super();
+  }
+
+  /**
    * Clear a pane-tracked session's per-run enrichment (status, activity,
    * log path, optionally native id). Used when the underlying process
    * changes so the row does not carry the previous run's identity — for
@@ -297,6 +311,12 @@ export class SessionManager extends EventEmitter {
     // of the previous run still being decided without reading as one.
     if (session.status !== "idle" || session.statusChangedAt !== null) {
       this.bumpStatusRevision(session.id);
+    }
+    // A replaced agent is not the turn an interrupt was sent to.
+    this.interruptRequestedAt.delete(session.id);
+    if (session.endReason != null) {
+      session.endReason = null;
+      changed = true;
     }
     if (session.status !== "idle") {
       session.status = "idle";
@@ -591,6 +611,12 @@ export class SessionManager extends EventEmitter {
     const statusChanged =
       state.status !== undefined && state.status !== session.status;
     if (statusChanged) {
+      const endsTurn =
+        state.status === "idle" &&
+        (session.status === "working" || session.status === "waiting");
+      const interrupted = endsTurn && this.isInterruptPending(sessionId);
+      if (endsTurn) this.interruptRequestedAt.delete(sessionId);
+      session.endReason = interrupted ? "interrupted" : null;
       session.previousStatus = session.status;
       session.statusChangedAt = new Date().toISOString();
       session.status = state.status!;
@@ -821,6 +847,26 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
+   * Tag a session as just sent its agent's interrupt keys (the interrupt
+   * route calls this right before the first key). Until a drop to idle
+   * consumes it or {@link INTERRUPT_TAG_TTL_MS} passes, the route refuses a
+   * second interrupt, Claude's stale-pane check skips its 30s activity guard,
+   * and that drop to idle is stamped `endReason: "interrupted"`. Emits
+   * nothing.
+   */
+  markInterruptRequested(sessionId: string): void {
+    if (this.sessions.has(sessionId)) {
+      this.interruptRequestedAt.set(sessionId, this.now());
+    }
+  }
+
+  /** Whether a session holds a live interrupt tag. */
+  isInterruptPending(sessionId: string): boolean {
+    const at = this.interruptRequestedAt.get(sessionId);
+    return at !== undefined && this.now() - at < INTERRUPT_TAG_TTL_MS;
+  }
+
+  /**
    * Mark a session as seen by the user (unread -> read).
    */
   markSeen(sessionId: string): boolean {
@@ -1015,6 +1061,7 @@ export class SessionManager extends EventEmitter {
     const existed = this.sessions.delete(sessionId);
     this.attentionRevisions.delete(sessionId);
     this.statusRevisions.delete(sessionId);
+    this.interruptRequestedAt.delete(sessionId);
     if (existed) {
       this.emit("change", { type: "removed", sessionId } as SessionEvent);
     }

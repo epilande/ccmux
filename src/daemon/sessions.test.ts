@@ -16,6 +16,7 @@ import { decodeProjectPath } from "./parser";
 import { encodeProjectPath } from "./binder/primitives";
 import type { Session } from "../types/session";
 import type { SessionPidMarker } from "./session-markers";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 
 const mockSession: Session = {
   id: "test-session-id",
@@ -1503,5 +1504,60 @@ describe("updateSession cwd drift", () => {
 
     expect(manager.getSession("sess-156")?.cwd).toBe(real);
     expect(manager.getSession("sess-156")?.project).toBe("add-tags");
+  });
+});
+
+describe("SessionManager interrupt tag", () => {
+  function setup() {
+    let now = 1_000_000;
+    const manager = new SessionManager(() => now);
+    manager.createSession("s1", "/tmp/s1.jsonl", "codex");
+    manager.updateSession("s1", { status: "working" });
+    return { manager, advance: (ms: number) => (now += ms) };
+  }
+  const endReason = (manager: SessionManager) =>
+    manager.getSession("s1")?.endReason ?? null;
+
+  it("stamps the next drop to idle as interrupted, consuming the tag", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    expect(manager.isInterruptPending("s1")).toBe(true);
+
+    manager.updateSession("s1", { status: "idle" });
+    expect(endReason(manager)).toBe("interrupted");
+    expect(manager.isInterruptPending("s1")).toBe(false);
+
+    // A non-status update keeps it; the next status edge clears it.
+    manager.updateSession("s1", { gitBranch: "main" });
+    expect(endReason(manager)).toBe("interrupted");
+    manager.updateSession("s1", { status: "working" });
+    expect(endReason(manager)).toBeNull();
+  });
+
+  it("survives a working -> waiting swap and reads the later idle as interrupted", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    manager.updateSession("s1", { status: "waiting" });
+    expect(endReason(manager)).toBeNull();
+
+    manager.updateSession("s1", { status: "idle" });
+    expect(endReason(manager)).toBe("interrupted");
+  });
+
+  it("reads a drop to idle after the tag expired as a natural finish", () => {
+    const { manager, advance } = setup();
+    manager.markInterruptRequested("s1");
+    advance(INTERRUPT_TAG_TTL_MS);
+
+    expect(manager.isInterruptPending("s1")).toBe(false);
+    manager.updateSession("s1", { status: "idle" });
+    expect(endReason(manager)).toBeNull();
+  });
+
+  it("drops the tag with the session", () => {
+    const { manager } = setup();
+    manager.markInterruptRequested("s1");
+    manager.removeSession("s1");
+    expect(manager.isInterruptPending("s1")).toBe(false);
   });
 });

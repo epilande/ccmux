@@ -181,6 +181,45 @@ describe("decideNotification", () => {
       expect(decideNotification(prev, next, eventType)).toBe(expected);
     });
   }
+
+  it("a turn the user interrupted through ccmux is not a finish", () => {
+    for (const prev of ["working", "waiting"] as const) {
+      expect(
+        decideNotification(prev, "idle", "updated", "interrupted"),
+      ).toBeNull();
+    }
+  });
+});
+
+describe("Notifier: interrupted turns", () => {
+  it("skips Finished for an interrupted turn, and notifies the next one", async () => {
+    const h = createHarness();
+    const notifier = new Notifier(h.deps);
+    notifier.start();
+    h.advanceTime(PAST_GRACE_WINDOW);
+    // A codex row: the tag is agent-agnostic.
+    const { id } = h.sessionManager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%1",
+      cwd: "/tmp/myapp",
+      pid: 1,
+    });
+    h.sessionManager.setLogPath(id, "/tmp/myapp/log.jsonl");
+    h.sessionManager.updateSession(id, { status: "working" });
+    await tick();
+    h.sessionManager.markInterruptRequested(id);
+    h.sessionManager.updateSession(id, { status: "idle" });
+    // A later non-status update re-evaluates the same edge.
+    h.sessionManager.updateSession(id, { gitBranch: "main" });
+    await flush();
+    expect(h.scheduled.length).toBe(0);
+
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+    expect(h.scheduled.length).toBe(1);
+    notifier.stop();
+  });
 });
 
 describe("Notifier", () => {
