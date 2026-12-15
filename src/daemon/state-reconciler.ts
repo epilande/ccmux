@@ -43,6 +43,13 @@ export interface ReconcilerDeps {
       sessionId: string,
       state: "unread" | "read" | null,
     ): boolean;
+    /**
+     * Whether ccmux typed the key that stops the session's turn moments
+     * ago (`SessionManager.isInterruptAttributed`). Lifts the Claude arms' 30s
+     * activity guard, so a turn stopped before it wrote a transcript record
+     * idles on the next pane check. Optional: absent reads as never.
+     */
+    isInterruptAttributed?(sessionId: string): boolean;
   };
   watcher: { isRecentlyProcessed(sessionId: string): boolean };
   hookManager: {
@@ -726,7 +733,14 @@ async function resolveNativeClaudeStates(
     if (session.status !== "working") continue;
     if (session.subagents.length > 0) continue;
 
-    if (session.lastActivityAt) {
+    // The activity guard waits out a turn that is merely quiet. A turn ccmux
+    // just interrupted is not quiet, it is over, and an Escape before Claude
+    // wrote anything leaves no transcript record to say so: without the
+    // bypass the row reads `working` for the rest of the 30s.
+    if (
+      session.lastActivityAt &&
+      !deps.sessionManager.isInterruptAttributed?.(session.id)
+    ) {
       const lastActivityMs = new Date(session.lastActivityAt).getTime();
       if (now - lastActivityMs <= PANE_IDLE_THRESHOLD_MS) continue;
     }
@@ -889,9 +903,12 @@ async function reconcilePaneTrackedClaudeSession(
     }
   }
 
+  // Lifted for a row ccmux just interrupted, for the reason the native
+  // stale-pane loop lifts it: only the pane shows that the keys landed.
   if (
     session.lastActivityAt &&
-    now - lastActivityMs <= PANE_IDLE_THRESHOLD_MS
+    now - lastActivityMs <= PANE_IDLE_THRESHOLD_MS &&
+    !deps.sessionManager.isInterruptAttributed?.(session.id)
   ) {
     return;
   }

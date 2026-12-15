@@ -15,6 +15,8 @@ import {
   DAEMON_PORT,
   resolveClaudeProjectDirs,
 } from "../lib/config";
+import { INTERRUPT_RESCAN_MS } from "../lib/interrupt";
+import { ScanScheduler, SightingRuns } from "./scan-scheduler";
 import { readFirstLine } from "./parser";
 import { reconcileSessionMarkerLinks } from "./adapters/link";
 import {
@@ -190,7 +192,19 @@ export class Daemon {
   private logWatchers: Map<string, LogWatcher> = new Map();
   private server: DaemonServer;
   private agents: AgentDef[] = [];
-  private scanInterval: Timer | null = null;
+  /** The periodic scan loop. Scans every `SCAN_INTERVAL_MS`, or every
+   *  `INTERRUPT_RESCAN_MS` while an interrupt's stop is awaited, so a turn
+   *  stopped through `i` settles in about a second (see
+   *  `INTERRUPT_TAG_TTL_MS`). */
+  private scanScheduler = new ScanScheduler({
+    scan: () => this.scan(),
+    nextDelayMs: () =>
+      this.sessionManager.hasAttributedInterrupts()
+        ? INTERRUPT_RESCAN_MS
+        : SCAN_INTERVAL_MS,
+  });
+  /** Keeps the destructive cleanup on the `SCAN_INTERVAL_MS` cadence its
+   *  two-scan hedge is sized for, when an interrupt speeds the scans up. */
   private running = false;
   /** Consecutive-scan-failure tracker; drives the degraded/recovered banner
    *  and health snapshot. */
@@ -217,12 +231,12 @@ export class Daemon {
    * later (e.g. if `paneCache` empties when all panes close). */
   private bootPanesSnapshot: Promise<TmuxPane[]> | null = null;
   private bootTreeSnapshot: Promise<ProcessTree> | null = null;
-  /** Unconfirmed destructive-cleanup proposals carried between scans — the
-   * two-scan hysteresis state for `cleanupStaleSessions`. */
-  private stalePending: ReadonlySet<string> = new Set();
-  /** The same hysteresis state for `cleanupStaleMarkers`' PID-liveness check.
-   * Owned here and updated in place by each call. */
-  private markerPidReapPending = new Set<string>();
+  /** Unconfirmed destructive-cleanup proposals carried between scans: the
+   * two-sighting hysteresis state for `cleanupStaleSessions`, which confirms
+   * one only once its run of sightings spans `SCAN_INTERVAL_MS`. */
+  private staleSightings = new SightingRuns(SCAN_INTERVAL_MS);
+  /** The same for `cleanupStaleMarkers`' PID-liveness check. */
+  private markerPidSightings = new SightingRuns(SCAN_INTERVAL_MS);
   private invocationManager: InvocationManager;
   /** Created in start() only when `backgroundAgents !== false`; null = the
    * feature is gated off (no watchers, no resync, zero overhead). */
@@ -317,6 +331,7 @@ export class Daemon {
       (input) => this.runNotificationAction(input),
       (sessionId) => this.notifyRetract(sessionId),
       () => this.scanHealth.snapshot(),
+      (delayMs) => this.scanScheduler.requestSoon(delayMs),
     );
 
     this.hookManager.setContext({
@@ -529,13 +544,7 @@ export class Daemon {
     await this.scan();
 
     // Start periodic scan after initial scan completes
-    const scheduleScan = () => {
-      this.scanInterval = setTimeout(async () => {
-        await this.scan();
-        if (this.running) scheduleScan();
-      }, SCAN_INTERVAL_MS);
-    };
-    scheduleScan();
+    this.scanScheduler.start(SCAN_INTERVAL_MS);
 
     // Set up signal handlers
     this.setupSignalHandlers();
@@ -555,10 +564,7 @@ export class Daemon {
 
     console.log("Stopping daemon...");
 
-    if (this.scanInterval) {
-      clearTimeout(this.scanInterval);
-      this.scanInterval = null;
-    }
+    this.scanScheduler.stop();
 
     await Promise.all(this.claudeWatchers().map((w) => w.stop()));
     await this.codexWatcher.stop();
@@ -623,11 +629,17 @@ export class Daemon {
         processTree,
       );
       matchSessionsToPanes(this.sessionManager, processes, panes, processTree);
-      this.stalePending = cleanupStaleSessions(
-        this.sessionManager,
-        processes,
-        panes,
-        this.stalePending,
+      // Both cleanups confirm a removal on a second sighting, and only once
+      // its run spans the regular scan interval (`SightingRuns`): every scan
+      // records what recovered, and none brought forward by an interrupt
+      // confirms a removal early.
+      this.staleSightings.record(
+        cleanupStaleSessions(
+          this.sessionManager,
+          processes,
+          panes,
+          this.staleSightings.confirmable(),
+        ),
       );
       this.sessionManager.dedupe();
 
@@ -647,6 +659,8 @@ export class Daemon {
       // marker this scan already knows is dead must not win a link and
       // route enrichment at a pane for one more cycle.
       const cleanupStartNs = DaemonPerf.markerCleanupStart();
+      // Updated in place to this scan's unconfirmed sightings.
+      const markerPidSightings = this.markerPidSightings.confirmable();
       cleanupStaleMarkers(
         activePids,
         activeTtys,
@@ -654,8 +668,9 @@ export class Daemon {
           this.hookManager
             .getAdapter(marker.agent_type)
             ?.isSessionStillLive(marker) ?? true,
-        this.markerPidReapPending,
+        markerPidSightings,
       );
+      this.markerPidSightings.record(markerPidSightings);
       DaemonPerf.markerCleanupEnd(cleanupStartNs);
 
       await this.runLinkPasses(processes, panes, processStartTimeByPid);

@@ -88,6 +88,10 @@ import type { SessionPidMarker } from "./session-markers";
 import { SessionManager } from "./sessions";
 import { evaluateCascade } from "./cascade-evaluator";
 import { PANE_IDLE_THRESHOLD_MS } from "../lib/config";
+import { INTERRUPT_RESCAN_MS, INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
+import { Notifier } from "./notifier";
+import { AttentionTransitions } from "./attention-transitions";
+import { AttentionTracker } from "./attention-tracker";
 import { applyEntriesToState } from "./status-machine";
 import type { LogEntry } from "../types";
 
@@ -3374,6 +3378,195 @@ describe("reconcileAll", () => {
       const session = sessionManager.getSession(id)!;
       expect(session.status).toBe("working");
       expect(paneInspected).toBe(false);
+    });
+  });
+
+  describe("interrupted turns: the 30s activity guard is lifted", () => {
+    // An Escape before Claude wrote anything leaves no transcript record, so
+    // only the pane says the turn is over. The submit was a second ago, well
+    // inside the guard that would otherwise skip the pane until 30s.
+    const T0 = new Date("2024-01-15T12:00:00Z").getTime();
+
+    function tagged(
+      trackingMode: "native" | "pane",
+      tag: boolean | "guard-only" = true,
+    ) {
+      let clock = T0;
+      const manager = new SessionManager(() => clock);
+      const id = makeSession(manager, {
+        trackingMode,
+        status: "working",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: new Date(T0 - 1_000).toISOString(),
+      });
+      if (tag) manager.markInterruptSending(id);
+      if (tag === true) {
+        manager.attributeInterrupt(id);
+        manager.settleInterruptDelivery(id, "sent", false);
+      }
+      clock += INTERRUPT_RESCAN_MS;
+      const deps = makeDeps(manager, { now: () => clock });
+      return { manager, id, deps, advance: (ms: number) => (clock += ms) };
+    }
+
+    const snapshot = () =>
+      makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] });
+
+    it("idles a tagged native row whose pane is back at the composer", async () => {
+      const { manager, id, deps } = tagged("native");
+      await reconcileAll(deps, snapshot());
+      expect(manager.getSession(id)!.status).toBe("idle");
+      expect(manager.getSession(id)!.endReason).toBe("interrupted");
+    });
+
+    it("leaves a tagged native row working while the pane still shows the spinner", async () => {
+      mockDetectPaneState = async () => ({
+        state: "working",
+        attentionType: null,
+        pendingTool: null,
+      });
+      const { manager, id, deps } = tagged("native");
+      await reconcileAll(deps, snapshot());
+      expect(manager.getSession(id)!.status).toBe("working");
+    });
+
+    it("keeps the guard for an untagged row", async () => {
+      let inspected = false;
+      mockDetectPaneState = async () => {
+        inspected = true;
+        return { state: "active", attentionType: null, pendingTool: null };
+      };
+      const { manager, id, deps } = tagged("native", false);
+      await reconcileAll(deps, snapshot());
+      expect(manager.getSession(id)!.status).toBe("working");
+      expect(inspected).toBe(false);
+    });
+
+    it("keeps the guard while only the duplicate guard is set (the stopping key never went out)", async () => {
+      let inspected = false;
+      mockDetectPaneState = async () => {
+        inspected = true;
+        return { state: "active", attentionType: null, pendingTool: null };
+      };
+      const { manager, id, deps } = tagged("native", "guard-only");
+      await reconcileAll(deps, snapshot());
+      expect(manager.getSession(id)!.status).toBe("working");
+      expect(inspected).toBe(false);
+      expect(deps.sessionManager.isInterruptAttributed?.(id)).toBe(false);
+    });
+
+    it("keeps the guard once the tag has expired", async () => {
+      let inspected = false;
+      mockDetectPaneState = async () => {
+        inspected = true;
+        return { state: "active", attentionType: null, pendingTool: null };
+      };
+      const { manager, id, deps, advance } = tagged("native");
+      // Expired, yet the turn's activity is still inside the 30s guard.
+      advance(INTERRUPT_TAG_TTL_MS);
+      await reconcileAll(deps, snapshot());
+      expect(manager.getSession(id)!.status).toBe("working");
+      expect(inspected).toBe(false);
+    });
+
+    it("idles a tagged pane-tracked Claude row (claude-no-hooks)", async () => {
+      const { manager, id, deps } = tagged("pane");
+      await reconcileAll(deps, makeSnapshot({ panes: [fakePane()] }));
+      expect(manager.getSession(id)!.status).toBe("idle");
+      expect(manager.getSession(id)!.endReason).toBe("interrupted");
+    });
+
+    it("keeps the guard for an untagged pane-tracked Claude row", async () => {
+      const { manager, id, deps } = tagged("pane", false);
+      await reconcileAll(deps, makeSnapshot({ panes: [fakePane()] }));
+      expect(manager.getSession(id)!.status).toBe("working");
+    });
+
+    /** The daemon's two edge listeners on `manager`, with the user in
+     *  another pane (where a finish lands unread) and notifications on. */
+    function listen(manager: SessionManager) {
+      const scheduled: number[] = [];
+      const delivered: string[] = [];
+      let notifierClock = T0;
+      const notifier = new Notifier({
+        sessionManager: manager,
+        getActivePaneId: async () => "%99",
+        isTerminalFrontmost: async () => false,
+        getPrefs: async () => ({
+          notifications: { enabled: true, events: ["waiting", "finished"] },
+        }),
+        deliver: async (payload) => {
+          delivered.push(payload.event);
+        },
+        buildContext: async () => ({ body: null }),
+        buildFinishedContext: async () => null,
+        now: () => notifierClock,
+        setTimer: (_fn, ms) => scheduled.push(ms),
+        clearTimer: () => {},
+      });
+      const transitions = new AttentionTransitions({
+        sessionManager: manager,
+        tracker: new AttentionTracker(15_000),
+        getActivePaneId: async () => "%99",
+      });
+      notifier.start();
+      transitions.start();
+      // Past the notifier's startup grace window, which would otherwise
+      // swallow a Finished and make "none fired" pass for the wrong reason.
+      notifierClock += 60_000;
+      return {
+        scheduled,
+        delivered,
+        stop: () => {
+          notifier.stop();
+          transitions.stop();
+        },
+      };
+    }
+
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it("idles an early interrupt within 2s with no Finished and no unread mark", async () => {
+      const { manager, id, deps } = tagged("native");
+      const heard = listen(manager);
+      try {
+        // The early scan the route asks for, INTERRUPT_RESCAN_MS after the keys.
+        expect(INTERRUPT_RESCAN_MS).toBeLessThan(2_000);
+        await reconcileAll(deps, snapshot());
+        await settle();
+
+        const session = manager.getSession(id)!;
+        expect(session.status).toBe("idle");
+        expect(session.endReason).toBe("interrupted");
+        expect(session.attentionState).toBeNull();
+        expect(heard.scheduled).toEqual([]);
+        expect(heard.delivered).toEqual([]);
+      } finally {
+        heard.stop();
+      }
+    });
+
+    it("control: the same harness reports a natural finish", async () => {
+      const { manager, id, deps } = tagged("native", false);
+      const heard = listen(manager);
+      try {
+        // A quiet turn past the guard, no interrupt: the stale-pane check
+        // idles it as a real finish.
+        manager.updateSession(id, {
+          lastActivityAt: new Date(T0 - PANE_IDLE_THRESHOLD_MS - 5_000).toISOString(),
+        });
+        await reconcileAll(deps, snapshot());
+        await settle();
+
+        const session = manager.getSession(id)!;
+        expect(session.status).toBe("idle");
+        expect(session.endReason ?? null).toBeNull();
+        expect(session.attentionState).toBe("unread");
+        expect(heard.scheduled).toHaveLength(1);
+      } finally {
+        heard.stop();
+      }
     });
   });
 

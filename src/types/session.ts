@@ -6,6 +6,14 @@ import type { InvocationStatus } from "./invocation";
 export type SessionStatus = "working" | "waiting" | "idle";
 
 /**
+ * Why a session's turn last ended, when it was not the agent finishing on its
+ * own: `"interrupted"` means the user stopped it through ccmux (the picker's
+ * `i`, `POST /sessions/:id/interrupt`). Set on the drop to idle and cleared
+ * by the next status edge.
+ */
+export type SessionEndReason = "interrupted";
+
+/**
  * How ccmux identifies and tracks a live session.
  * - `native`: tracked by native agent session id (Claude/Codex via hooks).
  * - `pane`: tracked by tmux pane identity (process + terminal scanning).
@@ -175,6 +183,14 @@ export interface Session {
   attentionGeneration: number;
   /** Status before the last transition */
   previousStatus: SessionStatus | null;
+  /**
+   * Set on an `idle` edge that ended a turn ccmux typed the stopping key
+   * into (see `SessionManager.attributeInterrupt`), so that edge reads as the
+   * stop the user asked for rather than a finish: no Finished notification
+   * and no unread mark. Absent or null on every other edge; the next status
+   * edge clears it.
+   */
+  endReason?: SessionEndReason | null;
   /** Inbox-style attention state (null/unread/read), orthogonal to status */
   attentionState: AttentionState;
   /** ISO timestamp of when the user last viewed this session */
@@ -256,6 +272,14 @@ export interface SessionState {
   lastActivityAt?: string;
   /** Last user input timestamp (for stable sorting) */
   lastUserInputAt?: string;
+  /** Set by a log adapter on the agent's own record that a turn ran to its
+   * end (Claude's `turn_duration`, `stop_hook_summary`, a `Stop` progress or
+   * `result` entry; Codex's `task_complete`), and cleared by anything that
+   * starts work again. Read only on the idle edge it arrives with: such an
+   * end outranks an interrupt tag (`SessionManager.updateSession`), since
+   * the keys went out but the turn had already finished on its own. Never
+   * stored on the session. */
+  turnCompleted?: boolean;
   /** Whether a Task tool (subagent) is currently running */
   hasActiveSubagent?: boolean;
   /** Tool use IDs waiting for permission (for parallel tool call tracking) */

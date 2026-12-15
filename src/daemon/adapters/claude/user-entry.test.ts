@@ -51,6 +51,40 @@ describe("classifyClaudeUserEntry", () => {
     }
   });
 
+  it("reads Claude's interrupt records as an interrupt", () => {
+    for (const text of [
+      "[Request interrupted by user]",
+      "[Request interrupted by user for tool use]",
+    ]) {
+      expect(classifyClaudeUserEntry(user([{ type: "text", text }]))).toBe(
+        "interrupt",
+      );
+    }
+  });
+
+  it("keeps a tool result that quotes the interrupt phrase a tool result", () => {
+    expect(
+      classifyClaudeUserEntry(
+        user([
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_1",
+            content: "[Request interrupted by user]",
+          },
+        ]),
+      ),
+    ).toBe("tool-result");
+    expect(
+      classifyClaudeUserEntry(
+        user([
+          { type: "text", text: "[Request interrupted by user]" },
+          { type: "tool_result", tool_use_id: "toolu_1", content: "ok" },
+        ]),
+      ),
+    ).toBe("tool-result");
+    expect(classifyClaudeUserEntry(user([]))).toBe("tool-result");
+  });
+
   it("matches the leading tag past leading whitespace", () => {
     expect(classifyClaudeUserEntry(user(`\n  ${CLEAR_RECORD}`))).toBe(
       "bookkeeping",

@@ -1,6 +1,12 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { testRender } from "@opentui/solid";
-import { Footer, fitHints, footerHints, hintLine } from "./Footer";
+import {
+  Footer,
+  fitHints,
+  footerHints,
+  hintLine,
+  markRangeHints,
+} from "./Footer";
 import { ACTIONS } from "../actions";
 import { RGBA } from "@opentui/core";
 import { theme } from "../theme";
@@ -89,7 +95,7 @@ describe("Footer", () => {
     expect(frame).toContain("x kill");
     expect(frame).toContain("r restart");
     expect(frame).toContain("V/esc done");
-    expect(frame).not.toContain("interrupt");
+    expect(frame).toContain("i interrupt");
   });
 
   it("keeps the way out of a V range on a 40-column footer", async () => {
@@ -102,6 +108,20 @@ describe("Footer", () => {
       .split("\n")
       .find((l) => l.includes("marked"));
     expect(line).toContain("3 marked · V/esc done");
+    // Whole segments only: the tail drops rather than clipping mid-word.
+    expect(line?.trim()).toBe("3 marked · V/esc done · j/k extend");
+  });
+
+  it("drops whole range segments from the tail as the footer narrows", () => {
+    const full =
+      "3 marked · V/esc done · j/k extend · x kill · r restart · i interrupt";
+    expect(markRangeHints(3, 200)).toBe(full);
+    expect(markRangeHints(3, full.length)).toBe(full);
+    expect(markRangeHints(3, full.length - 1)).toBe(
+      "3 marked · V/esc done · j/k extend · x kill · r restart",
+    );
+    // The way out stays even where it alone overflows.
+    expect(markRangeHints(120, 10)).toBe("120 marked · V/esc done");
   });
 
   it("keeps V off the default line: ? and : list it instead", async () => {

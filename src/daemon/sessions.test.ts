@@ -12,10 +12,12 @@ import {
   getMarkerKey,
   type SessionEvent,
 } from "./sessions";
-import { decodeProjectPath } from "./parser";
+import { decodeProjectPath, parseLogEntries } from "./parser";
+import { applyEntriesToState } from "./status-machine";
 import { encodeProjectPath } from "./binder/primitives";
 import type { Session } from "../types/session";
 import type { SessionPidMarker } from "./session-markers";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 
 const mockSession: Session = {
   id: "test-session-id",
@@ -1505,3 +1507,302 @@ describe("updateSession cwd drift", () => {
     expect(manager.getSession("sess-156")?.project).toBe("add-tags");
   });
 });
+
+describe("SessionManager interrupt tag", () => {
+  const T0 = 1_000_000;
+  function setup() {
+    let now = T0;
+    const manager = new SessionManager(() => now);
+    manager.createSession("s1", "/tmp/s1.jsonl", "codex");
+    manager.updateSession("s1", { status: "working" });
+    return { manager, advance: (ms: number) => (now += ms) };
+  }
+  /** What the route does for a sequence whose stopping key went out. */
+  function stop(manager: SessionManager, id = "s1") {
+    manager.markInterruptSending(id);
+    manager.attributeInterrupt(id);
+    manager.settleInterruptDelivery(id, "sent", false);
+  }
+  const at = (ms: number) => new Date(ms).toISOString();
+
+  it("stamps the next drop to idle as interrupted and consumes the tag", () => {
+    const { manager } = setup();
+    stop(manager);
+    expect(manager.isInterruptPending("s1")).toBe(true);
+    expect(manager.isInterruptAttributed("s1")).toBe(true);
+
+    manager.updateSession("s1", { status: "idle" });
+
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+    expect(manager.isInterruptPending("s1")).toBe(false);
+  });
+
+  it("clears the reason on the next status edge", () => {
+    const { manager } = setup();
+    stop(manager);
+    manager.updateSession("s1", { status: "idle" });
+    manager.updateSession("s1", { status: "working" });
+
+    expect(manager.getSession("s1")?.endReason).toBeNull();
+  });
+
+  it("keeps the reason through updates that are not status edges", () => {
+    const { manager } = setup();
+    stop(manager);
+    manager.updateSession("s1", { status: "idle" });
+    manager.updateSession("s1", { gitBranch: "main" });
+
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+  });
+
+  it("survives a working -> waiting swap and reads the later idle as interrupted", () => {
+    const { manager } = setup();
+    stop(manager);
+    manager.updateSession("s1", { status: "waiting" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+  });
+
+  it("expires, so a later natural finish is a plain finish", () => {
+    const { manager, advance } = setup();
+    stop(manager);
+    advance(INTERRUPT_TAG_TTL_MS);
+
+    expect(manager.isInterruptPending("s1")).toBe(false);
+    manager.updateSession("s1", { status: "idle" });
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  describe("guard without attribution", () => {
+    it("refuses a second interrupt but reads the turn's end as a plain finish", () => {
+      // The sequence stopped short of the key that stops the turn (Claude's
+      // prelude went out, the turn then ended on its own).
+      const { manager } = setup();
+      manager.markInterruptSending("s1");
+      expect(manager.isInterruptPending("s1")).toBe(true);
+      expect(manager.isInterruptAttributed("s1")).toBe(false);
+
+      manager.updateSession("s1", { status: "idle" });
+
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+      expect(manager.isInterruptPending("s1")).toBe(false);
+    });
+
+    it("withdraws only the attribution when an earlier key landed", () => {
+      const { manager } = setup();
+      stop(manager);
+      manager.withdrawInterrupt("s1", true);
+
+      expect(manager.isInterruptPending("s1")).toBe(true);
+      expect(manager.isInterruptAttributed("s1")).toBe(false);
+      manager.updateSession("s1", { status: "idle" });
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+    });
+
+    it("withdraws the whole tag when no key reached the pane", () => {
+      const { manager } = setup();
+      stop(manager);
+      manager.withdrawInterrupt("s1", false);
+
+      expect(manager.isInterruptPending("s1")).toBe(false);
+      manager.updateSession("s1", { status: "idle" });
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+    });
+
+    it("attributes nothing without a live tag", () => {
+      const { manager, advance } = setup();
+      manager.attributeInterrupt("s1");
+      expect(manager.isInterruptPending("s1")).toBe(false);
+
+      manager.markInterruptSending("s1");
+      advance(INTERRUPT_TAG_TTL_MS);
+      manager.attributeInterrupt("s1");
+      expect(manager.isInterruptAttributed("s1")).toBe(false);
+    });
+  });
+
+  // The review's probe: the watcher read Claude's terminal answer entry,
+  // which idles the row, in one pass and its `turn_duration` in the next.
+  // The first read took the tag, and the second could not give the finish
+  // back.
+  it("reads a finish whose answer entry is read before its turn_duration as a finish", () => {
+    const { manager } = setup();
+    stop(manager);
+    const [answer] = parseLogEntries(
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        timestamp: at(T0 + 500),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Tea spread west." }],
+          stop_reason: "end_turn",
+        },
+      }),
+    );
+    const working = {
+      status: "working" as const,
+      attentionType: null,
+      pendingTool: null,
+      inPlanMode: false,
+    };
+    manager.updateSession("s1", applyEntriesToState(working, [answer]));
+
+    expect(manager.getSession("s1")?.status).toBe("idle");
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+  });
+
+  describe("while the stopping key is on its way", () => {
+    /** The route between typing the stopping key and hearing from tmux. */
+    function sending(manager: SessionManager) {
+      manager.markInterruptSending("s1");
+      manager.attributeInterrupt("s1");
+    }
+
+    // The review's probe: an idle edge while the send was pending took the
+    // attribution, and tmux then said the key never left.
+    it("holds a drop to idle, and reads it as a finish once the key turns out never to have left", () => {
+      const { manager } = setup();
+      const events: SessionEvent[] = [];
+      manager.on("change", (event: SessionEvent) => events.push(event));
+      sending(manager);
+
+      manager.updateSession("s1", { status: "idle" });
+      expect(manager.getSession("s1")?.status).toBe("working");
+      expect(events).toEqual([]);
+
+      manager.settleInterruptDelivery("s1", "not-sent", false);
+      expect(manager.getSession("s1")?.status).toBe("idle");
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+      expect(manager.isInterruptPending("s1")).toBe(false);
+      expect(events).toHaveLength(1);
+    });
+
+    it("reads a held drop as the stop once the key landed, or may have", () => {
+      for (const outcome of ["sent", "unknown"] as const) {
+        const { manager } = setup();
+        sending(manager);
+        manager.updateSession("s1", { status: "idle" });
+        manager.settleInterruptDelivery("s1", outcome, false);
+        expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+      }
+    });
+
+    it("applies what came after a held drop in the order it came", () => {
+      const { manager } = setup();
+      sending(manager);
+      manager.updateSession("s1", { status: "idle" });
+      manager.updateSession("s1", { gitBranch: "main" });
+      manager.updateSession("s1", { status: "working" });
+      expect(manager.getSession("s1")?.gitBranch ?? null).toBeNull();
+
+      manager.settleInterruptDelivery("s1", "sent", false);
+      const session = manager.getSession("s1");
+      expect(session?.status).toBe("working");
+      expect(session?.previousStatus).toBe("idle");
+      expect(session?.gitBranch).toBe("main");
+    });
+
+    it("holds nothing that is not a drop to idle", () => {
+      const { manager } = setup();
+      sending(manager);
+      manager.updateSession("s1", { status: "waiting", attentionType: "permission" });
+      expect(manager.getSession("s1")?.status).toBe("waiting");
+    });
+
+    it("forgets what it held with the session", () => {
+      const { manager } = setup();
+      sending(manager);
+      manager.updateSession("s1", { status: "idle" });
+      manager.removeSession("s1");
+      manager.settleInterruptDelivery("s1", "sent", false);
+      expect(manager.getSession("s1")).toBeUndefined();
+    });
+  });
+
+  it("lets the agent's own record of a normal finish outrank the tag", () => {
+    const { manager } = setup();
+    stop(manager);
+    manager.updateSession("s1", { status: "idle", turnCompleted: true });
+
+    expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+    expect(manager.isInterruptPending("s1")).toBe(false);
+  });
+
+  describe("turn identity", () => {
+    it("drops the tag on a prompt sent after it, though the row never left working", () => {
+      const { manager, advance } = setup();
+      stop(manager);
+      advance(700);
+      manager.updateSession("s1", {
+        status: "working",
+        lastUserInputAt: at(T0 + 600),
+      });
+
+      expect(manager.isInterruptPending("s1")).toBe(false);
+      expect(manager.hasAttributedInterrupts()).toBe(false);
+      manager.updateSession("s1", { status: "idle" });
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+    });
+
+    it("reads an idle that arrives with the new prompt as that prompt's finish", () => {
+      // One debounced log batch: the new prompt and its turn's end.
+      const { manager } = setup();
+      stop(manager);
+      manager.updateSession("s1", {
+        status: "idle",
+        lastUserInputAt: at(T0 + 400),
+      });
+
+      expect(manager.getSession("s1")?.endReason ?? null).toBeNull();
+    });
+
+    it("keeps the tag when the stopped prompt's own entry is read late", () => {
+      // The watcher's 1s debounce: the prompt being stopped can reach the
+      // store after the keys went out. It was sent before them.
+      const { manager, advance } = setup();
+      stop(manager);
+      advance(900);
+      manager.updateSession("s1", { lastUserInputAt: at(T0 - 1_000) });
+
+      expect(manager.isInterruptAttributed("s1")).toBe(true);
+      manager.updateSession("s1", { status: "idle" });
+      expect(manager.getSession("s1")?.endReason).toBe("interrupted");
+    });
+  });
+
+  it("reports whether any stop is attributed", () => {
+    const { manager, advance } = setup();
+    expect(manager.hasAttributedInterrupts()).toBe(false);
+    manager.markInterruptSending("s1");
+    expect(manager.hasAttributedInterrupts()).toBe(false);
+    manager.attributeInterrupt("s1");
+    expect(manager.hasAttributedInterrupts()).toBe(true);
+    advance(INTERRUPT_TAG_TTL_MS);
+    expect(manager.hasAttributedInterrupts()).toBe(false);
+  });
+
+  it("emits nothing when tagging, and ignores an unknown session", () => {
+    const { manager } = setup();
+    const events: SessionEvent[] = [];
+    manager.on("change", (event: SessionEvent) => events.push(event));
+
+    stop(manager);
+    stop(manager, "nope");
+
+    expect(events).toEqual([]);
+    expect(manager.isInterruptPending("nope")).toBe(false);
+  });
+
+  it("drops the tag with the session", () => {
+    const { manager } = setup();
+    stop(manager);
+    manager.removeSession("s1");
+    expect(manager.hasAttributedInterrupts()).toBe(false);
+    expect(manager.isInterruptPending("s1")).toBe(false);
+  });
+});
+

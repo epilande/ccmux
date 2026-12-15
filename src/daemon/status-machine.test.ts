@@ -528,6 +528,188 @@ describe("status-machine", () => {
   // Claude Code writes one transcript entry per content block, and each one
   // already carries the message's final stop_reason. In real transcripts the
   // thinking and text entries below share one `message.id`.
+  describe("Claude's interrupt record", () => {
+    // Shapes from a Claude Code 2.1.346 transcript: Escape mid-turn writes a
+    // text-array user entry, and no Stop hook or system entry follows it.
+    const prompt = parseLine({
+      type: "user",
+      uuid: "u1",
+      parentUuid: null,
+      timestamp: "2024-01-15T12:00:00Z",
+      message: { role: "user", content: "Write an essay on tea" },
+    });
+    const streaming = parseLine({
+      type: "assistant",
+      uuid: "a1",
+      parentUuid: "u1",
+      timestamp: "2024-01-15T12:00:05Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "# A History of Tea" }],
+        stop_reason: null,
+      },
+    });
+    const interrupt = (text: string, timestamp = "2024-01-15T12:00:09Z") =>
+      parseLine({
+        type: "user",
+        uuid: `i-${timestamp}`,
+        parentUuid: "a1",
+        timestamp,
+        message: { role: "user", content: [{ type: "text", text }] },
+      });
+
+    it("ends the turn on an interrupt mid-answer", () => {
+      expect(deriveStateFromEntries([prompt, streaming]).status).toBe(
+        "working",
+      );
+      const state = deriveStateFromEntries([
+        prompt,
+        streaming,
+        interrupt("[Request interrupted by user]"),
+      ]);
+      expect(state.status).toBe("idle");
+      expect(state.lastActivityAt).toBe("2024-01-15T12:00:09Z");
+      // Not the user's words: the prompt list and input time stay put.
+      expect(state.lastPrompt).toBe("Write an essay on tea");
+      expect(state.lastUserInputAt).toBe("2024-01-15T12:00:00Z");
+    });
+
+    it("marks a turn_duration end as completed, never an interrupt", () => {
+      // What lets an agent's own normal finish outrank an interrupt tag.
+      // Claude writes no turn_duration for an interrupted turn.
+      const turnDuration = parseLine({
+        type: "system",
+        subtype: "turn_duration",
+        uuid: "s1",
+        parentUuid: "a1",
+        timestamp: "2024-01-15T12:00:09Z",
+        durationMs: 9000,
+      });
+      const lastPrompt = parseLine({
+        type: "last-prompt",
+        lastPrompt: "Write an essay on tea",
+      });
+      expect(
+        deriveStateFromEntries([prompt, streaming, turnDuration]).turnCompleted,
+      ).toBe(true);
+      // Untimestamped bookkeeping after the end keeps it.
+      expect(
+        deriveStateFromEntries([prompt, streaming, turnDuration, lastPrompt])
+          .turnCompleted,
+      ).toBe(true);
+      expect(
+        deriveStateFromEntries([
+          prompt,
+          streaming,
+          interrupt("[Request interrupted by user]"),
+        ]).turnCompleted,
+      ).toBeUndefined();
+      // A new prompt outdates it.
+      expect(
+        deriveStateFromEntries([prompt, streaming, turnDuration, prompt])
+          .turnCompleted,
+      ).toBeUndefined();
+    });
+
+    // The review's probe: the watcher read the terminal entry, which idles
+    // the row, before `turn_duration`, so the interrupt tag took that edge.
+    it("marks a terminal answer entry as completed, as the first word of the finish", () => {
+      const answer = (stop_reason: string | null, type = "text") =>
+        parseLine({
+          type: "assistant",
+          uuid: `a-${stop_reason}-${type}`,
+          parentUuid: "u1",
+          timestamp: "2024-01-15T12:00:08Z",
+          message: {
+            role: "assistant",
+            content:
+              type === "text"
+                ? [{ type: "text", text: "Tea spread west." }]
+                : [{ type: "thinking", thinking: "..." }],
+            stop_reason,
+          },
+        });
+      for (const stop of ["end_turn", "stop_sequence"]) {
+        const state = deriveStateFromEntries([prompt, answer(stop)]);
+        expect(state.status).toBe("idle");
+        expect(state.turnCompleted).toBe(true);
+      }
+      // An interrupted answer's entries carry no stop_reason, and a thinking
+      // block's `end_turn` comes before the answer it is part of.
+      expect(
+        deriveStateFromEntries([prompt, answer(null)]).turnCompleted,
+      ).toBeUndefined();
+      expect(
+        deriveStateFromEntries([prompt, answer("end_turn", "thinking")])
+          .turnCompleted,
+      ).toBeUndefined();
+    });
+
+    it("ends the turn and clears the pending tool on an escaped tool call", () => {
+      const toolUse = parseLine({
+        type: "assistant",
+        uuid: "a2",
+        parentUuid: "u1",
+        timestamp: "2024-01-15T12:00:06Z",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: "Bash",
+              input: { command: "sleep 60" },
+            },
+          ],
+          stop_reason: "tool_use",
+        },
+      });
+      const rejected = parseLine({
+        type: "user",
+        uuid: "r1",
+        parentUuid: "a2",
+        timestamp: "2024-01-15T12:00:08Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_1",
+              content: "The user doesn't want to proceed with this tool use.",
+              is_error: true,
+            },
+          ],
+        },
+      });
+      const state = deriveStateFromEntries([
+        prompt,
+        toolUse,
+        rejected,
+        interrupt("[Request interrupted by user for tool use]"),
+      ]);
+      expect(state.status).toBe("idle");
+      expect(state.pendingTool).toBeNull();
+      expect(state.pendingToolIds).toBeUndefined();
+    });
+
+    it("works again on the next prompt", () => {
+      const next = parseLine({
+        type: "user",
+        uuid: "u2",
+        parentUuid: null,
+        timestamp: "2024-01-15T12:00:20Z",
+        message: { role: "user", content: "Shorter, please" },
+      });
+      const state = deriveStateFromEntries([
+        prompt,
+        streaming,
+        interrupt("[Request interrupted by user]"),
+        next,
+      ]);
+      expect(state.status).toBe("working");
+    });
+  });
+
   describe("thinking-only terminal entries", () => {
     const prompt: UserLogEntry = {
       type: "user",

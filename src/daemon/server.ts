@@ -18,16 +18,27 @@ import {
 } from "../lib/worktree-layout";
 import { listTmuxClientTtys } from "../lib/tmux-client";
 import { tmuxArgv } from "../lib/tmux-exec";
+import {
+  INTERRUPT_KEY_GAP_MS,
+  INTERRUPT_RESCAN_MS,
+  interruptKeySequence,
+  type InterruptSpec,
+} from "../lib/interrupt";
 import { attemptedTmuxSocketPath } from "../lib/tmux-socket";
 import { findOrphanedTmuxServer } from "./orphaned-tmux-server";
 import {
   capturePane,
   getPaneCurrentCommand,
   resolvePaneLocation,
+  sendKeyToPaneOutcome,
+  type KeySendOutcome,
   sendLiteralToPane,
   sendPromptToPane,
 } from "./pane-io";
-import { showsIdleClaudeComposer } from "./pane-classify";
+import {
+  paneShowsTurnRunning,
+  showsIdleClaudeComposer,
+} from "./pane-classify";
 import { resolveSessionRef } from "./session-ref";
 import type { SessionRefResolution } from "./session-ref";
 import { MAX_TURNS, parseTurnsField, renderTurns } from "./transcript-read";
@@ -431,6 +442,17 @@ interface SSEClient {
 
 /** Function to get the current pane cache from the daemon */
 type PaneCacheGetter = () => Map<string, TmuxPane>;
+/** The turn an interrupt request was let through for, as its gates saw it:
+ *  every key it sends re-checks the row still describes this turn. */
+interface InterruptTurn {
+  pane: string;
+  statusRevision: number;
+  /** When the request passed its gates (`Date.now()`). A prompt stamped
+   *  after it is a new turn. One stamped before it can still arrive later,
+   *  as the stopped turn's own prompt read late from its log, and must not
+   *  read as one. */
+  since: number;
+}
 type AgentLookup = (agentType: string) => AgentDef | undefined;
 interface PaneSendDeps {
   sendLiteralToPane: typeof sendLiteralToPane;
@@ -443,6 +465,10 @@ interface PaneSendDeps {
    *  reason as `getPaneCommand`: every injection site that predates it still
    *  type-checks, and the real `capturePane` is the fallback. */
   capturePane?: (paneId: string, lines?: number) => Promise<string>;
+  /** Named-key send for `POST /sessions/:id/interrupt`, reporting whether
+   *  the key could have landed. Optional for the same reason; the real
+   *  `sendKeyToPaneOutcome` is the fallback. */
+  sendKeyToPane?: (paneId: string, key: string) => Promise<KeySendOutcome>;
 }
 
 /** Runs one actionable-notification callback (constructed in `index.ts` with
@@ -851,6 +877,20 @@ export class DaemonServer {
   private invocationManager: InvocationManager;
   private getHookAdapter: (agentName: string) => HookAdapter | null;
   private paneSendDeps: PaneSendDeps;
+  /** Sessions with an interrupt request between its gates and its last key
+   *  (see {@link handleInterruptSession}): a second request for one of them
+   *  is refused while the first is still awaiting tmux. */
+  private interruptsInFlight = new Set<string>();
+  /** The turn of each session whose last interrupt was cut short between
+   *  its keys (see {@link deliverInterrupt}). Such a request drops its tag,
+   *  so nothing holds a retry back while the row still reads `working`, and
+   *  a stale row can read that way for a while: Claude's stale-pane check
+   *  waits out a 30s activity guard. A retry on the same turn therefore needs
+   *  the pane to show it running before its first key. */
+  private interruptsCutShort = new Map<string, InterruptTurn>();
+  /** Asks the daemon's scan loop for a scan within `delayMs`
+   *  (`ScanScheduler.requestSoon`). */
+  private requestScanSoon: (delayMs: number) => void;
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -1019,6 +1059,7 @@ export class DaemonServer {
     runNotificationAction: NotificationActionRunner | null = null,
     retractNotification: NotificationRetractFn | null = null,
     getScanHealth: () => DaemonHealth = () => ({ degraded: false }),
+    requestScanSoon: (delayMs: number) => void = () => {},
   ) {
     this.sessionManager = sessionManager;
     this.getPaneCache = getPaneCache;
@@ -1030,6 +1071,7 @@ export class DaemonServer {
     this.runNotificationAction = runNotificationAction;
     this.retractNotification = retractNotification;
     this.getScanHealth = getScanHealth;
+    this.requestScanSoon = requestScanSoon;
 
     this.handoffQueue = new HandoffQueue({
       onExpire: (record) => {
@@ -2031,6 +2073,15 @@ export class DaemonServer {
     ) {
       const sessionId = path.slice("/sessions/".length, -"/restart".length);
       return await this.handleRestartSession(sessionId, corsHeaders);
+    }
+
+    if (
+      path.startsWith("/sessions/") &&
+      path.endsWith("/interrupt") &&
+      req.method === "POST"
+    ) {
+      const sessionId = path.slice("/sessions/".length, -"/interrupt".length);
+      return await this.handleInterruptSession(sessionId, corsHeaders);
     }
 
     if (
@@ -3891,6 +3942,272 @@ export class DaemonServer {
       { success: true, killed, failed, cancelledInvocations },
       { headers },
     );
+  }
+
+  /**
+   * `POST /sessions/:id/interrupt`: stop the turn a session is running by
+   * typing its agent's interrupt keys (`AgentDef.interrupt`) into its pane,
+   * the picker's `i`. It never ends the session.
+   *
+   * Every refusal is checked here, against the daemon's own state, rather
+   * than trusted from the caller, whose copy of the row can be a beat old:
+   *
+   * - An invoke-driven row is refused, never cancelled: a one-shot's run is
+   *   unwound through `POST /invoke/:id/cancel`, which `x` already offers.
+   * - A row with no pane (background, subprocess invoke) has nowhere to type.
+   * - Only a `working` row takes the keys. Escape on a `waiting` row is a
+   *   permission Deny, and on an idle one it clears a draft or arms rewind;
+   *   Ctrl+C at idle arms an exit.
+   * - A row already sent an interrupt is refused (429) while that one is in
+   *   flight, and afterwards while its interrupt tag is live
+   *   (`SessionManager.markInterruptSending`, `INTERRUPT_TAG_TTL_MS`): a
+   *   key that lands does not flip the row to idle until the agent's next
+   *   marker, log line or scan, so a double-tap would pass the gate above and
+   *   land on the composer. The in-flight slot is taken BEFORE any await, so
+   *   two requests racing in cannot both pass. The tag ends with its turn,
+   *   so a new prompt is interruptible at once.
+   * - A pane whose foreground is no longer the agent (a shell, an editor)
+   *   gets nothing, the same fail-closed check every send runs.
+   *
+   * Every key goes to the turn the gates passed, or to nothing: the row's
+   * status revision and the time are taken before the first await, and each
+   * key re-checks them (see {@link deliverInterrupt}).
+   */
+  private async handleInterruptSession(
+    sessionId: string,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    const refuse = (status: number, reason: string, error: string) =>
+      Response.json({ error, reason }, { status, headers });
+
+    const session = this.sessionManager.getSession(sessionId);
+    if (!session) return refuse(404, "not-found", "Session not found");
+    // Derived the way enrichment derives it (the pane's tmux session name):
+    // the stored row is deliberately invocation-unaware.
+    if (originInvocationIdFromSessionName(this.paneOf(session)?.sessionName)) {
+      return refuse(
+        409,
+        "invoke",
+        "Session is an invocation; cancel it instead of interrupting",
+      );
+    }
+    const pane = session.trackingMode === "background" ? null : session.tmuxPane;
+    if (!pane) {
+      return refuse(400, "no-pane", "Session has no associated tmux pane");
+    }
+    if (session.status !== "working") {
+      return refuse(
+        409,
+        "not-working",
+        `Session is ${session.status}; only a working session is interrupted`,
+      );
+    }
+    const spec = this.getAgentByType(session.agentType)?.interrupt;
+    if (!spec || spec.keys.length === 0) {
+      return refuse(
+        400,
+        "no-interrupt-key",
+        `No interrupt key is configured for ${session.agentType}`,
+      );
+    }
+    if (
+      this.interruptsInFlight.has(sessionId) ||
+      this.sessionManager.isInterruptPending(sessionId)
+    ) {
+      return refuse(429, "cooldown", "Session was just interrupted");
+    }
+
+    // The turn the gates passed: every key re-checks it is still this one.
+    const turn: InterruptTurn = {
+      pane,
+      statusRevision: this.sessionManager.getStatusRevision(sessionId),
+      since: Date.now(),
+    };
+    this.interruptsInFlight.add(sessionId);
+    try {
+      return await this.deliverInterrupt(
+        sessionId,
+        session.agentType,
+        turn,
+        spec,
+        headers,
+      );
+    } finally {
+      this.interruptsInFlight.delete(sessionId);
+    }
+  }
+
+  /**
+   * The awaited half of {@link handleInterruptSession}: liveness, the
+   * prelude capture, and the keys.
+   *
+   * Before EACH key the turn is re-checked (status `working`, same pane,
+   * same status revision, no prompt since the gates): an await takes a beat, and a
+   * turn that ended, or ended and was followed by a new one in the same pane,
+   * must not take a key meant for the old one. The row can lag the pane by a
+   * scan, so a key after the first also needs the pane itself, captured
+   * fresh, to still show the turn running (`paneShowsTurnRunning`): the
+   * agent can finish on its own in the gap between two keys.
+   *
+   * The interrupt tag is set as the first key goes out (the duplicate
+   * guard), and attributed only as the LAST key goes out, the one that stops
+   * the turn (Claude's prelude Escape leaves vim INSERT, OpenCode's first
+   * Escape arms its interrupt). A sequence cut short never attributes, so a
+   * turn that finished on its own still notifies, and it drops the guard as
+   * well (409 `not-working`): nothing it sent stopped anything. Its turn is
+   * remembered, and a retry on that same turn needs fresh pane evidence
+   * before its FIRST key, since the row can go on reading `working` (Claude's
+   * stale-pane check waits out its 30s activity guard). A key that definitely
+   * never left withdraws what it claimed: the attribution, and the whole tag
+   * when nothing of this interrupt reached the pane. A key whose fate is
+   * unknown keeps both.
+   */
+  private async deliverInterrupt(
+    sessionId: string,
+    agentType: string,
+    turn: InterruptTurn,
+    spec: InterruptSpec,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    const refuse = (status: number, reason: string, error: string) =>
+      Response.json({ error, reason }, { status, headers });
+    const { pane } = turn;
+    const { live, foreground } = await checkForegroundLiveness(
+      pane,
+      this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand,
+    );
+    if (!live) {
+      return refuse(
+        409,
+        "not-at-agent",
+        `Session is no longer at the agent (pane foreground is "${foreground ?? "unknown"}")`,
+      );
+    }
+
+    const capture = this.paneSendDeps.capturePane ?? capturePane;
+    const paneContent = spec.prelude ? await capture(pane, 20) : "";
+    const keys = interruptKeySequence(spec, paneContent);
+    const sameTurn = () => {
+      const current = this.sessionManager.getSession(sessionId);
+      return (
+        current?.status === "working" &&
+        current.tmuxPane === pane &&
+        this.sessionManager.getStatusRevision(sessionId) ===
+          turn.statusRevision &&
+        !(Date.parse(current.lastUserInputAt ?? "") > turn.since)
+      );
+    };
+    if (!sameTurn()) {
+      return refuse(
+        409,
+        "not-working",
+        "Session stopped working before the interrupt was sent",
+      );
+    }
+
+    const agent = this.getAgentByType(agentType);
+    // Whether the turn is still there to take the next key: the row's turn,
+    // and the visible screen (`-S-0`: what the pane shows NOW, since an
+    // inline TUI's earlier frames sit in the history above it and can still
+    // read as running). A redraw can trail the previous key, so a screen
+    // that does not show the turn is read once more before giving up.
+    const stillRunning = async (): Promise<boolean> => {
+      for (let read = 0; read < 2; read++) {
+        if (read > 0) await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+        if (!sameTurn()) return false;
+        const running = agent
+          ? paneShowsTurnRunning(await capture(pane, 0), agent)
+          : null;
+        if (running !== false) return sameTurn();
+      }
+      return false;
+    };
+    // A retry on a turn an earlier request cut short: that request found the
+    // turn over on the screen while the row still read `working`, and the row
+    // may not have caught up since. Its first key needs the screen too.
+    const cutShort = this.interruptsCutShort.get(sessionId);
+    if (cutShort) {
+      const current = this.sessionManager.getSession(sessionId);
+      const sameCutTurn =
+        cutShort.pane === pane &&
+        cutShort.statusRevision === turn.statusRevision &&
+        !(Date.parse(current?.lastUserInputAt ?? "") > cutShort.since);
+      if (!sameCutTurn) {
+        this.interruptsCutShort.delete(sessionId);
+      } else if (!(await stillRunning())) {
+        this.requestScanSoon(INTERRUPT_RESCAN_MS);
+        return refuse(
+          409,
+          "not-working",
+          "Session stopped working before the interrupt was sent",
+        );
+      }
+    }
+    const sendKey = this.paneSendDeps.sendKeyToPane ?? sendKeyToPaneOutcome;
+    const sent: string[] = [];
+    for (const [index, key] of keys.entries()) {
+      if (index === 0) {
+        this.sessionManager.markInterruptSending(sessionId);
+      } else {
+        await Bun.sleep(INTERRUPT_KEY_GAP_MS);
+        if (!(await stillRunning())) {
+          // Cut short before the stopping key: the turn ended on its own (or
+          // gave way to a new one), and the rest would hit the composer. The
+          // keys that went out stopped nothing (Claude's prelude leaves vim
+          // INSERT, OpenCode's first Escape only arms), so there is no stop
+          // to settle and the guard goes too. A retry on this turn is not held
+          // back, but it must find the turn on the screen before its first
+          // key, and the scan asked for here lets the row catch up.
+          this.sessionManager.withdrawInterrupt(sessionId, false);
+          this.rememberCutShort(sessionId, turn);
+          this.requestScanSoon(INTERRUPT_RESCAN_MS);
+          return refuse(
+            409,
+            "not-working",
+            "Session stopped working before the interrupt was sent",
+          );
+        }
+      }
+      const stopsTurn = index === keys.length - 1;
+      if (stopsTurn) this.sessionManager.attributeInterrupt(sessionId);
+      // Target the stable `%N` id, as every send does. The attribution is
+      // provisional until the send says what became of the key, and settled
+      // whatever happens, since the session holds its next drop to idle
+      // until then.
+      let outcome: KeySendOutcome = "unknown";
+      try {
+        outcome = await sendKey(pane, key);
+      } finally {
+        if (stopsTurn) {
+          this.sessionManager.settleInterruptDelivery(
+            sessionId,
+            outcome,
+            sent.length > 0,
+          );
+        }
+      }
+      if (outcome !== "sent") {
+        if (outcome === "not-sent" && !stopsTurn) {
+          this.sessionManager.withdrawInterrupt(sessionId, sent.length > 0);
+        }
+        this.requestScanSoon(INTERRUPT_RESCAN_MS);
+        return refuse(500, "send-failed", `tmux send-keys ${key} failed`);
+      }
+      sent.push(key);
+    }
+
+    this.interruptsCutShort.delete(sessionId);
+    this.requestScanSoon(INTERRUPT_RESCAN_MS);
+    return Response.json({ success: true, keys: sent }, { headers });
+  }
+
+  /** Record a cut-short interrupt's turn, dropping records of sessions that
+   *  are gone (a stale one for a live session goes at its next lookup). */
+  private rememberCutShort(sessionId: string, turn: InterruptTurn): void {
+    for (const id of this.interruptsCutShort.keys()) {
+      if (!this.sessionManager.getSession(id)) this.interruptsCutShort.delete(id);
+    }
+    this.interruptsCutShort.set(sessionId, turn);
   }
 
   /**

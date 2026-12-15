@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from "bun:test";
-import { CLAUDE_AGENT_DEF } from "../lib/agents";
+import { BUILTIN_AGENTS, CLAUDE_AGENT_DEF } from "../lib/agents";
 import type { TmuxPane } from "../types/session";
 import {
   classifyClaudePromptPane,
@@ -8,9 +8,14 @@ import {
   detectPaneState,
   isNonAgentCommand,
   isShellCommand,
+  paneShowsTurnRunning,
   showsIdleClaudeComposer,
 } from "./pane-classify";
 import * as paneIo from "./pane-io";
+import {
+  OPENCODE_SIDEBAR_IDLE,
+  OPENCODE_SIDEBAR_WORKING,
+} from "./opencode-pane-test-captures";
 
 describe("classifyPaneTitle", () => {
   it("should detect working from braille spinner chars", () => {
@@ -909,5 +914,99 @@ describe("showsIdleClaudeComposer", () => {
   it("looks past ANSI styling around the prompt glyph", () => {
     const styled = COMPOSER.replace("❯ ", "\x1b[36m❯\x1b[0m ");
     expect(idleComposer(styled)).toBe(true);
+  });
+});
+
+describe("paneShowsTurnRunning", () => {
+  const agent = (name: string) => BUILTIN_AGENTS.find((a) => a.name === name)!;
+  const RULE = "────────────────────";
+
+  it("reads OpenCode's working and armed footers as running, its idle one as not", () => {
+    expect(paneShowsTurnRunning("answer\n  ⬝⬝■■  esc interrupt", agent("opencode"))).toBe(true);
+    expect(
+      paneShowsTurnRunning("answer\n  ⬝⬝■■  esc again to interrupt", agent("opencode")),
+    ).toBe(true);
+    expect(paneShowsTurnRunning("answer\n  ctrl+p commands", agent("opencode"))).toBe(false);
+  });
+
+  // OpenCode's own layout (captured on 1.19.6, 2.0.21 and 2.5.1): the
+  // composer box, its `╹▀▀▀` bottom edge, and the control under it.
+  const OC_EDGE = "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀";
+  const ocScreen = (answer: string, footer: string) =>
+    `  ┃  Write an essay\n\n     ${answer}\n\n  ┃\n  ┃  Build · MiMo OpenCode\n${OC_EDGE}\n${footer}\n`;
+
+  it("reads OpenCode's control under its composer edge, as every version draws it", () => {
+    const opencode = agent("opencode");
+    expect(paneShowsTurnRunning(ocScreen("Tea began", "   ⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt"), opencode)).toBe(true);
+    expect(
+      paneShowsTurnRunning(
+        ocScreen("Tea began", "   ■■■■■⬝⬝⬝ esc interrupt        shift+tab agents  ctrl+p commands    /tmp/x:main"),
+        opencode,
+      ),
+    ).toBe(true);
+    expect(
+      paneShowsTurnRunning(ocScreen("Tea began", "   ⬝⬝⬝⬝⬝⬝⬝⬝  esc again to interrupt"), opencode),
+    ).toBe(true);
+    expect(
+      paneShowsTurnRunning(ocScreen("Tea began", "  /tmp/x:main  14.6K (7%)  ctrl+p commands"), opencode),
+    ).toBe(false);
+  });
+
+  // The review's case: a finished answer that quotes the control, at an
+  // idle composer, took the second Escape when any of the last 30 lines
+  // could match.
+  it("does not take an OpenCode answer quoting `esc interrupt` for the running control", () => {
+    const opencode = agent("opencode");
+    expect(
+      paneShowsTurnRunning(
+        ocScreen("The footer reads ⬝⬝⬝ esc interrupt while it works.", "  /tmp/x:main  ctrl+p commands"),
+        opencode,
+      ),
+    ).toBe(false);
+    // With no composer edge in the capture, only the last line is the footer.
+    expect(
+      paneShowsTurnRunning("it shows esc interrupt while working\n> \n  ctrl+p commands", opencode),
+    ).toBe(false);
+  });
+
+  // Captured from OpenCode 1.19.6 at 140 columns with its sidebar open: the
+  // sidebar's wrapped cwd:branch shares the composer edge's row. Missing the
+  // edge there made the answer's own `────` the last rule, the quoted control
+  // under it the footer, and the idle pane took the second Escape.
+  it("reads a wide OpenCode with its sidebar on the composer edge's row", () => {
+    const opencode = agent("opencode");
+    expect(paneShowsTurnRunning(OPENCODE_SIDEBAR_IDLE, opencode)).toBe(false);
+    expect(paneShowsTurnRunning(OPENCODE_SIDEBAR_WORKING, opencode)).toBe(true);
+    // Mid-turn with the sidebar's text on the edge row as well.
+    const edge = OPENCODE_SIDEBAR_WORKING.split("\n").find((line) => line.startsWith("  ╹▀"))!;
+    const workingSidebarOnEdge = OPENCODE_SIDEBAR_WORKING.replace(
+      edge,
+      `${edge}    for-the-sidebar-check`,
+    );
+    expect(paneShowsTurnRunning(workingSidebarOnEdge, opencode)).toBe(true);
+  });
+
+  it("reads Claude's footer after its INSERT prelude, or its spinner line", () => {
+    const claude = agent("claude");
+    expect(
+      paneShowsTurnRunning(`answer\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on · esc to interrupt`, claude),
+    ).toBe(true);
+    expect(
+      paneShowsTurnRunning(`✻ Pondering… (3s · ↓ 10 tokens)\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`, claude),
+    ).toBe(true);
+    expect(paneShowsTurnRunning(`answer\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`, claude)).toBe(false);
+  });
+
+  it("does not take a quoted `esc to interrupt` above the composer for Claude's footer", () => {
+    expect(
+      paneShowsTurnRunning(
+        `the footer says esc to interrupt\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`,
+        agent("claude"),
+      ),
+    ).toBe(false);
+  });
+
+  it("has no verdict for an agent without a working rule", () => {
+    expect(paneShowsTurnRunning("anything", { ...agent("codex"), terminalRules: [] })).toBeNull();
   });
 });

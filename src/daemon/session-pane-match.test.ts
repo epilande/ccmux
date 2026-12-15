@@ -6,7 +6,8 @@ import {
 } from "./session-pane-match";
 import { SessionManager } from "./sessions";
 import type { ProcessInfo, Session, TmuxPane } from "../types/session";
-import { ZOMBIE_STALE_MS } from "../lib/config";
+import { SCAN_INTERVAL_MS, ZOMBIE_STALE_MS } from "../lib/config";
+import { SightingRuns } from "./scan-scheduler";
 
 describe("cleanupStaleSessions", () => {
   const createPane = (paneId: string): TmuxPane => ({
@@ -40,6 +41,40 @@ describe("cleanupStaleSessions", () => {
       pending = cleanupStaleSessions(manager, processes, panes, pending);
     }
   };
+
+  // Wired the way the daemon is (`index.ts`): every scan, with a removal
+  // confirmed only once its run of sightings spans the regular interval.
+  it("removes a dead session only once its run spans the interval, and keeps one seen in between", () => {
+    const manager = new SessionManager();
+    manager.createSession("s1", "/Users/test/.claude/projects/-Users-test-p/s1.jsonl");
+    manager.setPid("s1", 12345);
+    const alive: ProcessInfo = {
+      pid: 12345,
+      command: "claude",
+      agentType: "claude",
+      tty: "ttys001",
+      cwd: "/Users/test/p",
+      startTime: null,
+    };
+    let now = 0;
+    const runs = new SightingRuns(SCAN_INTERVAL_MS, () => now);
+    const scan = (at: number, processes: ProcessInfo[]) => {
+      now = at;
+      runs.record(cleanupStaleSessions(manager, processes, [], runs.confirmable()));
+    };
+
+    // Two isolated misses 5.2s apart, the pid seen on every scan between.
+    for (const at of [0, 1_300, 2_600, 3_900, 5_200]) {
+      scan(at, at === 0 || at === 5_200 ? [] : [alive]);
+    }
+    expect(manager.getSession("s1")).toBeDefined();
+
+    // Gone for good: removed once the misses span 5s, not at 1.3s.
+    scan(6_500, []);
+    expect(manager.getSession("s1")).toBeDefined();
+    scan(10_200, []);
+    expect(manager.getSession("s1")).toBeUndefined();
+  });
 
   it("should remove session when its tracked PID is no longer running", async () => {
     const manager = new SessionManager();

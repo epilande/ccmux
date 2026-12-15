@@ -10,6 +10,7 @@ import { SessionManager } from "./sessions";
 import { BUILTIN_AGENTS, type AgentDef } from "../lib/agents";
 import type { NotificationPayload } from "../lib/notify";
 import { SCAN_INTERVAL_MS } from "../lib/config";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 import type { Session, SessionStatus } from "../types/session";
 
 /** Lets pending promise chains inside `Notifier` (getPrefs -> focus checks
@@ -181,6 +182,138 @@ describe("decideNotification", () => {
       expect(decideNotification(prev, next, eventType)).toBe(expected);
     });
   }
+
+  it("a turn the user interrupted through ccmux is not a finish", () => {
+    expect(decideNotification("working", "idle", "updated", "interrupted")).toBeNull();
+    expect(decideNotification("waiting", "idle", "updated", "interrupted")).toBeNull();
+  });
+});
+
+describe("Notifier: interrupted turns", () => {
+  /** A codex row (no Claude involved: the tag is agent-agnostic) whose
+   *  manager reads the harness clock, so the tag can expire. */
+  function setup() {
+    let clock = PAST_GRACE_WINDOW;
+    const sessionManager = new SessionManager(() => clock);
+    const h = createHarness({ sessionManager, now: () => clock });
+    const notifier = new Notifier(h.deps);
+    notifier.start();
+    clock += PAST_GRACE_WINDOW;
+    const session = sessionManager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%1",
+      cwd: "/tmp/myapp",
+      pid: 1,
+    });
+    sessionManager.setLogPath(session.id, "/tmp/myapp/log.jsonl");
+    sessionManager.updateSession(session.id, { status: "working" });
+    return {
+      h,
+      notifier,
+      id: session.id,
+      sessionManager,
+      advance: (ms: number) => (clock += ms),
+    };
+  }
+
+  it("skips Finished for a non-Claude agent's interrupted turn", async () => {
+    const { h, notifier, id, sessionManager } = setup();
+    await tick();
+    sessionManager.markInterruptSending(id);
+    sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
+    sessionManager.updateSession(id, { status: "idle" });
+    // A later non-status update re-evaluates the same edge.
+    sessionManager.updateSession(id, { gitBranch: "main" });
+    await flush();
+
+    expect(h.scheduled.length).toBe(0);
+    expect(h.delivered.length).toBe(0);
+    notifier.stop();
+  });
+
+  it("still notifies a natural finish once the tag has expired", async () => {
+    const { h, notifier, id, sessionManager, advance } = setup();
+    await tick();
+    sessionManager.markInterruptSending(id);
+    sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
+    advance(INTERRUPT_TAG_TTL_MS);
+    sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.scheduled.length).toBe(1);
+    await h.fireScheduled();
+    expect(h.delivered.map((d) => d.event)).toEqual(["finished"]);
+    notifier.stop();
+  });
+
+  it("notifies the next turn's finish after an interrupted one", async () => {
+    const { h, notifier, id, sessionManager } = setup();
+    await tick();
+    sessionManager.markInterruptSending(id);
+    sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
+    sessionManager.updateSession(id, { status: "idle" });
+    sessionManager.updateSession(id, { status: "working" });
+    sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.scheduled.length).toBe(1);
+    notifier.stop();
+  });
+
+  it("notifies a turn that ended on its own before the stopping key went out", async () => {
+    // The guard was up (a first key, Claude's prelude or OpenCode's arming
+    // Escape, had gone out) but the sequence stopped short of the key that
+    // stops the turn, so nothing attributed the end to the user.
+    const { h, notifier, id, sessionManager } = setup();
+    await tick();
+    sessionManager.markInterruptSending(id);
+    sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(sessionManager.getSession(id)?.endReason ?? null).toBeNull();
+    expect(h.scheduled.length).toBe(1);
+    notifier.stop();
+  });
+
+  it("notifies a finish the agent's own log records as complete, tag or not", async () => {
+    const { h, notifier, id, sessionManager } = setup();
+    await tick();
+    sessionManager.markInterruptSending(id);
+    sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
+    sessionManager.updateSession(id, { status: "idle", turnCompleted: true });
+    await flush();
+
+    expect(sessionManager.getSession(id)?.endReason ?? null).toBeNull();
+    expect(sessionManager.isInterruptPending(id)).toBe(false);
+    expect(h.scheduled.length).toBe(1);
+    notifier.stop();
+  });
+
+  it("notifies the finish of a prompt sent before the stopped turn's idle was seen", async () => {
+    // An early Claude stop writes no record, and the next prompt landed
+    // before the scan that would have idled the row: it never left working.
+    const { h, notifier, id, sessionManager, advance } = setup();
+    await tick();
+    sessionManager.markInterruptSending(id);
+    sessionManager.attributeInterrupt(id);
+    sessionManager.settleInterruptDelivery(id, "sent", false);
+    advance(800);
+    sessionManager.updateSession(id, {
+      status: "working",
+      lastUserInputAt: new Date(PAST_GRACE_WINDOW * 2 + 500).toISOString(),
+    });
+    expect(sessionManager.isInterruptPending(id)).toBe(false);
+    sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(sessionManager.getSession(id)?.endReason ?? null).toBeNull();
+    expect(h.scheduled.length).toBe(1);
+    notifier.stop();
+  });
 });
 
 describe("Notifier", () => {

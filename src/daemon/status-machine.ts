@@ -94,7 +94,12 @@ export function processEntry(
   entry: LogEntry,
   currentState: SessionState,
 ): SessionState {
-  const next = processEntryByType(entry, currentState);
+  let next = processEntryByType(entry, currentState);
+  // `turnCompleted` speaks for the turn that just ended, so anything that
+  // starts work again outdates it.
+  if (next.status !== "idle" && next.turnCompleted !== undefined) {
+    next = { ...next, turnCompleted: undefined };
+  }
   // Claude writes some entries with no `timestamp` (`mode`, `last-prompt`,
   // `ai-title`, `file-history-snapshot`, ...), and on a first turn they land
   // right after the prompt. The cascade reads `lastActivityAt` as the log's
@@ -176,6 +181,7 @@ function processProgressEntry(
         pendingTaskIds: undefined,
         hasActiveSubagent: false,
         lastActivityAt: entry.timestamp,
+        ...(entry.progress.type === "Stop" ? { turnCompleted: true } : {}),
       };
     default:
       return { ...currentState, lastActivityAt: entry.timestamp };
@@ -198,6 +204,7 @@ function processResultEntry(
     pendingTaskIds: undefined,
     hasActiveSubagent: false,
     lastActivityAt: entry.timestamp,
+    turnCompleted: true,
   };
 }
 
@@ -343,6 +350,11 @@ function processAssistantEntry(
   // end their transcripts with it (observed live), and treating it as
   // terminal makes their completion instant instead of waiting out the
   // silence-based stale sweep.
+  //
+  // It is also the model's own record that the turn ran to its end
+  // (`turnCompleted`): an interrupted turn's last entry carries no
+  // `stop_reason` (checked on 2.1.346), and this entry can be read, and idle
+  // the row, before the `turn_duration` that follows it.
   if (
     !thinkingOnly &&
     (entry.message.stop_reason === "end_turn" ||
@@ -350,6 +362,7 @@ function processAssistantEntry(
   ) {
     return {
       ...newState,
+      turnCompleted: true,
       status: "idle",
       attentionType: null,
       pendingTool: null,
@@ -387,6 +400,30 @@ function processUserEntry(
   const kind = classifyClaudeUserEntry(entry);
   if (kind === "bookkeeping") {
     return { ...currentState, cwd, project, version, gitBranch };
+  }
+
+  // An interrupt ends the turn the way `turn_duration` does, and nothing
+  // else would say so: Claude fires no Stop hook for it, and the entry is a
+  // text array the branch below would read as tool results resuming the
+  // turn. Without this the row stays `working` until the stale-pane check
+  // catches up, which lets the picker's `i` send a second key into the
+  // composer the first one returned it to.
+  if (kind === "interrupt") {
+    return {
+      ...currentState,
+      turnCompleted: undefined,
+      status: "idle",
+      attentionType: null,
+      pendingTool: null,
+      pendingToolIds: undefined,
+      pendingTaskIds: undefined,
+      hasActiveSubagent: false,
+      cwd,
+      project,
+      version,
+      gitBranch,
+      lastActivityAt: entry.timestamp,
+    };
   }
 
   // When user provides input after ExitPlanMode, exit plan mode
@@ -512,6 +549,9 @@ function processSystemEntry(
       pendingTaskIds: undefined,
       hasActiveSubagent: false,
       lastActivityAt: entry.timestamp,
+      // Written only when a turn runs to its end: an interrupt leaves its
+      // own record and no `turn_duration` (Claude Code 2.1.346).
+      turnCompleted: true,
     };
   }
   return { ...currentState, lastActivityAt: entry.timestamp };

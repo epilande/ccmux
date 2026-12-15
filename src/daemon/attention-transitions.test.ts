@@ -30,6 +30,7 @@ import {
 } from "./attention-transitions";
 import { AttentionTracker } from "./attention-tracker";
 import { SessionManager } from "./sessions";
+import { INTERRUPT_TAG_TTL_MS } from "../lib/interrupt";
 
 /** Lets the finish verdict's lookup -> re-read -> write chain settle. A real
  * macrotask, so every already-queued microtask drains first. */
@@ -125,6 +126,109 @@ describe("classifyAttentionEdge", () => {
   it("ignores idle reached from nowhere", () => {
     expect(classifyAttentionEdge(null, "idle")).toBeNull();
     expect(classifyAttentionEdge("idle", "idle")).toBeNull();
+  });
+
+  it("reads a turn ccmux was asked to stop as interrupted, not finished", () => {
+    expect(classifyAttentionEdge("working", "idle", "interrupted")).toBe(
+      "interrupted",
+    );
+    expect(classifyAttentionEdge("waiting", "idle", "interrupted")).toBe(
+      "interrupted",
+    );
+    expect(classifyAttentionEdge("idle", "working", "interrupted")).toBe(
+      "new-work",
+    );
+  });
+});
+
+describe("AttentionTransitions: interrupted turns", () => {
+  it("never marks a turn the user interrupted unread, and asks tmux nothing", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
+    h.sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.attention(id)).toBeNull();
+    expect(h.lookups).toBe(0);
+    h.transitions.stop();
+  });
+
+  it("clears an unread mark left by the previous turn", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    await h.turn(id);
+    expect(h.attention(id)).toBe("unread");
+
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
+    h.sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.attention(id)).toBeNull();
+    h.transitions.stop();
+  });
+
+  it("marks unread a turn the agent's log records as complete, though tagged", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
+    h.sessionManager.updateSession(id, { status: "idle", turnCompleted: true });
+    await flush();
+
+    expect(h.attention(id)).toBe("unread");
+    h.transitions.stop();
+  });
+
+  it("marks unread the finish of a prompt sent after the tag, with no idle seen between", async () => {
+    const h = createHarness();
+    h.transitions.start();
+    const id = h.createSession();
+    h.sessionManager.updateSession(id, { status: "working" });
+    h.sessionManager.markInterruptSending(id);
+    h.sessionManager.attributeInterrupt(id);
+    h.sessionManager.settleInterruptDelivery(id, "sent", false);
+    h.sessionManager.updateSession(id, {
+      lastUserInputAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    h.sessionManager.updateSession(id, { status: "idle" });
+    await flush();
+
+    expect(h.attention(id)).toBe("unread");
+    h.transitions.stop();
+  });
+
+  it("marks a natural finish unread once the tag has expired", async () => {
+    const start = new Date("2024-01-15T12:00:00Z");
+    setSystemTime(start);
+    try {
+      const h = createHarness();
+      h.transitions.start();
+      const id = h.createSession();
+      h.sessionManager.updateSession(id, { status: "working" });
+      h.sessionManager.markInterruptSending(id);
+      h.sessionManager.attributeInterrupt(id);
+      h.sessionManager.settleInterruptDelivery(id, "sent", false);
+      setSystemTime(new Date(start.getTime() + INTERRUPT_TAG_TTL_MS));
+      h.sessionManager.updateSession(id, { status: "idle" });
+      await flush();
+
+      expect(h.attention(id)).toBe("unread");
+      h.transitions.stop();
+    } finally {
+      setSystemTime();
+    }
   });
 });
 
