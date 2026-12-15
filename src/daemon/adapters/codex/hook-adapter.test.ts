@@ -82,7 +82,9 @@ describe("CodexHookAdapter", () => {
           }>;
         };
       };
-      expect(hooks.hooks.SessionStart[0].matcher).toBe("startup|resume|clear");
+      expect(hooks.hooks.SessionStart[0].matcher).toBe(
+        "startup|resume|clear|compact|fork",
+      );
       expect(hooks.hooks.SessionStart[0].hooks[0].type).toBe("command");
       expect(hooks.hooks.SessionStart[0].hooks[0].command).toBe(
         join(codexHooksDir, "ccmux-session-start.sh"),
@@ -120,6 +122,84 @@ describe("CodexHookAdapter", () => {
         lines.some((l) => l.includes("already installed in hooks.json")),
       ).toBe(true);
       expect(lines.some((l) => l.includes("already enabled"))).toBe(true);
+    });
+
+    it("updates an installed SessionStart hook with the complete matcher", async () => {
+      const scriptPath = join(codexHooksDir, "ccmux-session-start.sh");
+      writeHooksFile({
+        hooks: {
+          SessionStart: [
+            {
+              matcher: "startup|resume|clear",
+              hooks: [
+                { type: "command", command: scriptPath, timeoutSec: 1 },
+              ],
+            },
+          ],
+        },
+      });
+
+      await adapter.install();
+
+      const hooks = readHooksFile() as {
+        hooks: {
+          SessionStart: Array<{
+            matcher?: string;
+            hooks: Array<{ command: string }>;
+          }>;
+        };
+      };
+      expect(hooks.hooks.SessionStart).toHaveLength(1);
+      expect(hooks.hooks.SessionStart[0].matcher).toBe(
+        "startup|resume|clear|compact|fork",
+      );
+      expect(hooks.hooks.SessionStart[0].hooks).toHaveLength(1);
+      expect(hooks.hooks.SessionStart[0].hooks[0].command).toBe(scriptPath);
+    });
+
+    it("separates a shared SessionStart group before updating its matcher", async () => {
+      const scriptPath = join(codexHooksDir, "ccmux-session-start.sh");
+      const userHook = {
+        type: "command",
+        command: "/Users/me/my-session-start.sh",
+        timeoutSec: 5,
+      };
+      writeHooksFile({
+        hooks: {
+          SessionStart: [
+            {
+              matcher: "startup|resume|clear",
+              statusMessage: "Shared session hooks",
+              hooks: [
+                userHook,
+                { type: "command", command: scriptPath, timeoutSec: 1 },
+              ],
+            },
+          ],
+        },
+      });
+
+      await adapter.install();
+
+      const hooks = readHooksFile() as {
+        hooks: {
+          SessionStart: Array<{
+            matcher?: string;
+            statusMessage?: string;
+            hooks: Array<{ type: string; command: string; timeoutSec: number }>;
+          }>;
+        };
+      };
+      expect(hooks.hooks.SessionStart).toHaveLength(2);
+      expect(hooks.hooks.SessionStart[0]).toEqual({
+        matcher: "startup|resume|clear",
+        statusMessage: "Shared session hooks",
+        hooks: [userHook],
+      });
+      expect(hooks.hooks.SessionStart[1]).toEqual({
+        matcher: "startup|resume|clear|compact|fork",
+        hooks: [{ type: "command", command: scriptPath, timeoutSec: 1 }],
+      });
     });
 
     it("preserves user-owned hooks in the same slot", async () => {

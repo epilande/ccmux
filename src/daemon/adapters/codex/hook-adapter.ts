@@ -65,7 +65,7 @@ interface CodexHooksFile {
  *
  * `install()` targets three hook events:
  *
- *   SessionStart        (matcher "startup|resume|clear")
+ *   SessionStart        (matcher "startup|resume|clear|compact|fork")
  *   Stop
  *   PermissionRequest
  *
@@ -124,7 +124,7 @@ export class CodexHookAdapter implements HookAdapter {
       {
         slot: "SessionStart",
         script: SESSION_START_SCRIPT,
-        matcher: "startup|resume|clear",
+        matcher: "startup|resume|clear|compact|fork",
       },
       { slot: "Stop", script: STOP_SCRIPT },
       {
@@ -354,10 +354,37 @@ function ensureHookEntry(
 ): boolean {
   hooksFile.hooks = hooksFile.hooks ?? {};
   const groups = (hooksFile.hooks[slot] = hooksFile.hooks[slot] ?? []);
-  const already = groups.some((g) =>
-    g.hooks?.some((h) => h.command === scriptPath),
+  const groupIndex = groups.findIndex((group) =>
+    group.hooks?.some((hook) => hook.command === scriptPath),
   );
-  if (already) return false;
+  if (groupIndex !== -1) {
+    if (matcher === undefined || groups[groupIndex]!.matcher === matcher) {
+      return false;
+    }
+
+    const group = groups[groupIndex]!;
+    const ownedHooks = (group.hooks ?? []).filter(
+      (hook) => hook.command === scriptPath,
+    );
+    const userHooks = (group.hooks ?? []).filter(
+      (hook) => hook.command !== scriptPath,
+    );
+    const ownedGroup: CodexMatcherGroup = {
+      matcher,
+      hooks: ownedHooks,
+    };
+    if (userHooks.length === 0) {
+      groups[groupIndex] = { ...group, matcher };
+    } else {
+      groups.splice(
+        groupIndex,
+        1,
+        { ...group, hooks: userHooks },
+        ownedGroup,
+      );
+    }
+    return true;
+  }
   const entry: CodexMatcherGroup = {
     ...(matcher ? { matcher } : {}),
     hooks: [
