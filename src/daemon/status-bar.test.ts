@@ -4,6 +4,7 @@ import { StatusBar, statusBarValues } from "./status-bar";
 import type { StatusBarConfig } from "../lib/preferences";
 import type { IconStyle } from "../lib/icons";
 import type { SessionStatus } from "../types/session";
+import { tmuxBatchArgs } from "../lib/tmux-exec";
 
 const panes = [
   { paneId: "%1", windowId: "@10" },
@@ -19,8 +20,8 @@ const stateMarks = { waiting: ` ${red("■")}`, working: workingMark, idle: idle
 function harness(config?: StatusBarConfig) {
   const sessions = new SessionManager();
   const calls: string[][] = [];
-  const bar = new StatusBar(sessions, { statusBar: config }, async (args) => {
-    calls.push(args);
+  const bar = new StatusBar(sessions, { statusBar: config }, async (commands) => {
+    calls.push(...commands);
     return true;
   });
   const add = (paneId = "%1") =>
@@ -56,7 +57,7 @@ describe("status bar", () => {
       const bar = new StatusBar(
         sessions,
         { statusBar: { animateWorking } },
-        async (args) => { calls.push(args); return true; },
+        async (commands) => { calls.push(...commands); return true; },
         async () => { probes++; return version; },
       );
       const session = sessions.createPaneTrackedSession({
@@ -68,7 +69,7 @@ describe("status bar", () => {
       try {
         await bar.refresh();
         expect(calls).toContainEqual([
-          "set-option", "-w", "-t", "@10", "@ccmux_state_mark",
+          "set-option", "-qw", "-t", "@10", "@ccmux_state_mark",
           animated ? " #[fg=yellow]#{A/2:◐,◓,◑,◒}#[fg=default]" : workingMark,
         ]);
         expect(calls).toContainEqual(["set-option", "-qwu", "-t", "@10", "@ccmux_mark"]);
@@ -133,7 +134,7 @@ describe("status bar", () => {
     let probes = 0;
     const bar = new StatusBar(
       sessions, { statusBar: { animateWorking: true } },
-      async (args) => { calls.push(args); return true; },
+      async (commands) => { calls.push(...commands); return true; },
       async () => { probes++; return version; },
     );
     const session = sessions.createPaneTrackedSession({
@@ -159,7 +160,7 @@ describe("status bar", () => {
       bar.updatePanes(panes);
       await bar.refresh();
       expect(calls).toContainEqual([
-        "set-option", "-w", "-t", "@10", "@ccmux_state_mark", workingMark,
+        "set-option", "-qw", "-t", "@10", "@ccmux_state_mark", workingMark,
       ]);
       expect(probes).toBe(2);
     } finally {
@@ -173,7 +174,7 @@ describe("status bar", () => {
     let version: string | null = null;
     const bar = new StatusBar(
       sessions, { statusBar: { animateWorking: true } },
-      async (args) => { calls.push(args); return true; },
+      async (commands) => { calls.push(...commands); return true; },
       async () => version,
     );
     const session = sessions.createPaneTrackedSession({
@@ -185,13 +186,13 @@ describe("status bar", () => {
     try {
       await bar.refresh();
       expect(calls).toContainEqual([
-        "set-option", "-w", "-t", "@10", "@ccmux_state_mark", workingMark,
+        "set-option", "-qw", "-t", "@10", "@ccmux_state_mark", workingMark,
       ]);
       calls.length = 0;
       version = "3.8";
       await bar.refresh();
       expect(calls).toEqual([[
-        "set-option", "-w", "-t", "@10", "@ccmux_state_mark",
+        "set-option", "-qw", "-t", "@10", "@ccmux_state_mark",
         " #[fg=yellow]#{A/2:◐,◓,◑,◒}#[fg=default]",
       ]]);
     } finally {
@@ -282,8 +283,8 @@ describe("status bar", () => {
           },
           iconStyle: style,
         },
-        async (args) => {
-          calls.push(args);
+        async (commands) => {
+          calls.push(...commands);
           return true;
         },
       );
@@ -315,7 +316,7 @@ describe("status bar", () => {
           icon
             ? [
                 "set-option",
-                "-w",
+                "-qw",
                 "-t",
                 window,
                 "@ccmux_mark",
@@ -325,7 +326,7 @@ describe("status bar", () => {
         );
         expect(calls).toContainEqual(
           icon
-            ? ["set-option", "-w", "-t", window, "@ccmux_state_mark", ` #[fg=${color}]${icon}#[fg=default]`]
+            ? ["set-option", "-qw", "-t", window, "@ccmux_state_mark", ` #[fg=${color}]${icon}#[fg=default]`]
             : ["set-option", "-qwu", "-t", window, "@ccmux_state_mark"],
         );
       }
@@ -382,7 +383,7 @@ describe("status bar", () => {
       expect(calls).toContainEqual(["set-option", "-g", "@ccmux_waiting", "1"]);
       expect(calls).toContainEqual([
         "set-option",
-        "-w",
+        "-qw",
         "-t",
         "@10",
         "@ccmux_mark",
@@ -432,7 +433,7 @@ describe("status bar", () => {
     expect(initial.filter((args) => args[1] === "-g")).toHaveLength(4);
     expect(initial).toContainEqual([
       "set-option",
-      "-w",
+      "-qw",
       "-t",
       "@10",
       "@ccmux_mark",
@@ -571,7 +572,7 @@ describe("status bar", () => {
     await bar.refresh();
     expect(calls).toEqual([
       ["set-option", "-g", "@ccmux_working", "1"],
-      ["set-option", "-w", "-t", "@10", "@ccmux_state_mark", workingMark],
+      ["set-option", "-qw", "-t", "@10", "@ccmux_state_mark", workingMark],
     ]);
     await bar.stop();
   });
@@ -583,7 +584,7 @@ describe("status bar", () => {
     bar.updatePanes(panes);
     await bar.refresh();
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@10", "@ccmux_state_mark", idleMark,
+      "set-option", "-qw", "-t", "@10", "@ccmux_state_mark", idleMark,
     ]);
     calls.length = 0;
     sessions.setAttentionState(session.id, "unread");
@@ -591,7 +592,7 @@ describe("status bar", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(calls).toContainEqual([
       "set-option",
-      "-w",
+      "-qw",
       "-t",
       "@10",
       "@ccmux_mark",
@@ -612,7 +613,7 @@ describe("status bar", () => {
     ]);
     expect(calls).toContainEqual([
       "set-option",
-      "-w",
+      "-qw",
       "-t",
       "@20",
       "@ccmux_mark",
@@ -622,7 +623,7 @@ describe("status bar", () => {
       "set-option", "-qwu", "-t", "@10", "@ccmux_state_mark",
     ]);
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@20", "@ccmux_state_mark", ` ${green("●")}`,
+      "set-option", "-qw", "-t", "@20", "@ccmux_state_mark", ` ${green("●")}`,
     ]);
     calls.length = 0;
     sessions.setAttentionState(session.id, "read");
@@ -635,17 +636,17 @@ describe("status bar", () => {
       "@ccmux_mark",
     ]);
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@20", "@ccmux_state_mark", idleMark,
+      "set-option", "-qw", "-t", "@20", "@ccmux_state_mark", idleMark,
     ]);
     sessions.updateSession(session.id, { status: "working" });
     await bar.refresh();
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@20", "@ccmux_state_mark", workingMark,
+      "set-option", "-qw", "-t", "@20", "@ccmux_state_mark", workingMark,
     ]);
     sessions.updateSession(session.id, { status: "waiting" });
     await bar.refresh();
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@20", "@ccmux_state_mark", ` ${red("■")}`,
+      "set-option", "-qw", "-t", "@20", "@ccmux_state_mark", ` ${red("■")}`,
     ]);
     calls.length = 0;
     sessions.removeSession(session.id);
@@ -677,13 +678,13 @@ describe("status bar", () => {
     sessions.removeSession(waiting.id);
     await bar.refresh();
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@10", "@ccmux_state_mark", workingMark,
+      "set-option", "-qw", "-t", "@10", "@ccmux_state_mark", workingMark,
     ]);
     calls.length = 0;
     sessions.updateSession(working.id, { status: "idle" });
     await bar.refresh();
     expect(calls).toContainEqual([
-      "set-option", "-w", "-t", "@10", "@ccmux_state_mark", idleMark,
+      "set-option", "-qw", "-t", "@10", "@ccmux_state_mark", idleMark,
     ]);
     calls.length = 0;
     sessions.removeSession(working.id);
@@ -694,13 +695,49 @@ describe("status bar", () => {
     await bar.stop();
   });
 
-  it("retries a failed state write without republishing unchanged values", async () => {
+  it("sends each pass as one tmux invocation", async () => {
     const sessions = new SessionManager();
-    const calls: string[][] = [];
+    const batches: string[][][] = [];
+    const bar = new StatusBar(sessions, {}, async (commands) => {
+      batches.push(commands);
+      return true;
+    });
+    const session = sessions.createPaneTrackedSession({
+      paneId: "%1", agentType: "claude", cwd: "/repo", pid: 123,
+    });
+    bar.updatePanes(panes);
+    bar.start();
+    await bar.refresh();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(8);
+    sessions.updateSession(session.id, { status: "waiting" });
+    await bar.refresh();
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual([
+      ["set-option", "-g", "@ccmux_waiting", "1"],
+      ["set-option", "-g", "@ccmux_status", red("■ 1")],
+      ["set-option", "-qw", "-t", "@10", "@ccmux_mark", ` ${red("■")}`],
+      ["set-option", "-qw", "-t", "@10", "@ccmux_state_mark", stateMarks.waiting],
+    ]);
+    await bar.stop();
+    expect(batches).toHaveLength(3);
+    expect(batches[2]).toEqual([
+      ["set-option", "-gu", "@ccmux_waiting"],
+      ["set-option", "-gu", "@ccmux_unread"],
+      ["set-option", "-gu", "@ccmux_working"],
+      ["set-option", "-gu", "@ccmux_status"],
+      ["set-option", "-qwu", "-t", "@10", "@ccmux_mark"],
+      ["set-option", "-qwu", "-t", "@10", "@ccmux_state_mark"],
+    ]);
+  });
+
+  it("retries a failed batch whole on the next pass, then goes quiet", async () => {
+    const sessions = new SessionManager();
+    const batches: string[][][] = [];
     let failing = true;
-    const bar = new StatusBar(sessions, {}, async (args) => {
-      calls.push(args);
-      return !(failing && args.includes("@10") && args.includes("@ccmux_state_mark"));
+    const bar = new StatusBar(sessions, {}, async (commands) => {
+      batches.push(commands);
+      return !failing;
     });
     sessions.createPaneTrackedSession({
       paneId: "%1", agentType: "claude", cwd: "/repo", pid: 123,
@@ -708,13 +745,64 @@ describe("status bar", () => {
     bar.updatePanes(panes);
     bar.start();
     await bar.refresh();
-    calls.length = 0;
+    expect(batches).toHaveLength(1);
     failing = false;
     await bar.refresh();
-    expect(calls).toEqual([
-      ["set-option", "-w", "-t", "@10", "@ccmux_state_mark", idleMark],
-    ]);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual(batches[0]);
+    await bar.refresh();
+    expect(batches).toHaveLength(2);
     await bar.stop();
+  });
+
+  it("splits a pass too long for one tmux command line and commits each part", async () => {
+    const sessions = new SessionManager();
+    const batches: string[][][] = [];
+    // The second invocation fails; the others land.
+    const bar = new StatusBar(sessions, {}, async (commands) => {
+      batches.push(commands);
+      return batches.length !== 2;
+    });
+    const many = Array.from({ length: 300 }, (_, i) => ({
+      paneId: `%${i}`,
+      windowId: `@${i}`,
+    }));
+    for (const pane of many) {
+      const session = sessions.createPaneTrackedSession({
+        paneId: pane.paneId, agentType: "claude", cwd: "/repo", pid: 123,
+      });
+      sessions.updateSession(session.id, { status: "working" });
+    }
+    // tmux refuses a command over 1000 args or 16 KB packed.
+    const fits = (batch: string[][]) => {
+      const args = tmuxBatchArgs(batch);
+      const bytes = args.reduce(
+        (sum, arg) => sum + Buffer.byteLength(arg) + 1,
+        0,
+      );
+      return args.length <= 1000 && bytes < 16384;
+    };
+    bar.updatePanes(many);
+    bar.start();
+    await bar.refresh();
+    expect(batches.length).toBeGreaterThan(2);
+    for (const batch of batches) expect(fits(batch)).toBe(true);
+    expect(batches.flat()).toHaveLength(4 + 300 * 2);
+    const failed = batches[1];
+    batches.length = 0;
+    await bar.refresh();
+    expect(batches).toEqual([failed]);
+    batches.length = 0;
+    await bar.refresh();
+    expect(batches).toEqual([]);
+    await bar.stop();
+    expect(batches.length).toBeGreaterThan(1);
+    for (const batch of batches) expect(fits(batch)).toBe(true);
+    expect(batches.flat()).toHaveLength(4 + 300);
+    for (const pane of many)
+      expect(batches.flat()).toContainEqual([
+        "set-option", "-qwu", "-t", pane.windowId, "@ccmux_state_mark",
+      ]);
   });
 
   it("uses custom icons/colors and falls back on malformed hand-edited values", () => {
@@ -769,56 +857,65 @@ describe("status bar", () => {
     expect(values.windows.get("@20")).toBe(" ●");
   });
 
-  it("retries failed writes on the next scan without rewriting successful values", async () => {
+  it("retries a batch whose tmux run throws on the next scan", async () => {
     const sessions = new SessionManager();
     const calls: string[][] = [];
     let failing = true;
     const bar = new StatusBar(
       sessions,
       { statusBar: { enabled: true } },
-      async (args) => {
-        calls.push(args);
-        if (failing && args.includes("@ccmux_unread"))
-          throw new Error("tmux unavailable");
+      async (commands) => {
+        if (failing) throw new Error("tmux unavailable");
+        calls.push(...commands);
         return true;
       },
     );
     bar.start();
     bar.updatePanes([]);
     await bar.refresh();
-    calls.length = 0;
+    expect(calls).toEqual([]);
     failing = false;
     bar.updatePanes([]);
     await bar.refresh();
-    expect(calls).toEqual([["set-option", "-g", "@ccmux_unread", "0"]]);
+    expect(calls).toEqual([
+      ["set-option", "-g", "@ccmux_waiting", "0"],
+      ["set-option", "-g", "@ccmux_unread", "0"],
+      ["set-option", "-g", "@ccmux_working", "0"],
+      ["set-option", "-g", "@ccmux_status", ""],
+    ]);
+    calls.length = 0;
+    bar.updatePanes([]);
+    await bar.refresh();
+    expect(calls).toEqual([]);
     await bar.stop();
   });
 
   it("stops further writes when server loss arrives during an in-flight write", async () => {
     const sessions = new SessionManager();
-    const calls: string[][] = [];
+    const batches: string[][][] = [];
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const bar = new StatusBar(sessions, {}, async (args) => {
-      calls.push(args);
-      if (calls.length === 1) await blocked;
+    const bar = new StatusBar(sessions, {}, async (commands) => {
+      batches.push(commands);
+      if (batches.length === 1) await blocked;
       return true;
     });
     bar.updatePanes(panes);
     bar.start();
     const pending = bar.refresh();
     await Promise.resolve();
-    expect(calls).toHaveLength(1);
+    expect(batches).toHaveLength(1);
     bar.updatePanes([], true);
     release();
     await pending;
-    expect(calls).toHaveLength(1);
-    calls.length = 0;
+    expect(batches).toHaveLength(1);
+    batches.length = 0;
     bar.updatePanes(panes);
     await bar.refresh();
-    expect(calls.filter((args) => args[1] === "-g")).toHaveLength(4);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].filter((args) => args[1] === "-g")).toHaveLength(4);
     await bar.stop();
   });
 
@@ -840,14 +937,16 @@ describe("status bar", () => {
     const bar = new StatusBar(
       sessions,
       { statusBar: { enabled: true } },
-      async (args) => {
+      async (commands) => {
         if (first) {
           first = false;
           await blocked;
         }
-        const name = args[1].includes("w") ? `${args[3]}/${args[4]}` : args[2];
-        if (args[1].includes("u")) values.delete(name);
-        else values.set(name, args.at(-1)!);
+        for (const args of commands) {
+          const name = args[1].includes("w") ? `${args[3]}/${args[4]}` : args[2];
+          if (args[1].includes("u")) values.delete(name);
+          else values.set(name, args.at(-1)!);
+        }
         return true;
       },
     );
@@ -883,6 +982,7 @@ describe("status bar", () => {
     });
     sessions.updateSession(session.id, { status: "waiting" });
     const calls: string[][] = [];
+    let runs = 0;
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
@@ -891,8 +991,9 @@ describe("status bar", () => {
     const bar = new StatusBar(
       sessions,
       { statusBar: { enabled: true } },
-      async (args) => {
-        calls.push(args);
+      async (commands) => {
+        runs++;
+        calls.push(...commands);
         if (first) {
           first = false;
           await blocked;
@@ -905,7 +1006,7 @@ describe("status bar", () => {
     await Promise.resolve();
     sessions.updateSession(session.id, { status: "working" });
     const stopping = bar.stop();
-    expect(calls).toHaveLength(1);
+    expect(runs).toBe(1);
     release();
     await stopping;
     const cleanup = calls.findIndex((args) => args[1] === "-gu");

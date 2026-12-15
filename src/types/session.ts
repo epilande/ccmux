@@ -6,6 +6,13 @@ import type { InvocationStatus } from "./invocation";
 export type SessionStatus = "working" | "waiting" | "idle";
 
 /**
+ * Why a session's turn last ended, when it was not the agent finishing on its
+ * own: `"interrupted"` means the user stopped it through ccmux (the picker's
+ * `i`, `POST /sessions/:id/interrupt`).
+ */
+export type SessionEndReason = "interrupted";
+
+/**
  * How ccmux identifies and tracks a live session.
  * - `native`: tracked by native agent session id (Claude/Codex via hooks).
  * - `pane`: tracked by tmux pane identity (process + terminal scanning).
@@ -175,6 +182,13 @@ export interface Session {
   attentionGeneration: number;
   /** Status before the last transition */
   previousStatus: SessionStatus | null;
+  /**
+   * Set on the `idle` edge that ended a turn ccmux was asked to interrupt
+   * (`SessionManager.markInterruptRequested`): that edge is the stop the user
+   * asked for, so it fires no Finished notification and marks nothing
+   * unread. Absent or null otherwise; the next status edge clears it.
+   */
+  endReason?: SessionEndReason | null;
   /** Inbox-style attention state (null/unread/read), orthogonal to status */
   attentionState: AttentionState;
   /** ISO timestamp of when the user last viewed this session */

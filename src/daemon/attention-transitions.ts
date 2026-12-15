@@ -1,4 +1,4 @@
-import type { SessionStatus } from "../types/session";
+import type { SessionEndReason, SessionStatus } from "../types/session";
 import {
   isBackgroundSession,
   type SessionEvent,
@@ -18,22 +18,24 @@ export interface AttentionTransitionsDeps {
 }
 
 /** What a status edge means for attention. `new-work` clears it; a
- * `finished` turn lands `unread` or `read`. */
-export type AttentionEdge = "new-work" | "finished";
+ * `finished` turn lands `unread` or `read`; an `interrupted` one clears it,
+ * since the user stopped it on purpose and has nothing new to read. */
+export type AttentionEdge = "new-work" | "finished" | "interrupted";
 
 /**
  * Pure decision core: given a status transition, what it does to attention.
  * Entering `working`/`waiting` is new work (a `working <-> waiting` swap
  * included, where the clear is a no-op); entering `idle` from either is a
- * finished turn.
+ * finished turn, unless ccmux was asked to stop it (`endReason`).
  */
 export function classifyAttentionEdge(
   prev: SessionStatus | null,
   next: SessionStatus,
+  endReason: SessionEndReason | null = null,
 ): AttentionEdge | null {
   if (next === "working" || next === "waiting") return "new-work";
   if (next === "idle" && (prev === "working" || prev === "waiting")) {
-    return "finished";
+    return endReason === "interrupted" ? "interrupted" : "finished";
   }
   return null;
 }
@@ -106,11 +108,15 @@ export class AttentionTransitions {
 
     // `resetPaneTrackedSessionState` lands here as idle with no previous
     // status: a replaced agent, not a finished turn.
-    const edge = classifyAttentionEdge(session.previousStatus, session.status);
-    if (edge === "new-work") {
+    const edge = classifyAttentionEdge(
+      session.previousStatus,
+      session.status,
+      session.endReason ?? null,
+    );
+    if (edge === "new-work" || edge === "interrupted") {
       // Synchronous on purpose: no await between the status change and the
       // clear, so no client ever sees a new turn still carrying the last
-      // one's unread mark.
+      // one's unread mark. A turn stopped through ccmux clears the same way.
       this.deps.tracker.clearRead(session.id);
       this.deps.sessionManager.setAttentionState(session.id, null);
     } else if (edge === "finished") {

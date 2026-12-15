@@ -3626,6 +3626,46 @@ describe("reconcileAll", () => {
       expect(session.attentionState).toBeNull(); // unchanged
     });
   });
+
+  describe("interrupted turns: the 30s activity guard is lifted", () => {
+    // An Escape before Claude wrote anything leaves no transcript record, so
+    // only the pane says the turn is over. The activity was a second ago,
+    // well inside the guard that would otherwise skip the pane until 30s.
+    const T0 = new Date("2024-01-15T12:00:00Z").getTime();
+
+    function tagged(trackingMode: "native" | "pane", tag = true) {
+      const manager = new SessionManager(() => T0);
+      const id = makeSession(manager, {
+        trackingMode,
+        status: "working",
+        pid: 12345,
+        tmuxPane: "%1",
+        lastActivityAt: new Date(T0 - 1_000).toISOString(),
+      });
+      if (tag) manager.markInterruptRequested(id);
+      return { manager, id, deps: makeDeps(manager, { now: () => T0 }) };
+    }
+
+    const snapshot = (trackingMode: "native" | "pane") =>
+      trackingMode === "native"
+        ? makeSnapshot({ processes: [fakeProcess()], panes: [fakePane()] })
+        : makeSnapshot({ panes: [fakePane()] });
+
+    for (const trackingMode of ["native", "pane"] as const) {
+      it(`idles a tagged ${trackingMode} row whose pane is back at the composer`, async () => {
+        const { manager, id, deps } = tagged(trackingMode);
+        await reconcileAll(deps, snapshot(trackingMode));
+        expect(manager.getSession(id)!.status).toBe("idle");
+        expect(manager.getSession(id)!.endReason).toBe("interrupted");
+      });
+
+      it(`keeps the guard for an untagged ${trackingMode} row`, async () => {
+        const { manager, id, deps } = tagged(trackingMode, false);
+        await reconcileAll(deps, snapshot(trackingMode));
+        expect(manager.getSession(id)!.status).toBe("working");
+      });
+    }
+  });
 });
 
 describe("collectPaneTrackedSources (wiring)", () => {

@@ -308,6 +308,68 @@ describe("getAgents", () => {
     expect(agents.find((a) => a.name === "codex")?.modelFlag).toBe("-m");
   });
 
+  it("declares the interrupt keys each built-in was verified with", () => {
+    // docs/agent-adapters.md#interrupting-a-turn has the evidence per row. A
+    // change here changes what `i` types into a live agent: re-verify first.
+    const keys = Object.fromEntries(
+      BUILTIN_AGENTS.map((agent) => [agent.name, agent.interrupt?.keys]),
+    );
+    expect(keys).toEqual({
+      claude: ["Escape"],
+      opencode: ["Escape", "Escape"],
+      codex: ["Escape"],
+      cursor: ["C-c"],
+      antigravity: ["Escape"],
+      gemini: ["Escape"],
+      omp: ["Escape"],
+      pi: ["Escape"],
+      copilot: ["C-c"],
+    });
+    // Only Claude's vim mode reads Escape as something else first.
+    expect(
+      BUILTIN_AGENTS.filter((agent) => agent.interrupt?.prelude).map(
+        (agent) => agent.name,
+      ),
+    ).toEqual(["claude"]);
+    const claude = BUILTIN_AGENTS.find((agent) => agent.name === "claude");
+    expect(claude?.interrupt?.prelude).toEqual({
+      whenPaneShows: "-- INSERT --",
+      keys: ["Escape"],
+    });
+  });
+
+  it("carries a configured interrupt through the merge, and leaves a custom agent without one uninterruptible", () => {
+    const agents = getAgents({
+      agents: {
+        myagent: { processMatch: "myagent", interrupt: { keys: ["C-c"] } },
+        bare: { processMatch: "bare" },
+        codex: { interrupt: { keys: ["C-c"] } },
+      },
+    });
+    expect(agents.find((a) => a.name === "myagent")?.interrupt).toEqual({
+      keys: ["C-c"],
+    });
+    expect(agents.find((a) => a.name === "bare")?.interrupt).toBeUndefined();
+    expect(agents.find((a) => a.name === "codex")?.interrupt).toEqual({
+      keys: ["C-c"],
+    });
+  });
+
+  it("refuses an interrupt key that tmux would type as text", () => {
+    for (const keys of [[], ["two words"], ["-l"], [""], "Escape"]) {
+      expect(() =>
+        getAgents({
+          agents: {
+            myagent: {
+              processMatch: "myagent",
+              interrupt: { keys } as unknown as { keys: string[] },
+            },
+          },
+        }),
+      ).toThrow(/agents\.myagent\.interrupt\.keys/);
+    }
+  });
+
   it("parses terminal rules for custom agents", () => {
     const agents = getAgents({
       agents: {

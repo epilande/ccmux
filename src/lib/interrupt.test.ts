@@ -1,0 +1,116 @@
+import { describe, expect, it } from "bun:test";
+import { interruptKeySequence, parseInterruptSpec } from "./interrupt";
+
+/** Claude's footer while working, with vim mode on and in INSERT. */
+const CLAUDE_INSERT_FOOTER = [
+  "The essay so far...",
+  "",
+  "❯ ",
+  "──────────────",
+  "  main* │ Sonnet │ $0.10",
+  "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+  "",
+  "",
+].join("\n");
+
+const CLAUDE_SPEC = {
+  keys: ["Escape"],
+  prelude: { whenPaneShows: "-- INSERT --", keys: ["Escape"] },
+};
+
+describe("interruptKeySequence", () => {
+  it("sends the keys alone without a prelude", () => {
+    expect(interruptKeySequence({ keys: ["Escape", "Escape"] }, "")).toEqual([
+      "Escape",
+      "Escape",
+    ]);
+  });
+
+  it("sends the prelude first when the footer shows its marker", () => {
+    expect(interruptKeySequence(CLAUDE_SPEC, CLAUDE_INSERT_FOOTER)).toEqual([
+      "Escape",
+      "Escape",
+    ]);
+  });
+
+  it("matches the marker case-insensitively", () => {
+    expect(
+      interruptKeySequence(CLAUDE_SPEC, "  -- insert -- auto mode"),
+    ).toHaveLength(2);
+  });
+
+  it("skips the prelude when the footer does not show it", () => {
+    const normalMode = CLAUDE_INSERT_FOOTER.replace(
+      "-- INSERT -- ",
+      "",
+    ).concat(" · esc to interrupt");
+    expect(interruptKeySequence(CLAUDE_SPEC, normalMode)).toEqual(["Escape"]);
+  });
+
+  it("skips the prelude when the capture failed", () => {
+    expect(interruptKeySequence(CLAUDE_SPEC, "")).toEqual(["Escape"]);
+  });
+
+  it("looks only at the footer, not at conversation text that quotes the marker", () => {
+    const quoted = [
+      "Vim shows -- INSERT -- in its status line.",
+      ...Array.from({ length: 8 }, (_, i) => `line ${i}`),
+      "  ⏵⏵ auto mode on · esc to interrupt",
+    ].join("\n");
+    expect(interruptKeySequence(CLAUDE_SPEC, quoted)).toEqual(["Escape"]);
+  });
+
+  it("returns a copy, so a caller cannot edit the agent's spec", () => {
+    const spec = { keys: ["Escape"] };
+    interruptKeySequence(spec, "").push("Enter");
+    expect(spec.keys).toEqual(["Escape"]);
+  });
+});
+
+describe("parseInterruptSpec", () => {
+  it("accepts tmux key names", () => {
+    expect(
+      parseInterruptSpec({ keys: ["Escape", "C-c", "M-Enter", "q"] }, "f"),
+    ).toEqual({ keys: ["Escape", "C-c", "M-Enter", "q"] });
+  });
+
+  it("accepts a prelude", () => {
+    expect(
+      parseInterruptSpec(
+        { keys: ["Escape"], prelude: { whenPaneShows: "-- INSERT --", keys: ["Escape"] } },
+        "f",
+      ),
+    ).toEqual(CLAUDE_SPEC);
+  });
+
+  it.each([
+    [null],
+    ["Escape"],
+    [{}],
+    [{ keys: [] }],
+    [{ keys: ["Escape key"] }],
+    [{ keys: ["hello"] }],
+    [{ keys: ["Esc"] }],
+    [{ keys: ["-t"] }],
+    [{ keys: [1] }],
+  ])("refuses %p", (config) => {
+    expect(() => parseInterruptSpec(config, "agents.x.interrupt")).toThrow(
+      /agents\.x\.interrupt/,
+    );
+  });
+
+  it("refuses a prelude without a marker or keys", () => {
+    expect(() =>
+      parseInterruptSpec(
+        { keys: ["Escape"], prelude: { whenPaneShows: " ", keys: ["Escape"] } },
+        "f",
+      ),
+    ).toThrow(/prelude\.whenPaneShows/);
+    expect(() =>
+      parseInterruptSpec(
+        { keys: ["Escape"], prelude: { whenPaneShows: "x", keys: [] } },
+        "f",
+      ),
+    ).toThrow(/prelude\.keys/);
+  });
+});

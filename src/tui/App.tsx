@@ -46,6 +46,12 @@ import {
   restartActionPath,
 } from "./utils/invoke-actions";
 import {
+  interruptSkipFromRefusal,
+  interruptSkipReason,
+  interruptToast,
+  type InterruptSkip,
+} from "./utils/interrupt-targets";
+import {
   formatReviewPrompt,
   HUNK_INSTALL_HINT,
   isHunkAvailable,
@@ -2751,6 +2757,64 @@ export function App(props: AppProps) {
       });
   }
 
+  /**
+   * `i`: stop the turn each target is running, through the daemon's
+   * `POST /sessions/:id/interrupt`, which types the agent's own interrupt
+   * keys into its pane (Escape for most, Escape twice for OpenCode, Ctrl+C
+   * for Cursor and Copilot). No confirmation: it stops a run, it ends
+   * nothing.
+   *
+   * Rows that cannot or need not be interrupted are left out up front and
+   * counted in the one toast the press ends in (see `interruptSkipReason`).
+   * A double-tap is the daemon's to refuse: it tags each interrupted
+   * session, and its 429 reads here as "just sent". `ensureSameServer()`
+   * runs before anything is sent, as on every path that acts on a pane by
+   * its `%N` id.
+   */
+  function interruptSessions(targets: readonly EnrichedSession[]): void {
+    const skips: InterruptSkip[] = [];
+    const toSend: EnrichedSession[] = [];
+    for (const session of targets) {
+      const reason = interruptSkipReason(session);
+      if (reason) skips.push(reason);
+      else toSend.push(session);
+    }
+    if (toSend.length === 0) {
+      store.actions.showToast(interruptToast(0, skips), 3_000);
+      return;
+    }
+    if (!ensureSameServer()) return;
+
+    void Promise.all(
+      toSend.map(async (session): Promise<string | null> => {
+        try {
+          const response = await fetch(
+            `${getDaemonUrl()}/sessions/${session.id}/interrupt`,
+            { method: "POST" },
+          );
+          if (response.ok) return null;
+          const body = (await response.json().catch(() => null)) as {
+            error?: string;
+            reason?: string;
+          } | null;
+          skips.push(interruptSkipFromRefusal(body?.reason));
+          return body?.error ?? response.statusText;
+        } catch (err: unknown) {
+          skips.push("failed");
+          return errText(err);
+        }
+      }),
+    ).then((errors) => {
+      const sent = errors.filter((error) => error === null).length;
+      // The one row's own words beat "1 failed" when that is all there was.
+      const lone = targets.length === 1 && skips[0] === "failed";
+      store.actions.showToast(
+        lone ? `Interrupt failed: ${errors[0]}` : interruptToast(sent, skips),
+        sent === targets.length ? 2_000 : 3_000,
+      );
+    });
+  }
+
   /** Kill a normal session, but cancel an invoke-driven row cleanly
    *  (see killActionPath). A non-OK response (e.g. the daemon refusing to
    *  kill a background row with no stop command) surfaces via the same
@@ -4739,6 +4803,21 @@ export function App(props: AppProps) {
         }
         event.preventDefault();
         break;
+
+      case "i": {
+        // Interrupt the turn: the marked rows when there are any, the way
+        // `x` and `r` take them, otherwise the selected row. Silent on a
+        // group header, like `r`. `interruptSessions` filters and explains.
+        // Shift+I is left for a later action, as `y` leaves `Y`.
+        if (!event.shift) {
+          const marked = store.markedTargets();
+          const selected = store.selectedSession();
+          if (marked.length) interruptSessions(marked);
+          else if (selected) interruptSessions([selected]);
+        }
+        event.preventDefault();
+        break;
+      }
 
       case "P":
       case "p":

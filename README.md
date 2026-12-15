@@ -713,6 +713,7 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Resize preview        | <kbd>Alt+H</kbd> / <kbd>Alt+L</kbd>                                                | Increase/decrease preview width                                                                                        |
 | Focus preview         | <kbd>Tab</kbd>                                                                     | Sessions: send keys directly to the tmux pane. Worktrees, Start: scroll the preview                                    |
 | Restart session       | <kbd>r</kbd>                                                                       | Kill and resume marked rows, otherwise the selected session                                                            |
+| Interrupt turn        | <kbd>i</kbd>                                                                       | Stop the running turn of marked rows, otherwise the selected session; rows not working are skipped                     |
 | Refresh               | <kbd>R</kbd>                                                                       | Refresh cached facts and reconnect to the daemon                                                                       |
 | Kill / remove         | <kbd>x</kbd>                                                                       | Act on marked rows, otherwise the cursor row / header's group                                                          |
 | Kill displayed        | <kbd>X</kbd>                                                                       | Kill displayed sessions in the current view and scope, excluding collapsed groups, after confirmation                                                                                              |
@@ -1213,6 +1214,7 @@ You can also override built-in agent settings by using the agent's name as the k
 | `resumeCommand`       | No       | Command template for restarting (`{id}` placeholder)                                |
 | `promptCommand`       | No       | Command template for `spawn --prompt` (`{prompt}` placeholder, single-quoted)       |
 | `forkCommand`         | No       | Command template for Fork / `spawn --fork` (`{path}` single-quoted, or `{id}`)      |
+| `interrupt`           | No       | `{ keys }` tmux keys that stop a running turn (`i`); without it `i` skips the agent  |
 | `sessionFilePattern`  | No       | Regex to extract session ID from log filenames                                      |
 | `executable`          | No       | Command used to launch the agent (defaults to key)                                  |
 | `hooks`               | No       | `{ type }` (built-in override only; internal)                                       |
