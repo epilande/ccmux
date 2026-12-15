@@ -12,7 +12,7 @@ import {
   NERDFONT_SPINNER_FRAMES,
   type IconStyle,
 } from "../lib/icons";
-import { tmuxArgv } from "../lib/tmux-exec";
+import { tmuxArgv, tmuxBatchArgs, tmuxBatches } from "../lib/tmux-exec";
 import type { Session, SessionStatus, TmuxPane } from "../types/session";
 import { isVisibleSession, type SessionManager } from "./sessions";
 
@@ -36,7 +36,9 @@ type StatusSession = Pick<
   "status" | "attentionState" | "tmuxPane" | "trackingMode" | "logPath"
 >;
 type WindowPane = Pick<TmuxPane, "paneId" | "windowId">;
-type RunTmux = (args: string[]) => Promise<boolean>;
+/** Runs every command in ONE tmux invocation; true when all of them succeed. */
+type RunTmux = (commands: string[][]) => Promise<boolean>;
+type Write = { args: string[]; commit?: () => void };
 
 type MarkState = SessionStatus | "unread";
 const STATE_PRIORITY: Record<MarkState, number> = {
@@ -160,9 +162,9 @@ export function statusBarValues(
   return { globals, windows, stateMarks };
 }
 
-async function runTmux(args: string[]): Promise<boolean> {
+async function runTmux(commands: string[][]): Promise<boolean> {
   try {
-    const proc = Bun.spawn(tmuxArgv(...args), {
+    const proc = Bun.spawn(tmuxArgv(...tmuxBatchArgs(commands)), {
       stdout: "ignore",
       stderr: "ignore",
     });
@@ -246,13 +248,22 @@ export class StatusBar {
     return this.pending;
   }
 
-  private async write(args: string[]): Promise<boolean> {
-    // A no-server scan can arrive while the preceding write is in flight.
-    if (!this.serverAvailable) return false;
-    try {
-      return await this.run(args);
-    } catch {
-      return false;
+  /**
+   * Every set-option makes tmux redraw every attached client in full, so
+   * separate writes cost one full repaint each, and one invocation repaints
+   * once. A write list too long for one tmux command line goes in several.
+   * A failed invocation commits none of its writes, so the next pass sends
+   * them again.
+   */
+  private async write(writes: readonly Write[]): Promise<void> {
+    for (const batch of tmuxBatches(writes, (write) => write.args)) {
+      // A no-server scan can arrive while the preceding write is in flight.
+      if (!this.serverAvailable) return;
+      let ok = false;
+      try {
+        ok = await this.run(batch.map((write) => write.args));
+      } catch {}
+      if (ok) for (const write of batch) write.commit?.();
     }
   }
 
@@ -286,34 +297,43 @@ export class StatusBar {
       this.prefs.iconStyle,
       this.animationSupported,
     );
+    const writes: Write[] = [];
     for (const [name, value] of globals) {
       if (this.globals.get(name) === value) continue;
-      if (await this.write(["set-option", "-g", name, value]))
-        this.globals.set(name, value);
+      writes.push({
+        args: ["set-option", "-g", name, value],
+        commit: () => this.globals.set(name, value),
+      });
     }
-    await this.syncWindows(windows, this.windows, "@ccmux_mark");
-    await this.syncWindows(stateMarks, this.stateMarks, "@ccmux_state_mark");
+    this.windowWrites(windows, this.windows, "@ccmux_mark", writes);
+    this.windowWrites(stateMarks, this.stateMarks, "@ccmux_state_mark", writes);
+    await this.write(writes);
   }
 
-  private async syncWindows(
+  private windowWrites(
     values: ReadonlyMap<string, string | null>,
     cache: Map<string, string | null>,
     option: "@ccmux_mark" | "@ccmux_state_mark",
-  ): Promise<void> {
+    writes: Write[],
+  ): void {
     for (const window of cache.keys()) {
       if (!values.has(window)) {
-        await this.write(["set-option", "-qwu", "-t", window, option]);
+        writes.push({ args: ["set-option", "-qwu", "-t", window, option] });
         // No longer on the tracked server: a destroyed window needs no retry.
         cache.delete(window);
       }
     }
     for (const [window, value] of values) {
       if (cache.has(window) && cache.get(window) === value) continue;
-      const args =
-        value === null
-          ? ["set-option", "-qwu", "-t", window, option]
-          : ["set-option", "-w", "-t", window, option, value];
-      if (await this.write(args)) cache.set(window, value);
+      // `-q` on every window write: a window closed since the scan would
+      // otherwise fail the command and stop tmux from running the rest.
+      writes.push({
+        args:
+          value === null
+            ? ["set-option", "-qwu", "-t", window, option]
+            : ["set-option", "-qw", "-t", window, option, value],
+        commit: () => cache.set(window, value),
+      });
     }
   }
 
@@ -322,8 +342,9 @@ export class StatusBar {
     this.active = false;
     this.sessions.off("change", this.listener);
     await this.pending;
-    for (const name of GLOBAL_OPTIONS)
-      await this.write(["set-option", "-gu", name]);
+    const unsets: Write[] = GLOBAL_OPTIONS.map((name) => ({
+      args: ["set-option", "-gu", name],
+    }));
     // Windows cached as null are already clear.
     for (const [option, cache] of [
       ["@ccmux_mark", this.windows],
@@ -331,10 +352,11 @@ export class StatusBar {
     ] as const) {
       for (const [window, value] of cache) {
         if (value === null) continue;
-        await this.write(["set-option", "-qwu", "-t", window, option]);
+        unsets.push({ args: ["set-option", "-qwu", "-t", window, option] });
       }
       cache.clear();
     }
+    await this.write(unsets);
     this.globals.clear();
     this.animationSupported = undefined;
   }

@@ -4,6 +4,8 @@ import { markDaemonProcess, resetTmuxSocketCache } from "./tmux-socket";
 import {
   tmuxArgv,
   tmuxArgvFor,
+  tmuxBatchArgs,
+  tmuxBatches,
   tmuxShellPrefix,
   tmuxSocketArgs,
 } from "./tmux-exec";
@@ -149,5 +151,117 @@ describe("per-process rule reaches the builder", () => {
       "work",
       "list-panes",
     ]);
+  });
+});
+
+describe("tmuxBatchArgs", () => {
+  it("joins commands with a lone ; between them", () => {
+    expect(
+      tmuxBatchArgs([
+        ["set-option", "-g", "@a", "1"],
+        ["set-option", "-qwu", "-t", "@1", "@b"],
+      ]),
+    ).toEqual([
+      "set-option", "-g", "@a", "1",
+      ";",
+      "set-option", "-qwu", "-t", "@1", "@b",
+    ]);
+  });
+
+  it("leaves a single command unchanged", () => {
+    expect(tmuxBatchArgs([["set-option", "-g", "@a", "x"]])).toEqual([
+      "set-option", "-g", "@a", "x",
+    ]);
+  });
+
+  // tmux strips a trailing `;` as a separator, and turns a `\` before it into
+  // the `;`: sending `...\;` reproduces any value that ends in `;`.
+  it.each([
+    ["x;", "x\\;"],
+    [";", "\\;"],
+    ["x\\;", "x\\\\;"],
+    ["a;b", "a;b"],
+  ])("escapes a trailing ; in %p as %p", (value, sent) => {
+    expect(tmuxBatchArgs([["set-option", "-g", "@a", value]])).toEqual([
+      "set-option", "-g", "@a", sent,
+    ]);
+  });
+});
+
+describe("tmuxBatches", () => {
+  const set = (value: string) => ["set-option", "-g", "@a", value];
+  const packed = (batch: string[][]) =>
+    tmuxBatchArgs(batch).reduce(
+      (sum, arg) => sum + Buffer.byteLength(arg) + 1,
+      0,
+    );
+  const wide = { maxArgs: 10_000, maxBytes: 10_000 };
+
+  it("returns no runs for no commands", () => {
+    expect(tmuxBatches([], (command: string[]) => command)).toEqual([]);
+  });
+
+  it("keeps one run while the commands fit", () => {
+    const commands = [set("1"), set("2"), set("3")];
+    expect(tmuxBatches(commands, (command) => command)).toEqual([commands]);
+  });
+
+  it("splits in order, each run within the byte budget", () => {
+    const commands = Array.from({ length: 50 }, (_, i) => set(`value-${i}`));
+    const limits = { ...wide, maxBytes: 200 };
+    const batches = tmuxBatches(commands, (command) => command, limits);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat()).toEqual(commands);
+    for (const batch of batches) expect(packed(batch)).toBeLessThanOrEqual(200);
+  });
+
+  // tmux 3.7+ refuses more than 1000 args however short they are.
+  it("splits in order, each run within the arg budget", () => {
+    const commands = Array.from({ length: 50 }, () => set("1"));
+    const limits = { ...wide, maxArgs: 20 };
+    const batches = tmuxBatches(commands, (command) => command, limits);
+    // Four args and a `;` per command: four commands fit in 20.
+    expect(batches).toHaveLength(13);
+    expect(batches.flat()).toEqual(commands);
+    for (const batch of batches)
+      expect(tmuxBatchArgs(batch).length).toBeLessThanOrEqual(20);
+  });
+
+  it("keeps the default runs within what tmux accepts", () => {
+    const commands = Array.from({ length: 1000 }, (_, i) => [
+      "set-option", "-qwu", "-t", `@${i}`, "@ccmux_mark",
+    ]);
+    const batches = tmuxBatches(commands, (command) => command);
+    expect(batches.flat()).toEqual(commands);
+    for (const batch of batches) {
+      expect(tmuxBatchArgs(batch).length).toBeLessThanOrEqual(1000);
+      expect(packed(batch)).toBeLessThan(16384);
+    }
+  });
+
+  it("counts a glyph by its UTF-8 bytes", () => {
+    // A command packs to 21 with `◐` as one byte and 23 with its real three:
+    // four fit in 90 only by the wrong count.
+    const commands = Array.from({ length: 4 }, () => set("◐"));
+    const limits = { ...wide, maxBytes: 90 };
+    expect(tmuxBatches(commands, (command) => command, limits)).toHaveLength(2);
+  });
+
+  it("sends a command too long to share in a run of its own", () => {
+    const long = set("x".repeat(300));
+    const batches = tmuxBatches(
+      [set("1"), long, set("2")],
+      (command) => command,
+      { ...wide, maxBytes: 200 },
+    );
+    expect(batches).toEqual([[set("1")], [long], [set("2")]]);
+  });
+
+  it("groups items by the command each one carries", () => {
+    const items = [
+      { args: set("1"), id: 1 },
+      { args: set("2"), id: 2 },
+    ];
+    expect(tmuxBatches(items, (item) => item.args)).toEqual([items]);
   });
 });

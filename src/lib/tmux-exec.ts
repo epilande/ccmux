@@ -34,6 +34,68 @@ export function tmuxArgv(...args: string[]): string[] {
 }
 
 /**
+ * Join several tmux commands into the args of ONE invocation, separated by
+ * `;`. tmux parses any argument that ends in `;` as a separator, so such an
+ * argument is sent as `...\;`, which tmux turns back into the original value.
+ * tmux stops at the first command that fails, so a caller whose commands can
+ * miss their target passes `-q` on them.
+ */
+export function tmuxBatchArgs(commands: readonly string[][]): string[] {
+  return commands.flatMap((command, index) => [
+    ...(index === 0 ? [] : [";"]),
+    ...command.map((arg) =>
+      arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg,
+    ),
+  ]);
+}
+
+/**
+ * tmux refuses a whole invocation, with "command too long", when its args
+ * pack to more than about 16 KB, or (3.7 and later) number over 1000. Half of
+ * each leaves headroom.
+ */
+const TMUX_BATCH_LIMITS = { maxArgs: 500, maxBytes: 8192 };
+
+/**
+ * Group items into runs whose commands fit in one `tmuxBatchArgs` invocation,
+ * keeping their order. A command too long to share still gets a run alone.
+ */
+export function tmuxBatches<T>(
+  items: readonly T[],
+  commandOf: (item: T) => string[],
+  { maxArgs, maxBytes } = TMUX_BATCH_LIMITS,
+): T[][] {
+  const batches: T[][] = [];
+  let batch: T[] = [];
+  let args = 0;
+  let bytes = 0;
+  for (const item of items) {
+    const command = tmuxBatchArgs([commandOf(item)]);
+    // Count the `;` before each command as one more arg; tmux packs every
+    // arg with a NUL.
+    const itemArgs = command.length + 1;
+    const itemBytes = command.reduce(
+      (sum, arg) => sum + Buffer.byteLength(arg) + 1,
+      2,
+    );
+    if (
+      batch.length > 0 &&
+      (args + itemArgs > maxArgs || bytes + itemBytes > maxBytes)
+    ) {
+      batches.push(batch);
+      batch = [];
+      args = 0;
+      bytes = 0;
+    }
+    batch.push(item);
+    args += itemArgs;
+    bytes += itemBytes;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
+/**
  * Run a tmux command synchronously and return its stdout, or null on failure.
  *
  * Synchronous (unlike ccmux's other tmux queries) because the "osc"
