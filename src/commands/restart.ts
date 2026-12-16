@@ -21,14 +21,12 @@ export function createRestartCommand(): Command {
           process.exit(1);
         }
 
-        if (response.status === 400) {
+        // Every refusal (400 unresumable, 409 still running) carries the
+        // daemon's reason, which says whether anything was killed.
+        if (!response.ok) {
           const error = await daemonError(response);
           console.error(error ?? `HTTP ${response.status}`);
           process.exit(1);
-        }
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
         }
 
         console.log(`Restarted session: ${sessionId}`);
