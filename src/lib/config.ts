@@ -218,7 +218,6 @@ export const COPILOT_SESSION_STATE_DIR = join(COPILOT_DIR, "session-state");
 export const CCMUX_DIR =
   process.env.CCMUX_HOME ?? join(homedir(), ".config", "ccmux");
 
-export const PID_FILE = join(CCMUX_DIR, "ccmux.pid");
 export const LOG_FILE = join(CCMUX_DIR, "ccmux.log");
 export const PREFS_FILE = join(CCMUX_DIR, "ccmux.json");
 export const STATE_FILE = join(CCMUX_DIR, "state.json");
@@ -240,8 +239,18 @@ function getCcmuxDirPath(): string {
   return process.env.CCMUX_HOME ?? CCMUX_DIR;
 }
 
-export function getPidFilePath(): string {
-  return join(getCcmuxDirPath(), "ccmux.pid");
+/**
+ * The pid file name for a daemon on `port`. The default port keeps the
+ * historical `ccmux.pid`, so an existing install needs no migration; any other
+ * port (`CCMUX_PORT`) gets its own `ccmux-<port>.pid`. One shared file let
+ * `CCMUX_PORT=2270 ccmux daemon stop` read, and kill, the daemon on 2269.
+ */
+export function pidFileName(port: number): string {
+  return port === DEFAULT_DAEMON_PORT ? "ccmux.pid" : `ccmux-${port}.pid`;
+}
+
+export function getPidFilePath(port: number = DAEMON_PORT): string {
+  return join(getCcmuxDirPath(), pidFileName(port));
 }
 
 /**
@@ -264,7 +273,11 @@ export function parseCcmuxPort(raw: string | undefined): number | null {
 // Default 2269 spells "CCMX" on a phone keypad. `CCMUX_PORT` overrides it so an
 // isolated daemon (e.g. recording a demo) can run beside the real one; an unset,
 // empty, non-numeric, or out-of-range value falls back to the default.
-export const DAEMON_PORT = parseCcmuxPort(process.env.CCMUX_PORT) ?? 2269;
+export const DEFAULT_DAEMON_PORT = 2269;
+export const DAEMON_PORT =
+  parseCcmuxPort(process.env.CCMUX_PORT) ?? DEFAULT_DAEMON_PORT;
+/** This process's daemon pid file, under the import-frozen `CCMUX_DIR`. */
+export const PID_FILE = join(CCMUX_DIR, pidFileName(DAEMON_PORT));
 export const DAEMON_HOST = "127.0.0.1";
 
 /**

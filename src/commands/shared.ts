@@ -302,7 +302,8 @@ export async function settleDaemon(
   if (listenPid === null) {
     // It answered, so it is listening; the OS just would not say which
     // process (no `lsof` or `ss`, or a listener owned by another user). A
-    // kill needs that pid. `daemon stop` goes by the pid file instead.
+    // kill needs that pid. `daemon stop` goes by the pid file instead,
+    // confirmed through the pid `/health` reports.
     deps.warn(
       `Daemon is outdated, but the process listening on port ${DAEMON_PORT} ` +
         "could not be found (needs `lsof` or `ss` on PATH); " +

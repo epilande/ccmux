@@ -11,6 +11,7 @@ import { spawn } from "child_process";
 import {
   LOG_FILE,
   getDaemonUrl,
+  DAEMON_HOST,
   DAEMON_PORT,
   HEALTH_CHECK_TIMEOUT_MS,
   HEALTH_RETRY_TIMEOUT_MS,
@@ -62,24 +63,96 @@ async function killAndVerify(pid: number): Promise<boolean> {
 }
 
 /**
- * Stop a running daemon by reading PID file
+ * What `stopDaemon` did. `not-running` means the port's pid file named no
+ * daemon it could stop (missing, dead, or provably not this port's daemon) and
+ * nothing was signalled; a daemon may still serve the port without a pid file,
+ * which `stopDaemonByPort` handles. `unconfirmed` means the pid file names a
+ * live process that may be a ccmux daemon but could not be tied to the port, so
+ * it was left alone with its pid file.
  */
-export async function stopDaemon(): Promise<boolean> {
-  const pidFile = getPidFilePath();
+export type StopDaemonResult =
+  | { kind: "stopped"; pid: number }
+  | { kind: "not-running" }
+  | { kind: "unconfirmed"; pid: number };
 
-  if (!existsSync(pidFile)) {
-    return false;
+/**
+ * What `/health` on `port` says about who serves it. `pid` is the pid the
+ * answering daemon reports; only a process bound to `port` can answer, so a
+ * match is proof. `answered` without a pid is a daemon built before the
+ * field (or something else on the port). `refused` means nothing listens:
+ * a timeout is NOT that (a hung or booting daemon times out), so it reads as
+ * no answer at all.
+ */
+type HealthAnswer =
+  | { kind: "pid"; pid: number }
+  | { kind: "answered" }
+  | { kind: "refused" }
+  | { kind: "silent" };
+
+async function probeHealthPid(port: number): Promise<HealthAnswer> {
+  try {
+    const response = await fetch(`http://${DAEMON_HOST}:${port}/health`, {
+      signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
+    });
+    const body = response.ok
+      ? ((await response.json().catch(() => null)) as { pid?: unknown } | null)
+      : null;
+    return typeof body?.pid === "number"
+      ? { kind: "pid", pid: body.pid }
+      : { kind: "answered" };
+  } catch (error) {
+    return shouldRetryHealthProbe(error)
+      ? { kind: "silent" }
+      : { kind: "refused" };
   }
+}
 
+/**
+ * Stop the daemon on `port` by its pid file, signalling the pid only once it
+ * is confirmed to be that port's daemon: the daemon answering `/health` on the
+ * port reports it, or it is the port's LISTENer. The file alone is never
+ * enough, because it may name a daemon on another port (before pid files were
+ * per-port, every port shared one) or a recycled pid now owned by something
+ * else. A pid file the checks prove wrong is removed without signalling
+ * anything; one they cannot judge stays, unless its process is plainly not a
+ * ccmux daemon.
+ */
+export async function stopDaemon(
+  port: number = DAEMON_PORT,
+): Promise<StopDaemonResult> {
+  const pidFile = getPidFilePath(port);
+  if (!existsSync(pidFile)) return { kind: "not-running" };
   const pid = parseInt(readFileSync(pidFile, "utf-8").trim(), 10);
+  const dropFile = (): StopDaemonResult => {
+    if (existsSync(pidFile)) unlinkSync(pidFile);
+    return { kind: "not-running" };
+  };
+  if (Number.isNaN(pid) || !isProcessAlive(pid)) return dropFile();
 
-  const killed = await killAndVerify(pid);
-
-  if (existsSync(pidFile)) {
-    unlinkSync(pidFile);
+  const health = await probeHealthPid(port);
+  let confirmed = health.kind === "pid" && health.pid === pid;
+  let lookup: PortLookup | null = null;
+  if (!confirmed) {
+    lookup = await lookupDaemonPort(port);
+    confirmed =
+      lookup.kind === "listener" &&
+      lookup.pid === pid &&
+      (await isKillableDaemonPid(pid));
   }
 
-  return killed;
+  if (confirmed) {
+    const killed = await killAndVerify(pid);
+    if (existsSync(pidFile)) unlinkSync(pidFile);
+    return killed ? { kind: "stopped", pid } : { kind: "not-running" };
+  }
+
+  // Someone else is this port's daemon, or nothing listens on it: the pid
+  // file is wrong either way.
+  if (health.kind === "pid" || lookup?.kind === "listener") return dropFile();
+  if (health.kind === "refused" || lookup?.kind === "none") return dropFile();
+  // Nothing could say who serves the port.
+  if (!(await isKillableDaemonPid(pid))) return dropFile();
+  return { kind: "unconfirmed", pid };
 }
 
 /**
@@ -345,10 +418,12 @@ function parseSs(output: string): ToolAnswer {
  * without `ss` to confirm, a quiet `lsof` is `unknown`, not `none`. (`ss`
  * exits 0 when nothing matches.)
  */
-async function lookupDaemonPort(): Promise<PortLookup> {
+async function lookupDaemonPort(
+  port: number = DAEMON_PORT,
+): Promise<PortLookup> {
   const lookups: Array<[string[], (output: string) => ToolAnswer]> = [
-    [["lsof", "-ti", `tcp:${DAEMON_PORT}`, "-sTCP:LISTEN"], parseLsof],
-    [["ss", "-ltnpH", `sport = :${DAEMON_PORT}`], parseSs],
+    [["lsof", "-ti", `tcp:${port}`, "-sTCP:LISTEN"], parseLsof],
+    [["ss", "-ltnpH", `sport = :${port}`], parseSs],
   ];
   let ranClean = false;
   let unowned = false;
