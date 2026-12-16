@@ -7,6 +7,7 @@ import {
   type ClientTtyRefusal,
 } from "../../lib/tmux-client";
 import { theme } from "../theme";
+import { tmuxKeyArgs, type ForwardedKey } from "./tmux-keys";
 
 export { switchToPane } from "./client-switch";
 
@@ -42,22 +43,6 @@ export async function capturePane(
   return output;
 }
 
-const SPECIAL_KEY_MAP: Record<string, string> = {
-  return: "Enter",
-  enter: "Enter",
-  backspace: "BSpace",
-  up: "Up",
-  down: "Down",
-  left: "Left",
-  right: "Right",
-  space: "Space",
-  delete: "DC",
-  home: "Home",
-  end: "End",
-  tab: "Tab",
-  escape: "Escape",
-};
-
 async function tmuxSendKeys(
   target: string,
   ...args: string[]
@@ -69,27 +54,16 @@ async function tmuxSendKeys(
   return (await proc.exited) === 0;
 }
 
+/** Forward a key typed into a focused preview to `target`, case and
+ * modifiers intact (see `tmuxKeyArgs`). False for a key with no tmux spelling
+ * or a failed send. */
 export async function sendKeys(
   target: string,
-  event: { name: string; ctrl?: boolean },
+  event: ForwardedKey,
 ): Promise<boolean> {
   try {
-    const { name, ctrl } = event;
-
-    if (ctrl && name.length === 1) {
-      return tmuxSendKeys(target, `C-${name}`);
-    }
-
-    const mapped = SPECIAL_KEY_MAP[name];
-    if (mapped) {
-      return tmuxSendKeys(target, mapped);
-    }
-
-    if (name.length === 1) {
-      return tmuxSendKeys(target, "-l", name);
-    }
-
-    return false;
+    const args = tmuxKeyArgs(event);
+    return args ? await tmuxSendKeys(target, ...args) : false;
   } catch {
     return false;
   }

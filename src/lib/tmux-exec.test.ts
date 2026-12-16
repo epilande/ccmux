@@ -6,6 +6,7 @@ import {
   tmuxArgvFor,
   tmuxBatchArgs,
   tmuxBatches,
+  tmuxLiteralArg,
   tmuxShellPrefix,
   tmuxSocketArgs,
 } from "./tmux-exec";
@@ -182,6 +183,7 @@ describe("tmuxBatchArgs", () => {
     ["x\\;", "x\\\\;"],
     ["a;b", "a;b"],
   ])("escapes a trailing ; in %p as %p", (value, sent) => {
+    expect(tmuxLiteralArg(value)).toBe(sent);
     expect(tmuxBatchArgs([["set-option", "-g", "@a", value]])).toEqual([
       "set-option", "-g", "@a", sent,
     ]);
