@@ -146,7 +146,8 @@ export function buildStatusLines(
         ? head +
             "deferred, this CLI runs from source beside a built bundle; " +
             "the next launch from the bundle replaces it, or run ccmux daemon restart"
-        : head + "replaced automatically when idle, or run ccmux daemon restart",
+        : head +
+            "replaced automatically when idle, or run ccmux daemon restart",
     );
   }
   return lines;
@@ -202,33 +203,40 @@ export function createDaemonCommand(): Command {
     .command("stop")
     .description("Stop the daemon")
     .action(async () => {
-      if (!isDaemonRunning()) {
-        // Fallback: check health endpoint for orphaned daemon
-        if (await isDaemonRunningAsync()) {
-          console.log(
-            "Detected orphaned daemon via health check, stopping it...",
-          );
-          const stopped = await stopDaemonByPort();
-          if (stopped) {
-            console.log("Daemon stopped");
-          } else {
-            console.error("Failed to stop orphaned daemon");
-            process.exit(1);
-          }
-          return;
-        }
-
-        console.log("Daemon is not running");
-        process.exit(1);
-      }
-
-      const stopped = await stopDaemon();
-      if (stopped) {
+      // Signals the pid file's process only once it is confirmed to be the
+      // daemon on THIS port; a pid file naming anything else is dropped.
+      const result = await stopDaemon();
+      if (result.kind === "stopped") {
         console.log("Daemon stopped");
-      } else {
-        console.error("Failed to stop daemon");
+        return;
+      }
+      if (result.kind === "unconfirmed") {
+        console.error(
+          `The pid file names process ${result.pid}, which could not be confirmed ` +
+            `as the ccmux daemon on port ${DAEMON_PORT} (needs \`lsof\` or \`ss\` ` +
+            "on PATH, or a daemon new enough to report its pid), so it was not " +
+            `signalled. If it is, stop it with: kill ${result.pid}`,
+        );
         process.exit(1);
       }
+
+      // No pid file daemon: check health endpoint for orphaned daemon
+      if (await isDaemonRunningAsync()) {
+        console.log(
+          "Detected orphaned daemon via health check, stopping it...",
+        );
+        const stopped = await stopDaemonByPort();
+        if (stopped) {
+          console.log("Daemon stopped");
+        } else {
+          console.error("Failed to stop orphaned daemon");
+          process.exit(1);
+        }
+        return;
+      }
+
+      console.log("Daemon is not running");
+      process.exit(1);
     });
 
   daemon
