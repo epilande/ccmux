@@ -33,7 +33,7 @@ Arguments:
   prompt    Prompt text. Optional if stdin is piped.
 
 Options:
-  --cwd <dir>          Working directory (default: process.cwd())
+  --cwd <dir>          Working directory (default: the current directory)
   --timeout <ms>       Timeout in milliseconds (default: 300000 = 5 minutes;
                        max 1800000 = 30 minutes, enforced by the daemon)
   --session <id>       Continue an existing session by native agent id
