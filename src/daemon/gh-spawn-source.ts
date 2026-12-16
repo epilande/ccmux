@@ -109,6 +109,11 @@ export interface PRSource {
   isCrossRepository: boolean;
   /** The fork's clone URL, absent for a same-repo PR. */
   headRemoteUrl?: string;
+  /**
+   * The fork owner's login, absent for a same-repo PR. Names the fallback
+   * local branch when the head name is taken; see {@link resolvePRBranch}.
+   */
+  headOwner?: string;
 }
 
 /** The issue fields a spawn needs. */
@@ -216,6 +221,7 @@ export async function lookupPR(
   }
   const isCrossRepository = row.isCrossRepository;
   let headRemoteUrl: string | undefined;
+  let headOwner: string | undefined;
   if (isCrossRepository) {
     // Only a fork needs these, and only a fork can be refused for missing
     // them: without an owner and a repo name there is no URL to push the
@@ -230,6 +236,7 @@ export async function lookupPR(
       };
     }
     headRemoteUrl = `https://github.com/${owner}/${repo}.git`;
+    headOwner = owner;
   }
 
   return {
@@ -243,6 +250,7 @@ export async function lookupPR(
       baseRefName,
       isCrossRepository,
       ...(headRemoteUrl ? { headRemoteUrl } : {}),
+      ...(headOwner ? { headOwner } : {}),
     },
   };
 }
@@ -489,6 +497,132 @@ export async function branchCheckedOutAt(
   return null;
 }
 
+/**
+ * Whether local `branch` is already set up to track this PR.
+ *
+ * The upstream config is the only evidence that an existing branch is THIS
+ * PR rather than someone's unrelated `fix-typo` (or their `main`). BOTH keys
+ * are required, and the `remote` half is what closes a fork hijack:
+ * `git checkout -b foo origin/foo` writes exactly `branch.foo.merge =
+ * refs/heads/foo` for every ordinary origin-tracking branch, so `merge`
+ * alone says nothing about WHICH repository the branch follows.
+ *
+ * `merge` is compared against the PR's HEAD name, not the local name: a
+ * fork PR checked out under {@link resolvePRBranch}'s fallback name still
+ * tracks `refs/heads/<headRefName>` on the fork.
+ *
+ * The remote is compared as a REPOSITORY, not as a string: either side may
+ * be a URL or a remote name, and {@link remoteSlug} resolves a name through
+ * `remote.<name>.url` so the two spellings of one repository match. A
+ * repository neither side can be resolved to is not a match.
+ */
+async function branchTracksPR(
+  mainRepoRoot: string,
+  branch: string,
+  pr: PRSource,
+  git: GitRun,
+): Promise<boolean> {
+  const expectedRemote = pr.headRemoteUrl ?? "origin";
+  const [merge, remote] = await Promise.all([
+    git(mainRepoRoot, ["config", "--get", `branch.${branch}.merge`]),
+    git(mainRepoRoot, ["config", "--get", `branch.${branch}.remote`]),
+  ]);
+  if (merge.stdout.trim() !== `refs/heads/${pr.headRefName}`) return false;
+  const configured = remote.stdout.trim();
+  return (
+    configured === expectedRemote ||
+    sameRepo(
+      await remoteSlug(mainRepoRoot, configured, git),
+      await remoteSlug(mainRepoRoot, expectedRemote, git),
+    )
+  );
+}
+
+async function localBranchExists(
+  mainRepoRoot: string,
+  branch: string,
+  git: GitRun,
+): Promise<boolean> {
+  const res = await git(mainRepoRoot, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${branch}`,
+  ]);
+  return res.exitCode === 0;
+}
+
+/** The local branch a `--pr` spawn will check out, as {@link resolvePRBranch} settled it. */
+export interface PRLocalBranch {
+  branch: string;
+  /** Whether a local branch of that name already exists. */
+  exists: boolean;
+  /** Whether that existing branch already tracks this PR (merge AND remote). */
+  proven: boolean;
+}
+
+/**
+ * Pick the local branch a `--pr` spawn checks out, BEFORE anything asks
+ * whether that branch is checked out somewhere.
+ *
+ * The order matters. Checking occupancy on the PR's head NAME first lets a
+ * fork PR whose head is called `main` (or any branch the user has checked
+ * out) skip every identity check: the checkout that holds the user's own
+ * branch gets opened, and {@link configurePRBranch} then points that
+ * branch's pull and push at the fork.
+ *
+ * The rule, per candidate name:
+ * - absent: use it; the spawn creates it.
+ * - present and {@link branchTracksPR}: use it; it is this PR's branch.
+ * - present and unproven: for a FORK PR, try the next candidate. A same-repo
+ *   PR keeps its head name and the caller decides (an unoccupied one is
+ *   refused by {@link preparePRBranch}; an occupied one is opened without
+ *   having its tracking config rewritten).
+ *
+ * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives a
+ * fork head that collides with the default branch, so a later `gh pr
+ * checkout` lands on the same branch. It is never reused on its name alone
+ * either: it passes the same check, and the spawn is refused when that name
+ * is also taken by a branch that is not this PR's.
+ *
+ * Read-only and outside the repo lock. {@link preparePRBranch} re-checks
+ * under the lock, so a branch that appears in between is refused there.
+ */
+export async function resolvePRBranch(
+  mainRepoRoot: string,
+  pr: PRSource,
+  git: GitRun = runGit,
+): Promise<SourceResult<PRLocalBranch>> {
+  const candidates = [pr.headRefName];
+  if (pr.isCrossRepository && pr.headOwner) {
+    const fallback = `${pr.headOwner}/${pr.headRefName}`;
+    // The owner comes from GitHub; git's own rule decides whether the joined
+    // name is a branch it will accept, rather than a hand-rolled regex.
+    const valid = await git(mainRepoRoot, [
+      "check-ref-format",
+      "--branch",
+      fallback,
+    ]);
+    if (valid.exitCode === 0) candidates.push(fallback);
+  }
+  for (const branch of candidates) {
+    if (!(await localBranchExists(mainRepoRoot, branch, git))) {
+      return { ok: true, value: { branch, exists: false, proven: false } };
+    }
+    if (await branchTracksPR(mainRepoRoot, branch, pr, git)) {
+      return { ok: true, value: { branch, exists: true, proven: true } };
+    }
+    if (!pr.isCrossRepository) {
+      return { ok: true, value: { branch, exists: true, proven: false } };
+    }
+  }
+  const taken = candidates.map((b) => `'${b}'`).join(" and ");
+  return {
+    ok: false,
+    error: `PR #${pr.number} comes from a fork, and local ${candidates.length > 1 ? "branches" : "branch"} ${taken} already exist without tracking it, so ccmux will not reuse or repoint ${candidates.length > 1 ? "them" : "it"}. Rename one, or check the PR out by hand with 'gh pr checkout ${pr.number} --branch <name>'.`,
+  };
+}
+
 /** What {@link configurePRBranch} could not finish, though the spawn is fine. */
 export interface PRBranchConfig {
   /** Set when the OPTIONAL `ccmux-base` key could not be written. */
@@ -528,10 +662,11 @@ export interface PRBranchPrep {
 export async function preparePRBranch(
   mainRepoRoot: string,
   pr: PRSource,
+  /** The local branch {@link resolvePRBranch} picked. */
+  branch: string,
   git: GitRun = runGit,
 ): Promise<SourceResult<PRBranchPrep>> {
   return withRepoLock(mainRepoRoot, async () => {
-    const branch = pr.headRefName;
     const fetched = await git(mainRepoRoot, [
       "fetch",
       "origin",
@@ -568,50 +703,19 @@ export async function preparePRBranch(
       `${baseRemoteRef}^{commit}`,
     ]);
 
-    const existing = await git(mainRepoRoot, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `refs/heads/${branch}`,
-    ]);
-    const branchExisted = existing.exitCode === 0;
+    const branchExisted = await localBranchExists(mainRepoRoot, branch, git);
     if (branchExisted) {
-      // The upstream config is the only evidence that a same-named branch is
-      // THIS PR rather than someone's unrelated `fix-typo`. Reusing on the
-      // name alone would check the agent out onto history that has nothing to
-      // do with the PR, under a name that says it does.
-      //
-      // BOTH halves are required, and the `remote` half is what closes a
-      // fork hijack: `git checkout -b foo origin/foo` writes exactly
-      // `branch.foo.merge = refs/heads/foo` for every ordinary
-      // origin-tracking branch, so `merge` alone says nothing about WHICH
-      // repository the branch follows. A fork PR whose author names their
-      // head `foo` would pass on the merge key, get fast-forwarded onto the
-      // fork's commits (the non-forced fetch permits it whenever the local
-      // branch is an ancestor), and then have its remote rewritten to the
-      // fork by `configurePRBranch`. Requiring the remote to be the one this
-      // PR would be configured with makes the branch prove it is already
-      // this PR's before anything touches it.
-      const expectedRemote = pr.headRemoteUrl ?? "origin";
-      const [merge, remote] = await Promise.all([
-        git(mainRepoRoot, ["config", "--get", `branch.${branch}.merge`]),
-        git(mainRepoRoot, ["config", "--get", `branch.${branch}.remote`]),
-      ]);
-      const configured = remote.stdout.trim();
-      // Compared as REPOSITORIES, not as strings: either side may be a URL
-      // or a remote name, and `remoteSlug` resolves a name through
-      // `remote.<name>.url` so the two spellings of one repository match.
-      // A repository neither side can be resolved to stays a refusal.
-      const remoteMatches =
-        configured === expectedRemote ||
-        sameRepo(
-          await remoteSlug(mainRepoRoot, configured, git),
-          await remoteSlug(mainRepoRoot, expectedRemote, git),
-        );
-      if (merge.stdout.trim() !== `refs/heads/${branch}` || !remoteMatches) {
+      // Re-checked here, under the lock, even though `resolvePRBranch`
+      // already looked: a branch that appeared since then has proven
+      // nothing. Without this, a fork PR would be fast-forwarded onto an
+      // ordinary origin-tracking branch of the same name (the non-forced
+      // fetch permits it whenever the local branch is an ancestor) and then
+      // have its remote rewritten to the fork by `configurePRBranch`.
+      if (!(await branchTracksPR(mainRepoRoot, branch, pr, git))) {
+        const expectedRemote = pr.headRemoteUrl ?? "origin";
         return {
           ok: false as const,
-          error: `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${branch} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`,
+          error: `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${pr.headRefName} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`,
         };
       }
       // No leading '+': git refuses a non-fast-forward, which is exactly the

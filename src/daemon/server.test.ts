@@ -8772,6 +8772,49 @@ describe("POST /spawn with --pr and --issue", () => {
     worktree?: { name: string; path: string; branch: string; created: boolean };
   }
 
+  /** A fork PR whose head branch is literally `main`. */
+  const FORK_URL = "https://github.com/LiadOz/ccmux.git";
+  const FORK_MAIN_PR = {
+    ...PR_JSON,
+    headRefName: "main",
+    isCrossRepository: true,
+    headRepository: { name: "ccmux" },
+    headRepositoryOwner: { login: "LiadOz" },
+  };
+
+  /** Make local `main` track `origin/main`, the way a clone leaves it. */
+  function trackOriginMain(repo: string): void {
+    runFixtureGit(repo, "config", "branch.main.remote", "origin");
+    runFixtureGit(repo, "config", "branch.main.merge", "refs/heads/main");
+  }
+
+  /** A branch's tip plus every `branch.<name>.*` key, for before/after. */
+  function branchState(repo: string, branch: string): string {
+    const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return [
+      gitOut(repo, "rev-parse", "--verify", `refs/heads/${branch}`),
+      gitOut(repo, "config", "--get-regexp", `^branch\\.${escaped}\\.`),
+    ].join("\n");
+  }
+
+  /** The tracking config `gh pr checkout` gives a fork PR's branch. */
+  function expectTracksFork(
+    repo: string,
+    branch: string,
+    url: string,
+    head: string,
+  ): void {
+    expect(gitOut(repo, "config", "--get", `branch.${branch}.remote`)).toBe(
+      url,
+    );
+    expect(gitOut(repo, "config", "--get", `branch.${branch}.pushRemote`)).toBe(
+      url,
+    );
+    expect(gitOut(repo, "config", "--get", `branch.${branch}.merge`)).toBe(
+      `refs/heads/${head}`,
+    );
+  }
+
   afterEach(() => {
     if (root) rmSync(root, { recursive: true, force: true });
   });
@@ -8915,6 +8958,12 @@ describe("POST /spawn with --pr and --issue", () => {
       expect(body.worktree?.branch).toBe("fix/flaky-binder");
       // No sibling under `.claude/worktrees`: the existing checkout is it.
       expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+      // Opened, but not repointed: nothing proves this branch is the PR's,
+      // so its pull and push config stays the user's, and the spawn says so.
+      expect(
+        gitOut(repo, "config", "--get", "branch.fix/flaky-binder.remote"),
+      ).toBe("");
+      expect(body.warnings?.join("\n")).toContain("does not track PR #7");
     } finally {
       restoreEnv();
       restoreTmux();
@@ -8994,9 +9043,10 @@ describe("POST /spawn with --pr and --issue", () => {
    * gate, get fast-forwarded onto the FORK's commits (the non-forced fetch
    * permits it whenever the local branch is an ancestor), and then have its
    * remote rewritten to the fork. Requiring the remote to match is what
-   * refuses it, and the assertions below prove nothing moved.
+   * keeps the spawn off that branch: it lands on `<owner>/<head>` instead,
+   * and the assertions below prove nothing about the user's branch moved.
    */
-  it("refuses a fork PR that collides with an origin-tracking branch, touching nothing", async () => {
+  it("checks a fork PR that collides with an origin-tracking branch out under <owner>/<head>, touching nothing", async () => {
     const repo = makeRepo();
     // A perfectly ordinary tracking branch, made the way anyone would.
     runFixtureGit(repo, "fetch", "origin", "main");
@@ -9008,7 +9058,7 @@ describe("POST /spawn with --pr and --issue", () => {
       "refs/heads/fix/flaky-binder",
     );
     runFixtureGit(repo, "config", "branch.fix/flaky-binder.remote", "origin");
-    const before = gitOut(repo, "rev-parse", "fix/flaky-binder");
+    const before = branchState(repo, "fix/flaky-binder");
 
     const { internals } = createServer();
     const restoreTmux = withTmuxOnlyStub();
@@ -9026,20 +9076,192 @@ describe("POST /spawn with --pr and --issue", () => {
       });
       const body = (await res.json()) as SpawnBody;
 
-      expect(res.status).toBe(400);
-      expect(body.error).toContain("is not set up to track PR #7");
-      // The expected remote is named, so the refusal is actionable.
-      expect(body.error).toContain("https://github.com/attacker/ccmux.git");
-
+      expect(res.status).toBe(200);
+      expect(body.worktree?.branch).toBe("attacker/fix/flaky-binder");
+      expectTracksFork(
+        repo,
+        "attacker/fix/flaky-binder",
+        "https://github.com/attacker/ccmux.git",
+        "fix/flaky-binder",
+      );
       // The ref did not move, and the tracking config was NOT rewritten to
       // the fork. Both halves matter: either one alone would be the bug.
-      expect(gitOut(repo, "rev-parse", "fix/flaky-binder")).toBe(before);
-      expect(
-        gitOut(repo, "config", "--get", "branch.fix/flaky-binder.remote"),
-      ).toBe("origin");
-      expect(
-        gitOut(repo, "config", "--get", "branch.fix/flaky-binder.pushRemote"),
-      ).toBe("");
+      expect(branchState(repo, "fix/flaky-binder")).toBe(before);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
+  /**
+   * A fork PR whose head is literally `main`, while the user's own `main`
+   * is checked out in the main checkout.
+   *
+   * The occupied arm used to run on the head NAME before any identity
+   * check, so this opened the MAIN checkout and `configurePRBranch` pointed
+   * `branch.main.remote` and `pushRemote` at the fork: the user's next
+   * `git pull` on main fetched the fork, and `git push` went there too.
+   */
+  it("never touches the user's main for a fork PR whose head is main", async () => {
+    const repo = makeRepo();
+    trackOriginMain(repo);
+    const before = branchState(repo, "main");
+    const headBefore = gitOut(repo, "symbolic-ref", "HEAD");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv(FORK_MAIN_PR);
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(body.worktree?.created).toBe(true);
+      expect(body.worktree?.path).not.toBe(realpathSync(repo));
+      expect(body.worktree?.branch).toBe("LiadOz/main");
+      expectTracksFork(repo, "LiadOz/main", FORK_URL, "main");
+      // The PR's commit, in the NEW worktree.
+      expect(existsSync(join(body.worktree?.path ?? "", "feature.txt"))).toBe(
+        true,
+      );
+
+      expect(branchState(repo, "main")).toBe(before);
+      expect(gitOut(repo, "symbolic-ref", "HEAD")).toBe(headBefore);
+      expect(existsSync(join(repo, "feature.txt"))).toBe(false);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
+  // Same collision with main NOT checked out anywhere: this went through
+  // prepare's gate and was refused, which was safe but left no way in.
+  it("uses <owner>/main when the user's main exists but is not checked out", async () => {
+    const repo = makeRepo();
+    trackOriginMain(repo);
+    runFixtureGit(repo, "checkout", "-b", "elsewhere");
+    const before = branchState(repo, "main");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv(FORK_MAIN_PR);
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(body.worktree?.branch).toBe("LiadOz/main");
+      expectTracksFork(repo, "LiadOz/main", FORK_URL, "main");
+      expect(branchState(repo, "main")).toBe(before);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
+  // The same bypass with any branch, not only the default one: a fork head
+  // named after a branch the user has open in a linked worktree.
+  it("does not open or repoint a linked worktree's branch a fork head collides with", async () => {
+    const repo = makeRepo();
+    const elsewhere = join(root, "elsewhere");
+    runFixtureGit(repo, "worktree", "add", "-b", "fix/flaky-binder", elsewhere);
+    runFixtureGit(
+      repo,
+      "config",
+      "branch.fix/flaky-binder.merge",
+      "refs/heads/fix/flaky-binder",
+    );
+    runFixtureGit(repo, "config", "branch.fix/flaky-binder.remote", "origin");
+    const before = branchState(repo, "fix/flaky-binder");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv({
+      ...FORK_MAIN_PR,
+      headRefName: "fix/flaky-binder",
+    });
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(body.worktree?.created).toBe(true);
+      expect(body.worktree?.path).not.toBe(realpathSync(elsewhere));
+      expect(body.worktree?.branch).toBe("LiadOz/fix/flaky-binder");
+      expect(branchState(repo, "fix/flaky-binder")).toBe(before);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
+  // The fallback is a NAME too, and a name proves nothing: the second
+  // spawn reuses it only because it now tracks the fork.
+  it("reopens the <owner>/<head> checkout on a second spawn", async () => {
+    const repo = makeRepo();
+    trackOriginMain(repo);
+    const before = branchState(repo, "main");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv(FORK_MAIN_PR);
+    try {
+      const first = (await (
+        await spawnInto(internals, { agent: "claude", cwd: repo, pr: 7 })
+      ).json()) as SpawnBody;
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const second = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(second.worktree?.created).toBe(false);
+      expect(second.worktree?.path).toBe(first.worktree?.path);
+      expect(second.worktree?.branch).toBe("LiadOz/main");
+      expect(branchState(repo, "main")).toBe(before);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
+  it("refuses when <owner>/<head> is also taken by a branch that is not the PR's", async () => {
+    const repo = makeRepo();
+    trackOriginMain(repo);
+    runFixtureGit(repo, "branch", "LiadOz/main");
+    const main = branchState(repo, "main");
+    const fallback = branchState(repo, "LiadOz/main");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv(FORK_MAIN_PR);
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(400);
+      expect(body.error).toContain("'main' and 'LiadOz/main'");
+      expect(body.error).toContain("gh pr checkout 7 --branch");
+      expect(branchState(repo, "main")).toBe(main);
+      expect(branchState(repo, "LiadOz/main")).toBe(fallback);
       expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
     } finally {
       restoreEnv();

@@ -7,6 +7,7 @@ import {
   parseRepoSlug,
   preparePRBranch,
   prRepoMismatch,
+  resolvePRBranch,
   sameRepo,
   seedPrompt,
   type GhRun,
@@ -29,6 +30,9 @@ const OPEN_PR = {
   baseRefName: "main",
   isCrossRepository: false,
 };
+
+/** The local branch the existing prepare tests check out: the head name. */
+const BRANCH = OPEN_PR.headRefName;
 
 describe("lookupPR", () => {
   it("reads the fields a spawn needs off a same-repo PR", async () => {
@@ -68,6 +72,8 @@ describe("lookupPR", () => {
     expect(found.value.headRemoteUrl).toBe(
       "https://github.com/LiadOz/ccmux.git",
     );
+    // Names the `<owner>/<head>` fallback branch, so it is carried as-is.
+    expect(found.value.headOwner).toBe("LiadOz");
   });
 
   // Failing OPEN on the field that says "this is a fork" would set the
@@ -439,6 +445,142 @@ describe("branchCheckedOutAt", () => {
   });
 });
 
+describe("resolvePRBranch", () => {
+  const forkMain: PRSource = {
+    ...OPEN_PR,
+    headRefName: "main",
+    isCrossRepository: true,
+    headRemoteUrl: "https://github.com/LiadOz/ccmux.git",
+    headOwner: "LiadOz",
+  };
+  /** What a clone's own `main` carries: origin, not the fork. */
+  const userMain: Array<[string, Partial<GitResult>]> = [
+    ["rev-parse --verify --quiet refs/heads/main", { stdout: "aaa\n" }],
+    ["config --get branch.main.merge", { stdout: "refs/heads/main\n" }],
+    ["config --get branch.main.remote", { stdout: "origin\n" }],
+    [
+      "config --get remote.origin.url",
+      { stdout: "https://github.com/o/r.git\n" },
+    ],
+  ];
+
+  it("uses the head name when no local branch has it", async () => {
+    const git = gitAnswering([
+      ["rev-parse --verify --quiet refs/heads/", { exitCode: 1 }],
+    ]);
+    const local = await resolvePRBranch("/repo", forkMain, git);
+    expect(local).toEqual({
+      ok: true,
+      value: { branch: "main", exists: false, proven: false },
+    });
+  });
+
+  // THE BUG. The head name `main` matched the user's own branch, and
+  // nothing downstream asked whether that branch was the PR's.
+  it("falls back to <owner>/<head> when a fork head names the user's branch", async () => {
+    const git = gitAnswering([
+      ...userMain,
+      ["rev-parse --verify --quiet refs/heads/LiadOz/main", { exitCode: 1 }],
+    ]);
+    const local = await resolvePRBranch("/repo", forkMain, git);
+    expect(local).toEqual({
+      ok: true,
+      value: { branch: "LiadOz/main", exists: false, proven: false },
+    });
+  });
+
+  it("reuses the head name when that branch already tracks the fork", async () => {
+    const git = gitAnswering([
+      ["rev-parse --verify --quiet refs/heads/main", { stdout: "aaa\n" }],
+      ["config --get branch.main.merge", { stdout: "refs/heads/main\n" }],
+      [
+        "config --get branch.main.remote",
+        { stdout: "https://github.com/LiadOz/ccmux.git\n" },
+      ],
+    ]);
+    const local = await resolvePRBranch("/repo", forkMain, git);
+    expect(local).toEqual({
+      ok: true,
+      value: { branch: "main", exists: true, proven: true },
+    });
+  });
+
+  // The fallback name tracks the fork's `refs/heads/main`, not
+  // `refs/heads/LiadOz/main`: merge is compared against the HEAD name.
+  it("reuses an existing <owner>/<head> branch that tracks the fork", async () => {
+    const git = gitAnswering([
+      ...userMain,
+      [
+        "rev-parse --verify --quiet refs/heads/LiadOz/main",
+        { stdout: "bbb\n" },
+      ],
+      [
+        "config --get branch.LiadOz/main.merge",
+        { stdout: "refs/heads/main\n" },
+      ],
+      [
+        "config --get branch.LiadOz/main.remote",
+        { stdout: "https://github.com/LiadOz/ccmux.git\n" },
+      ],
+    ]);
+    const local = await resolvePRBranch("/repo", forkMain, git);
+    expect(local).toEqual({
+      ok: true,
+      value: { branch: "LiadOz/main", exists: true, proven: true },
+    });
+  });
+
+  it("refuses when <owner>/<head> is taken by a branch that is not the PR's", async () => {
+    const git = gitAnswering([
+      ...userMain,
+      [
+        "rev-parse --verify --quiet refs/heads/LiadOz/main",
+        { stdout: "bbb\n" },
+      ],
+      ["config --get branch.LiadOz/main.merge", { stdout: "" }],
+    ]);
+    const local = await resolvePRBranch("/repo", forkMain, git);
+    expect(local.ok).toBe(false);
+    if (local.ok) return;
+    expect(local.error).toContain("'main' and 'LiadOz/main'");
+  });
+
+  // Git's own rule decides the fallback, so an owner it would not accept as
+  // a ref component leaves only the head name, which is refused.
+  it("refuses rather than using a fallback git rejects as a branch name", async () => {
+    const git = gitAnswering([
+      ["check-ref-format --branch", { exitCode: 1 }],
+      ...userMain,
+    ]);
+    const local = await resolvePRBranch("/repo", forkMain, git);
+    expect(local.ok).toBe(false);
+    if (local.ok) return;
+    expect(local.error).toContain("local branch 'main' already exist");
+  });
+
+  // A same-repo PR has no fallback: its head name in its own repo is kept,
+  // unproven, and the caller decides (prepare refuses, occupied opens
+  // without rewriting the config).
+  it("keeps a same-repo head name even when the branch proves nothing", async () => {
+    const calls: string[][] = [];
+    const git = gitAnswering(
+      [
+        ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
+        ["config --get branch.fix/flaky-binder.merge", { stdout: "" }],
+      ],
+      calls,
+    );
+    const local = await resolvePRBranch("/repo", { ...OPEN_PR }, git);
+    expect(local).toEqual({
+      ok: true,
+      value: { branch: "fix/flaky-binder", exists: true, proven: false },
+    });
+    expect(calls.map((c) => c.join(" ")).join("\n")).not.toContain(
+      "check-ref-format",
+    );
+  });
+});
+
 describe("preparePRBranch", () => {
   const pr: PRSource = { ...OPEN_PR };
 
@@ -453,7 +595,7 @@ describe("preparePRBranch", () => {
       ],
       calls,
     );
-    const prepared = await preparePRBranch("/repo", pr, git);
+    const prepared = await preparePRBranch("/repo", pr, BRANCH, git);
 
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
@@ -473,7 +615,7 @@ describe("preparePRBranch", () => {
     const git = gitAnswering([
       ["fetch origin pull/7/head", { exitCode: 128, stderr: "couldn't find" }],
     ]);
-    const prepared = await preparePRBranch("/repo", pr, git);
+    const prepared = await preparePRBranch("/repo", pr, BRANCH, git);
 
     expect(prepared.ok).toBe(false);
     if (prepared.ok) return;
@@ -507,7 +649,7 @@ describe("preparePRBranch", () => {
       ],
       calls,
     );
-    const prepared = await preparePRBranch("/repo", forkPR, git);
+    const prepared = await preparePRBranch("/repo", forkPR, BRANCH, git);
 
     expect(prepared.ok).toBe(false);
     if (prepared.ok) return;
@@ -542,7 +684,7 @@ describe("preparePRBranch", () => {
         { stdout: "git@github.com:LiadOz/ccmux.git\n" },
       ],
     ]);
-    const prepared = await preparePRBranch("/repo", forkPR, git);
+    const prepared = await preparePRBranch("/repo", forkPR, BRANCH, git);
 
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
@@ -571,7 +713,7 @@ describe("preparePRBranch", () => {
         { stdout: "https://github.com/epilande/ccmux.git\n" },
       ],
     ]);
-    const prepared = await preparePRBranch("/repo", forkPR, git);
+    const prepared = await preparePRBranch("/repo", forkPR, BRANCH, git);
 
     expect(prepared.ok).toBe(false);
     if (prepared.ok) return;
@@ -597,7 +739,12 @@ describe("preparePRBranch", () => {
         { stdout: "git@github.com:epilande/ccmux.git\n" },
       ],
     ]);
-    const prepared = await preparePRBranch("/repo", { ...OPEN_PR }, git);
+    const prepared = await preparePRBranch(
+      "/repo",
+      { ...OPEN_PR },
+      BRANCH,
+      git,
+    );
 
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
@@ -624,7 +771,7 @@ describe("preparePRBranch", () => {
         { stdout: "git@github.com:LiadOz/ccmux.git\n" },
       ],
     ]);
-    const prepared = await preparePRBranch("/repo", forkPR, git);
+    const prepared = await preparePRBranch("/repo", forkPR, BRANCH, git);
 
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
@@ -637,7 +784,7 @@ describe("preparePRBranch", () => {
       ["rev-parse --verify --quiet refs/heads/", { stdout: "dead\n" }],
       ["config --get branch.fix/flaky-binder.merge", { stdout: "" }],
     ]);
-    const prepared = await preparePRBranch("/repo", pr, git);
+    const prepared = await preparePRBranch("/repo", pr, BRANCH, git);
 
     expect(prepared.ok).toBe(false);
     if (prepared.ok) return;
@@ -659,7 +806,7 @@ describe("preparePRBranch", () => {
       ],
       calls,
     );
-    const prepared = await preparePRBranch("/repo", pr, git);
+    const prepared = await preparePRBranch("/repo", pr, BRANCH, git);
 
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
@@ -685,7 +832,7 @@ describe("preparePRBranch", () => {
         { exitCode: 1, stderr: "non-fast-forward" },
       ],
     ]);
-    const prepared = await preparePRBranch("/repo", pr, git);
+    const prepared = await preparePRBranch("/repo", pr, BRANCH, git);
 
     expect(prepared.ok).toBe(false);
     if (prepared.ok) return;
@@ -702,7 +849,7 @@ describe("preparePRBranch", () => {
       ["rev-parse --verify --quiet origin/main", { exitCode: 1 }],
       ["fetch origin main", { exitCode: 1, stderr: "no such ref" }],
     ]);
-    const prepared = await preparePRBranch("/repo", pr, git);
+    const prepared = await preparePRBranch("/repo", pr, BRANCH, git);
 
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
