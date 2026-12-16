@@ -1454,7 +1454,7 @@ describe("DaemonServer", () => {
 
       expect(response.status).toBe(400);
       expect(data.error).toBe(
-        "Session has no native Codex session ID for resume",
+        "Session has no native Codex session ID to resume; restart refused and nothing was killed",
       );
     });
 
