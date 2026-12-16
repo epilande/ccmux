@@ -21,8 +21,8 @@ export function createRestartCommand(): Command {
           process.exit(1);
         }
 
-        // Every refusal (400 unresumable, 409 still running) carries the
-        // daemon's reason, which says whether anything was killed.
+        // Every refusal carries the daemon's reason: a 400 means nothing was
+        // touched, and one past the kill names the command to resume by hand.
         if (!response.ok) {
           const error = await daemonError(response);
           console.error(error ?? `HTTP ${response.status}`);

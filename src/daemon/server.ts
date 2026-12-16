@@ -3846,11 +3846,16 @@ export class DaemonServer {
     // sitting at a shell before it is typed.
     const foreground = await this.waitForShellForeground(target);
     if (!isShellCommand(foreground)) {
+      const shown = foreground ?? "unknown";
+      // Past a kill the agent is gone, so the refusal hands over the command
+      // that would have resumed it; without one nothing was touched.
       return Response.json(
         {
-          error:
-            `Pane foreground is "${foreground ?? "unknown"}", not a shell; ` +
-            "resume command not sent",
+          error: pid
+            ? `Agent exited but the pane foreground is "${shown}", not a shell; ` +
+              `resume command not sent (run \`${resume.command}\` to resume)`
+            : `Pane foreground is "${shown}", not a shell, and the session has ` +
+              "no pid to stop; nothing was killed",
         },
         { status: 409, headers },
       );
@@ -3863,7 +3868,11 @@ export class DaemonServer {
     );
     if (!sent) {
       return Response.json(
-        { error: "tmux send-keys failed" },
+        {
+          error:
+            "tmux send-keys failed; run " +
+            `\`${resume.command}\` in the pane to resume`,
+        },
         { status: 500, headers },
       );
     }

@@ -261,8 +261,34 @@ describe("restart types the resume command only after the agent exits", () => {
 
     expect(status).toBe(409);
     expect(body.error).toBe(
-      'Pane foreground is "2.1.0", not a shell; resume command not sent',
+      'Pane foreground is "2.1.0", not a shell, and the session has no pid to stop; nothing was killed',
     );
+    expect(sends).toEqual([]);
+  });
+
+  it("names the resume command when the pane is not at a shell after the kill", async () => {
+    // The agent is gone at this point, so the refusal must say how to resume.
+    const child = spawnSleep();
+    const { manager, internals, sends } = createServer({
+      agentPid: () => child.pid,
+      foreground: () => "tcsh",
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%48",
+      cwd: "/Users/test/proj",
+      pid: child.pid,
+    });
+    manager.setNativeSessionId(session.id, CODEX_ID);
+
+    const { status, body } = await restart(internals, session.id);
+
+    expect(status).toBe(409);
+    expect(body.error).toBe(
+      'Agent exited but the pane foreground is "tcsh", not a shell; ' +
+        `resume command not sent (run \`codex resume ${CODEX_ID}\` to resume)`,
+    );
+    expect(isAlive(child.pid)).toBe(false);
     expect(sends).toEqual([]);
   });
 
