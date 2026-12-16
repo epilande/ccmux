@@ -44,6 +44,14 @@
  *   because `cursor-agent --resume <chatId>` matches that name.
  */
 
+import { renderJqGuard } from "../jq-requirement";
+
+/**
+ * No jq means no marker. Exit 0 with no output, per the contract above, and
+ * leave the breadcrumb that `ccmux setup --status` and the daemon report.
+ */
+const JQ_GUARD = renderJqGuard("cursor", "exit 0");
+
 /**
  * Shared bash snippet: walks process ancestry from $PPID to find the
  * cursor-agent (or bare `agent`) PID. Sets $CURSOR_PID or exits 0.
@@ -90,6 +98,7 @@ MARKERS_DIR="${markersDir}"
 mkdir -p "$MARKERS_DIR" 2>/dev/null || exit 0
 
 INPUT=$(cat)
+${JQ_GUARD}
 eval "$(printf '%s' "$INPUT" | jq -r '
   @sh "CONVERSATION_ID=\\(.conversation_id // "")",
   @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")"
@@ -119,6 +128,7 @@ export function renderSessionEndScript(markersDir: string): string {
 MARKERS_DIR="${markersDir}"
 
 INPUT=$(cat)
+${JQ_GUARD}
 CONVERSATION_ID=$(printf '%s' "$INPUT" | jq -r '.conversation_id // empty' 2>/dev/null)
 [ -n "$CONVERSATION_ID" ] || exit 0
 
@@ -143,6 +153,7 @@ MARKERS_DIR="${markersDir}"
 mkdir -p "$MARKERS_DIR" 2>/dev/null || exit 0
 
 INPUT=$(cat)
+${JQ_GUARD}
 eval "$(printf '%s' "$INPUT" | jq -r '
   @sh "CONVERSATION_ID=\\(.conversation_id // "")",
   @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")"
@@ -183,6 +194,7 @@ MARKERS_DIR="${markersDir}"
 mkdir -p "$MARKERS_DIR" 2>/dev/null || exit 0
 
 INPUT=$(cat)
+${JQ_GUARD}
 eval "$(printf '%s' "$INPUT" | jq -r '
   @sh "CONVERSATION_ID=\\(.conversation_id // "")",
   @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")"

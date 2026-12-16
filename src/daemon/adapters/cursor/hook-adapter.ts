@@ -93,6 +93,7 @@ const HOOK_ENTRIES: Array<{ event: CursorHookEvent; script: string }> = [
  */
 export class CursorHookAdapter implements HookAdapter {
   readonly agentType = "cursor";
+  readonly requiresJq = true;
 
   async install(): Promise<HookAdapterOutcome> {
     const lines: string[] = [];

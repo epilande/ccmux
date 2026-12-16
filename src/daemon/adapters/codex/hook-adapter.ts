@@ -82,6 +82,7 @@ interface CodexHooksFile {
  */
 export class CodexHookAdapter implements HookAdapter {
   readonly agentType = "codex";
+  readonly requiresJq = true;
 
   async install(): Promise<HookAdapterOutcome> {
     const lines: string[] = [];

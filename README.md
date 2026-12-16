@@ -54,6 +54,7 @@ It works with your existing tmux workflow. You don't change how you launch or ru
 
 - [tmux](https://github.com/tmux/tmux) with active sessions running AI coding agents
 - git 2.31 or newer (for branch and worktree detection; ccmux still works without it, just without that info)
+- [jq](https://jqlang.org) for the Claude Code, Codex, Cursor, Copilot, and Antigravity hooks (preinstalled on macOS 15 and later). `ccmux setup` refuses to install those hooks without it, since they would write no session state.
 
 ### Homebrew
 
