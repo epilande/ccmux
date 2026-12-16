@@ -1442,6 +1442,51 @@ describe("App", () => {
         globalThis.fetch = original;
       }
     });
+
+    // Shift+Tab is a key agents use (Claude's mode cycle): a Bound pin sends
+    // it on, and only a plain Tab leaves.
+    it("forwards Shift+Tab to the Bound pane and leaves on plain Tab", async () => {
+      await renderApp(120, 20, {
+        groupBy: "none",
+        hideIdle: true,
+        initialPreview: true,
+      });
+      sseCallbacks!.onInit([web(), api()], "%10");
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressTab({ shift: true });
+      await setup.renderOnce();
+      expect(sendKeysSpy.mock.calls).toEqual([
+        ["%10", expect.objectContaining({ name: "tab", shift: true })],
+      ]);
+      expect(setup.captureCharFrame()).toContain("→ web · tab/esc exit");
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      expect(sendKeysSpy).toHaveBeenCalledTimes(1);
+      expect(setup.captureCharFrame()).not.toContain("tab/esc exit");
+    });
+
+    it("leaves on Shift+Tab when the pin is not Bound", async () => {
+      await renderApp(120, 20, {
+        groupBy: "none",
+        hideIdle: true,
+        initialPreview: true,
+      });
+      sseCallbacks!.onInit([web(), api()], "%10");
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      sseCallbacks!.onSessionRemoved("s1");
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("agent gone");
+      sendKeysSpy.mockClear();
+      setup.mockInput.pressTab({ shift: true });
+      await setup.renderOnce();
+      expect(sendKeysSpy).not.toHaveBeenCalled();
+      expect(setup.captureCharFrame()).not.toContain("tab/esc exit");
+    });
   });
 
   it("sidebar hydration with null state does not clobber active-pane default", async () => {

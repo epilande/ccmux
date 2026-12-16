@@ -34,18 +34,24 @@ export function tmuxArgv(...args: string[]): string[] {
 }
 
 /**
+ * tmux parses any argument that ends in `;` as a command separator, so
+ * `send-keys -l ";"` sends nothing and `"a;"` sends `a`. Such an argument is
+ * sent as `...\;`, which tmux turns back into the original value.
+ */
+export function tmuxLiteralArg(arg: string): string {
+  return arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg;
+}
+
+/**
  * Join several tmux commands into the args of ONE invocation, separated by
- * `;`. tmux parses any argument that ends in `;` as a separator, so such an
- * argument is sent as `...\;`, which tmux turns back into the original value.
- * tmux stops at the first command that fails, so a caller whose commands can
- * miss their target passes `-q` on them.
+ * `;`, each argument passed through {@link tmuxLiteralArg}. tmux stops at the
+ * first command that fails, so a caller whose commands can miss their target
+ * passes `-q` on them.
  */
 export function tmuxBatchArgs(commands: readonly string[][]): string[] {
   return commands.flatMap((command, index) => [
     ...(index === 0 ? [] : [";"]),
-    ...command.map((arg) =>
-      arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg,
-    ),
+    ...command.map(tmuxLiteralArg),
   ]);
 }
 
