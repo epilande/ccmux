@@ -7,6 +7,20 @@
  * e2e recorder) with no reinstall. The scripts take no other parameters.
  */
 
+import { renderJqGuard } from "../jq-requirement";
+
+/**
+ * Without jq no marker gets written, and with hooks installed the daemon does
+ * not pane-track Claude, so the session would vanish from ccmux. Exit 1 with
+ * stderr: Claude treats that as a non-blocking hook error and shows it (only
+ * exit 2 blocks), so the user sees why instead of an empty picker.
+ */
+const CLAUDE_JQ_GUARD = renderJqGuard(
+  "claude",
+  `echo "ccmux: jq not found on PATH, so this hook cannot record Claude session state and ccmux will not track this session. Install jq to fix this." >&2
+  exit 1`,
+);
+
 /**
  * Shared bash snippet: resolves the real claude PID and TTY by walking process
  * ancestry from $PPID. Sets $CLAUDE_PID and $CLAUDE_TTY.
@@ -57,6 +71,7 @@ MARKERS_DIR="\${CCMUX_HOME:-$HOME/.config/ccmux}/session-pids"
 mkdir -p "$MARKERS_DIR"
 
 INPUT=$(cat)
+${CLAUDE_JQ_GUARD}
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 
 if [ -n "$SESSION_ID" ]; then
@@ -84,6 +99,7 @@ export const SESSION_END_HOOK_SCRIPT = `#!/bin/bash
 # Removes PID marker when Claude session closes
 MARKERS_DIR="\${CCMUX_HOME:-$HOME/.config/ccmux}/session-pids"
 INPUT=$(cat)
+${CLAUDE_JQ_GUARD}
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 
 if [ -n "$SESSION_ID" ]; then
@@ -97,6 +113,7 @@ MARKERS_DIR="\${CCMUX_HOME:-$HOME/.config/ccmux}/session-pids"
 mkdir -p "$MARKERS_DIR"
 
 INPUT=$(cat)
+${CLAUDE_JQ_GUARD}
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 NOTIFICATION_TYPE=$(echo "$INPUT" | jq -r '.notification_type // empty')
 MESSAGE=$(echo "$INPUT" | jq -r '.message // empty')

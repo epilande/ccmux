@@ -30,6 +30,7 @@ import { ClaudeBackgroundSource } from "./sources/claude-background";
 import { LogWatcher } from "./watcher";
 import { ClaudeLogAdapter } from "./adapters/claude/log-adapter";
 import { createBuiltinHookAdapters } from "./adapters";
+import { describeJqProblems } from "./adapters/jq-requirement";
 import { CodexLogAdapter } from "./adapters/codex/log-adapter";
 import { CopilotLogAdapter } from "./adapters/copilot/log-adapter";
 import type { LogAdapter, SessionMetadata } from "./log-adapter";
@@ -1299,13 +1300,16 @@ export class Daemon {
   /**
    * Print any one-shot install anomalies the registered adapters
    * know about (e.g., the Codex hooks feature flag enabled without
-   * ccmux hook scripts, or the inverse). Runs once at daemon start.
+   * ccmux hook scripts, or the inverse), plus jq missing for the hooks
+   * that need it. Runs once at daemon start.
    */
   private async reportHookInstallAnomalies(): Promise<void> {
     for (const adapter of this.hookManager.listAdapters()) {
       const warnings = (await adapter.describeInstallAnomalies?.()) ?? [];
       for (const warning of warnings) console.warn(warning);
     }
+    for (const warning of describeJqProblems(this.hookManager.listAdapters()))
+      console.warn(`Warning: ${warning}`);
   }
 
   /**

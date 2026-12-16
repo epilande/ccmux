@@ -32,6 +32,7 @@ type HooksFile = Record<string, unknown>;
 
 export class AntigravityHookAdapter implements HookAdapter {
   readonly agentType = "antigravity";
+  readonly requiresJq = true;
 
   constructor(
     private readonly configDir = join(homedir(), ".gemini", "config"),
