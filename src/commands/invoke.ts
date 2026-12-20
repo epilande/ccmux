@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { randomUUID } from "crypto";
+import { resolve } from "node:path";
 import { getDaemonUrl } from "../lib/config";
 import { daemonBody } from "../lib/daemon-json";
 import { getAgents } from "../lib/agents";
@@ -10,6 +11,7 @@ import {
   isValidInvocationId,
 } from "../lib/invoke-helpers";
 import { ensureDaemon } from "./shared";
+import { callerCwd } from "./worktree";
 // Type-only imports (fully erased at build, no runtime coupling to the
 // daemon) so the CLI and daemon share ONE definition of the wire shapes
 // rather than a hand-maintained copy that drifts (esp. `kind`/`status`).
@@ -32,6 +34,20 @@ interface InvocationResultResponse {
   available: boolean;
   output?: string;
   message?: string;
+}
+
+/**
+ * The directory the invoked agent runs in.
+ *
+ * `bin/ccmux` cds into the package root and carries the real invocation
+ * directory in `CCMUX_CALLER_PWD`, so `process.cwd()` here is the ccmux
+ * install, and the daemon runs chdir'd to `/`, so a relative `--cwd` sent as
+ * typed lands under the root. Both are settled here, against the caller's
+ * directory, before anything reaches the daemon (`resolveSpawnCwd` in
+ * `spawn.ts` does the same for `ccmux spawn`).
+ */
+export function resolveInvokeCwd(explicit?: string): string {
+  return explicit ? resolve(callerCwd(), explicit) : callerCwd();
 }
 
 function generateInvocationId(): string {
@@ -84,7 +100,7 @@ export function createInvokeCommand(): Command {
       "Run a single agent turn and write the final response to stdout",
     )
     .argument("[args...]", "agent and/or prompt (default agent: claude)")
-    .option("--cwd <dir>", "Working directory", process.cwd())
+    .option("--cwd <dir>", "Working directory (default: the current directory)")
     .option("--timeout <ms>", "Timeout in milliseconds", "300000")
     .option("--session <id>", "Continue an existing session by native agent ID")
     .option(
@@ -100,7 +116,7 @@ export function createInvokeCommand(): Command {
       async (
         args: string[],
         options: {
-          cwd: string;
+          cwd?: string;
           timeout: string;
           session?: string;
           id?: string;
@@ -188,7 +204,7 @@ export function createInvokeCommand(): Command {
               invocationId,
               agent,
               prompt,
-              cwd: options.cwd,
+              cwd: resolveInvokeCwd(options.cwd),
               sessionId: options.session,
               timeoutMs,
             }),

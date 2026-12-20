@@ -48,6 +48,11 @@ let realDetectPaneState: typeof mockDetectPaneState | undefined;
 // that fold instead of the real one.
 let realTryCapturePane: typeof mockCapturePane | undefined;
 
+// Load the real modules before mocking them: the factories below `require`
+// the module they replace, which Bun 1.4 can only do once it is loaded.
+await import("./pane-classify");
+await import("./pane-io");
+
 mock.module("./pane-classify", () => {
   const actual = require("./pane-classify");
   realDetectPaneState = actual.detectPaneState;
@@ -73,16 +78,19 @@ afterAll(() => {
   if (realTryCapturePane) mockCapturePane = realTryCapturePane;
 });
 
-import {
+// Imported after the mocks, not with a static import (those are hoisted above
+// them). Since Bun 1.5, mocking lib/config re-evaluates whatever an earlier
+// test file loaded on top of it, so a hoisted state-reconciler can end up
+// bound to a pane-classify the stubs above never reach.
+const {
   capStaleSubagents,
   clearTerminalRuleCache,
   collectPaneTrackedSources,
   readLogFileMtime,
   reconcileAll,
   reconcileOne,
-  type ReconcilerDeps,
-  type ScanSnapshot,
-} from "./state-reconciler";
+} = await import("./state-reconciler");
+import type { ReconcilerDeps, ScanSnapshot } from "./state-reconciler";
 import type { LogAdapter } from "./log-adapter";
 import type { SessionPidMarker } from "./session-markers";
 import { SessionManager } from "./sessions";
