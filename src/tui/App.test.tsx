@@ -20,7 +20,6 @@ import {
   mockEnrichedSession,
   squish,
 } from "./components/test-helpers";
-import { liveEffects } from "./components/WorktreesPanel";
 import { HANDOFF_BADGE } from "./components/session-columns";
 import { MAX_TURNS, renderTurns } from "../daemon/transcript-read";
 import {
@@ -216,6 +215,11 @@ mock.module("../lib/startup-timing", () => ({
 }));
 
 const { App, STALE_DAEMON_HINT, watchStateFile } = await import("./App");
+// From the same post-mock import App gets, never a hoisted static import:
+// since Bun 1.5, mocking a module re-evaluates what an earlier test file
+// loaded on top of it, so a static import can hold a different `liveEffects`
+// than the one App renders with, and spying on it would miss.
+const { liveEffects } = await import("./components/WorktreesPanel");
 const { setDaemonSocketPath } = await import("./utils/server-guard");
 
 // Stub process.exit so a one-shot picker's exit is observable, not fatal.
