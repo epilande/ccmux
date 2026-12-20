@@ -1,5 +1,11 @@
-import { describe, it, expect } from "bun:test";
-import { formatAge, formatInvocation, isValidInvocationId } from "./invoke";
+import { describe, it, expect, afterEach } from "bun:test";
+import {
+  createInvokeCommand,
+  formatAge,
+  formatInvocation,
+  isValidInvocationId,
+  resolveInvokeCwd,
+} from "./invoke";
 import type { InvocationRecord } from "../daemon/invocation-manager";
 
 describe("formatAge", () => {
@@ -74,5 +80,55 @@ describe("isValidInvocationId", () => {
     expect(isValidInvocationId("inv_" + "a".repeat(33))).toBe(false); // too long
     expect(isValidInvocationId("inv_abc/../etc")).toBe(false); // separators
     expect(isValidInvocationId("inv_abc-123")).toBe(false); // dash not allowed
+  });
+});
+
+// `bin/ccmux` cds into the install before running, and the daemon runs
+// chdir'd to `/`. The caller's directory is only known here, through
+// CCMUX_CALLER_PWD, so every test pins it to a path that is NOT process.cwd()
+// (otherwise the default case would pass against the install directory).
+describe("resolveInvokeCwd", () => {
+  const saved = process.env.CCMUX_CALLER_PWD;
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CCMUX_CALLER_PWD;
+    else process.env.CCMUX_CALLER_PWD = saved;
+  });
+
+  it("defaults to the caller's directory, not the install's", () => {
+    process.env.CCMUX_CALLER_PWD = "/home/dev/project";
+    expect(resolveInvokeCwd()).toBe("/home/dev/project");
+    expect(resolveInvokeCwd(undefined)).not.toBe(process.cwd());
+  });
+
+  it("resolves --cwd . to the caller's directory, not /", () => {
+    process.env.CCMUX_CALLER_PWD = "/home/dev/project";
+    expect(resolveInvokeCwd(".")).toBe("/home/dev/project");
+  });
+
+  it("resolves --cwd ../x against the caller's directory", () => {
+    process.env.CCMUX_CALLER_PWD = "/home/dev/project";
+    expect(resolveInvokeCwd("../x")).toBe("/home/dev/x");
+  });
+
+  it("passes an absolute --cwd through unchanged", () => {
+    process.env.CCMUX_CALLER_PWD = "/home/dev/project";
+    expect(resolveInvokeCwd("/srv/app")).toBe("/srv/app");
+  });
+
+  it("falls back to process.cwd() when the wrapper did not set it", () => {
+    delete process.env.CCMUX_CALLER_PWD;
+    expect(resolveInvokeCwd()).toBe(process.cwd());
+  });
+
+  // A commander default is evaluated when the command is built, which is
+  // after `bin/ccmux` has cd'd into the install, so it would bypass
+  // resolveInvokeCwd's default entirely.
+  it("leaves --cwd without a commander default", () => {
+    const option = createInvokeCommand().options.find(
+      (o) => o.long === "--cwd",
+    );
+    expect(option).toBeDefined();
+    expect(option?.defaultValue).toBeUndefined();
   });
 });
