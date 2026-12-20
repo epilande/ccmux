@@ -1,7 +1,15 @@
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import { branchPRs, factsText } from "../utils/repo-facts";
-import type { Accessor, Component } from "solid-js";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { Accessor, Component, Setter } from "solid-js";
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { MouseEvent, ScrollBoxRenderable } from "@opentui/core";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import type { EnrichedSession, TmuxSocketError } from "../../types";
@@ -574,37 +582,71 @@ export const SessionList: Component<SessionListProps> = (props) => {
       return undefined;
     return props.repoFacts?.repos.find((r) => r.repoRoot === root);
   };
-  const renderItem = (item: FlatItem, index: Accessor<number>) => {
+  /**
+   * Rows are keyed by {@link flatItemIdentity}, not by FlatItem object: a
+   * search keystroke rebuilds every row's highlights, and a band move changes
+   * a row's group, and either would otherwise remount the row. A kept row
+   * reads its current item through `item()`, so every prop below, and both
+   * handlers, must read it at use time rather than capture it at mount.
+   */
+  // Written by the memo that `For` reads, so a row created in this pass starts
+  // from this pass's item.
+  let itemByKey = new Map<string, FlatItem>();
+  const rowSetters = new Map<string, Setter<FlatItem>>();
+  const itemKeys = createMemo(() => {
+    itemByKey = new Map(props.items.map((i) => [flatItemIdentity(i), i]));
+    return [...itemByKey.keys()];
+  });
+  // One plain pass hands each kept row its new item. A setter given the same
+  // object notifies nobody, and the store returns the same object for a row
+  // it did not change, so a rebuild reaches only the rows that did change.
+  // A key on its way out is skipped, leaving `For` to dispose the row.
+  createComputed(() => {
+    itemKeys();
+    for (const [key, set] of rowSetters) {
+      const item = itemByKey.get(key);
+      if (item) set(() => item);
+    }
+  });
+  const renderItem = (key: string, index: Accessor<number>) => {
+    const [item, setItem] = createSignal(itemByKey.get(key)!);
+    rowSetters.set(key, setItem);
+    onCleanup(() => {
+      if (rowSetters.get(key) === setItem) rowSetters.delete(key);
+    });
     const onActivate = props.onActivate
       ? () => {
           suppressSelectionScroll = true;
           try {
-            props.onActivate!(item, index());
+            props.onActivate!(item(), index());
           } finally {
             suppressSelectionScroll = false;
           }
         }
       : undefined;
     const onContextMenu = props.onContextMenu
-      ? (event: MouseEvent) => props.onContextMenu!(item, index(), event)
+      ? (event: MouseEvent) => props.onContextMenu!(item(), index(), event)
       : undefined;
 
-    if (item.type === "header") {
+    // A key never changes type (`header:` vs `session:`), so one check holds.
+    if (item().type === "header") {
+      const header = () => item() as Extract<FlatItem, { type: "header" }>;
       return (
         <>
           <GroupHeader
-            label={item.label}
-            count={item.count}
+            label={header().label}
+            count={header().count}
             // The viewport's width, scrollbar or not, as the label budget.
             // The rule itself is sized by layout.
             width={effectiveWidth() - viewportInset()}
-            facts={factsText(headerFacts(item))}
+            facts={factsText(headerFacts(header()))}
             notice={
-              hiddenWaitingNotice(item.hiddenWaiting) ?? aliasNotice(item)
+              hiddenWaitingNotice(header().hiddenWaiting) ??
+              aliasNotice(header())
             }
-            collapsed={item.collapsed}
+            collapsed={header().collapsed}
             selected={index() === props.selectedIndex}
-            members={item.members}
+            members={header().members}
             iconStyle={props.iconStyle}
             dimmed={props.dimmed}
             onActivate={onActivate}
@@ -613,35 +655,30 @@ export const SessionList: Component<SessionListProps> = (props) => {
         </>
       );
     }
+    const row = () => item() as Extract<FlatItem, { type: "session" }>;
+    const fs = () => row().filteredSession;
     return (
       <SessionItem
-        session={enriched(item)}
-        marked={props.marks?.has(item.filteredSession.session.id)}
+        session={enriched(row())}
+        marked={props.marks?.has(fs().session.id)}
         selected={index() === props.selectedIndex}
         index={getSessionIndex(props.items, index())}
-        highlights={item.filteredSession.highlights}
+        highlights={fs().highlights}
         transcriptSnippet={
-          item.filteredSession.transcriptMatch
-            ? item.filteredSession.transcriptSnippet
-            : undefined
+          fs().transcriptMatch ? fs().transcriptSnippet : undefined
         }
-        matchSource={item.filteredSession.primarySource}
+        matchSource={fs().primarySource}
         iconStyle={props.iconStyle}
         showPreview={props.showPreview}
         previewWidth={props.previewWidth}
-        isActivePane={isActivePaneRow(
-          item.filteredSession.session,
-          props.activePaneId,
-        )}
-        isActiveSession={
-          item.filteredSession.session.id === props.activeSessionId
-        }
-        layout={rowLayout(item.filteredSession.session)}
-        promptBlock={promptBlock(item.filteredSession.session)}
+        isActivePane={isActivePaneRow(fs().session, props.activePaneId)}
+        isActiveSession={fs().session.id === props.activeSessionId}
+        layout={rowLayout(fs().session)}
+        promptBlock={promptBlock(fs().session)}
         dimmed={props.dimmed}
         sidebar={props.sidebar}
-        needsYou={item.groupKey === NEEDS_YOU_GROUP_KEY}
-        sharedTmuxSession={item.sharedTmuxSession}
+        needsYou={row().groupKey === NEEDS_YOU_GROUP_KEY}
+        sharedTmuxSession={row().sharedTmuxSession}
         ageFadeAfter={props.ageFadeAfter}
         onActivate={onActivate}
         onContextMenu={onContextMenu}
@@ -826,9 +863,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
           }}
           onKeyDown={markScrollInput}
         >
-          <For each={props.items}>
-            {(item, index) => renderItem(item, index)}
-          </For>
+          <For each={itemKeys()}>{(key, index) => renderItem(key, index)}</For>
         </scrollbox>
       </Show>
     </box>
