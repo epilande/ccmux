@@ -93,8 +93,9 @@ export type FlatItem =
       /** Raw member references, not a precomputed summary. The status summary
        * is derived downstream in the header's own reactive scope so this memo
        * never reads `session.subagents`: subagent churn (one write per fold
-       * during a fan-out) would otherwise rebuild every FlatItem and force the
-       * reference-keyed row list to recreate every row. */
+       * during a fan-out) would otherwise rebuild every FlatItem on each one.
+       * Read only `.session` from these: the store reuses a header whose
+       * members are the same sessions, wrapped by an older search. */
       members: FilteredSession[];
     }
   | {

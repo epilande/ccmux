@@ -4493,7 +4493,10 @@ export function App(props: AppProps) {
     // to its own pane, never the cursor's (see `previewFocus` in the store).
     if (store.state.previewFocused) {
       const focus = store.previewFocus();
-      if (key === "tab" || key === "escape") {
+      // Shift+Tab is a key agents use (Claude's mode cycle), so a Bound pin
+      // forwards it as BTab; everywhere else it leaves like Tab.
+      const forwardsBackTab = focus.kind === "bound" && event.shift;
+      if ((key === "tab" && !forwardsBackTab) || key === "escape") {
         store.actions.exitPreviewFocus();
       } else if (event.ctrl && (key === "n" || key === "p")) {
         store.actions.retargetPreviewFocus(key === "n" ? 1 : -1);
