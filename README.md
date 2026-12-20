@@ -783,7 +783,7 @@ The working directory is derived, not typed: a session row uses that session's d
 <details>
 <summary><strong>Preview focus mode</strong></summary>
 
-In Sessions, when the preview is focused (<kbd>Tab</kbd>), keystrokes are forwarded to the tmux pane. These keys still work:
+In Sessions, when the preview is focused (<kbd>Tab</kbd>), keystrokes are forwarded to the tmux pane with case and modifiers intact, <kbd>Shift+Tab</kbd> included. These keys still work:
 
 | Action            | Key                                   |
 | :---------------- | :------------------------------------ |
