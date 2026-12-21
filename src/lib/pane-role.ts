@@ -22,6 +22,7 @@
 import { isProcessAlive } from "../daemon/lifecycle";
 import { PICKER_PANE_TITLE, SIDEBAR_PANE_TITLE } from "./config";
 import { tmuxArgv } from "./tmux-exec";
+import { readOwnTty } from "./tty";
 
 export type PaneRole = "sidebar" | "picker";
 
@@ -83,40 +84,55 @@ const PANE_TITLES: Record<PaneRole, string> = {
 
 /**
  * Mark this process's own pane as a ccmux surface until the process exits.
- * No-op outside a pane, a popup included (tmux leaves `TMUX_PANE` unset there).
+ *
+ * `TMUX_PANE` alone does not say which pane that is: a terminal nested in the
+ * pane (an editor's, `script`) inherits it, and so does a popup when the tmux
+ * server was itself started from a pane. Only a surface whose own terminal is
+ * the pane's may mark it, or the toggle would kill the program around it.
  */
 export async function claimOwnPane(role: PaneRole): Promise<void> {
   const paneId = process.env.TMUX_PANE;
   if (!paneId) return;
 
-  // Titles are for display, and for an older build toggling this pane.
-  Bun.spawn(tmuxArgv("select-pane", "-t", paneId, "-T", PANE_TITLES[role]));
-
-  const owner = `${role}:${process.pid}`;
-  process.on("exit", () => {
-    // Only our own marker: after a respawn the pane may carry the next one's.
-    Bun.spawnSync(
-      tmuxArgv(
-        "if-shell",
-        "-F",
-        "-t",
-        paneId,
-        `#{m:${owner}:*,#{${PANE_ROLE_OPTION}}}`,
-        `set-option -p -u -t ${paneId} ${PANE_ROLE_OPTION}`,
-      ),
-      { stdout: "ignore", stderr: "ignore", timeout: 500 },
-    );
-  });
-
   try {
     // Read first rather than `set-option -F`: tmux 3.0a expands that against
     // the active pane instead of the `-t` one.
     const proc = Bun.spawn(
-      tmuxArgv("display-message", "-p", "-t", paneId, "#{pane_pid}"),
+      tmuxArgv(
+        "display-message",
+        "-p",
+        "-t",
+        paneId,
+        "#{pane_pid} #{pane_tty}",
+      ),
       { stdout: "pipe", stderr: "ignore" },
     );
-    const panePid = (await new Response(proc.stdout).text()).trim();
-    if (!panePid) return;
+    const [ownTty, pane] = await Promise.all([
+      readOwnTty(),
+      new Response(proc.stdout).text(),
+    ]);
+    const [panePid, paneTty] = pane.trim().split(" ");
+    if (!panePid || !ownTty || ownTty !== paneTty) return;
+
+    // Titles are for display, and for an older build toggling this pane.
+    Bun.spawn(tmuxArgv("select-pane", "-t", paneId, "-T", PANE_TITLES[role]));
+
+    const owner = `${role}:${process.pid}`;
+    process.on("exit", () => {
+      // Only our own marker: after a respawn the pane may carry the next one's.
+      Bun.spawnSync(
+        tmuxArgv(
+          "if-shell",
+          "-F",
+          "-t",
+          paneId,
+          `#{m:${owner}:*,#{${PANE_ROLE_OPTION}}}`,
+          `set-option -p -u -t ${paneId} ${PANE_ROLE_OPTION}`,
+        ),
+        { stdout: "ignore", stderr: "ignore", timeout: 500 },
+      );
+    });
+
     // stderr is ignored because tmux before 3.0a has no `-p` and would print
     // its usage over the TUI.
     await Bun.spawn(

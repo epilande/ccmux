@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { sessionAutoOpenHookCommand } from "./sidebar";
@@ -128,6 +128,7 @@ it.skipIf(!tmuxBinary)("toggles off exactly its own sidebars, whatever the panes
     `#!${process.execPath}
 import { claimOwnPane } from ${JSON.stringify(join(root, "src/lib/pane-role.ts"))};
 await claimOwnPane("sidebar");
+if (process.env.CLAIMED) await Bun.write(process.env.CLAIMED, "");
 await Bun.sleep(60000);
 `,
     { mode: 0o755 },
@@ -179,6 +180,14 @@ await Bun.sleep(60000);
     process.kill(Number(role(shell).split(":")[1]), "SIGKILL");
     expect(role(shell)).not.toBe("");
     ordinary.push(shell);
+
+    // A sidebar in a terminal nested in a pane inherits that pane's TMUX_PANE.
+    const nested = newWindow("/bin/sh");
+    const claimed = join(home, "claimed");
+    tmux("send-keys", "-t", nested, `TMUX_PANE=${titled} CLAIMED=${claimed} ccmux sidebar`, "Enter");
+    await waitFor("the nested sidebar", () => existsSync(claimed));
+    expect(role(titled)).toBe("");
+    ordinary.push(nested);
 
     // A sidebar pane respawned as something else. Its marker is still there.
     const respawned = newWindow("ccmux sidebar");

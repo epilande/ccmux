@@ -117,7 +117,7 @@ describe("claimOwnPane", () => {
     Bun.spawn = originalSpawn;
   });
 
-  it("touches no pane when it is not in one, as in a popup", async () => {
+  it("touches no pane when it is not in one", async () => {
     delete process.env.TMUX_PANE;
     let spawned = 0;
     Bun.spawn = (() => {
