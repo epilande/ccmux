@@ -57,7 +57,7 @@ export async function launchTUI(options: TUIOptions = {}): Promise<void> {
     // Left to auto-detect, OpenTUI 0.8.1 sees the SSH variables, skips its tmux
     // check and sends a Kitty graphics query that tmux takes as the pane title,
     // so nothing can find the sidebar by its title anymore (issue #300).
-    // Fixed upstream in OpenTUI 0.9.1.
+    // Fixed upstream: remove this override once we are on OpenTUI 0.9.1 or later.
     ...(process.env.TMUX ? { remote: false } : {}),
     ...(options.sidebar && process.env.TMUX
       ? { environment: { COLORTERM: "truecolor" } }
