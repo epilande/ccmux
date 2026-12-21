@@ -4,6 +4,7 @@ import {
   getGroupLabel,
   computeStatusSummary,
   buildFlatItems,
+  flatItemIdentity,
   getSessionIndex,
   toVisualLine,
   itemVisualHeight,
@@ -877,6 +878,61 @@ describe("scrollTarget with mixed session heights", () => {
     const lineCount = () => 12;
     // Bottom-aligning would give 23 - 5 + 1 = 19, four lines into the row.
     expect(scrollTarget(tall, 1, 0, 5, lineCount)).toBe(12);
+  });
+});
+
+describe("flatItemIdentity", () => {
+  // SessionList keys its rows by this, so two items sharing one would draw
+  // as one row.
+  it("is unique within every list buildFlatItems builds", () => {
+    const sessions = ["alpha", "alpha", "beta", "gamma", "dev"].map(
+      (project, i) =>
+        toFiltered(
+          mockSession({
+            id: `s${i}`,
+            project,
+            cwd: `/code/${project}`,
+            tmuxTarget: `${project}:${i}.0`,
+            status: i % 2 ? "waiting" : "idle",
+          }),
+        ),
+    );
+    // Two groups merged under one name, and one renamed onto another's key.
+    const aliases = normalizeGroupAliases({
+      project: { alpha: "merged", beta: "merged", gamma: "dev" },
+    });
+    const merged = buildFlatItems(
+      sessions,
+      "project",
+      new Set(),
+      false,
+      [],
+      false,
+      0,
+      aliases,
+    );
+    expect(
+      merged.flatMap((i) =>
+        i.type === "header" ? [`${i.groupKey}:${i.count}`] : [],
+      ),
+    ).toEqual(["dev:2", "merged:3"]);
+    const modes = ["project", "cwd", "session", "window", "none"] as const;
+    for (const groupBy of modes)
+      for (const band of [true, false])
+        for (const searching of [true, false])
+          for (const hidden of [0, 2]) {
+            const keys = buildFlatItems(
+              sessions,
+              groupBy,
+              new Set(),
+              searching,
+              [],
+              band,
+              hidden,
+              aliases,
+            ).map(flatItemIdentity);
+            expect(new Set(keys).size).toBe(keys.length);
+          }
   });
 });
 
