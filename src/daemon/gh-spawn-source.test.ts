@@ -667,7 +667,7 @@ describe("preparePRBranch", () => {
     expect(prepared.error).toContain("https://github.com/attacker/ccmux.git");
     // And nothing touched the ref: no branch-updating fetch was even issued.
     expect(calls.map((c) => c.join(" ")).join("\n")).not.toContain(
-      "refs/pull/7/head:fix/flaky-binder",
+      "refs/pull/7/head:refs/heads/fix/flaky-binder",
     );
   });
 
