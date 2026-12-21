@@ -5,7 +5,7 @@ import { batch, createSignal } from "solid-js";
 import { RGBA } from "@opentui/core";
 import { theme } from "../theme";
 import { SessionList, isActivePaneRow } from "./SessionList";
-import { TickContext } from "../store";
+import { createTUIStore, TickContext } from "../store";
 import {
   mockEnrichedSession,
   emptySummary,
@@ -15,7 +15,12 @@ import {
   scrollbarThumb,
   wheelTraps,
 } from "./test-helpers";
-import { buildFlatItems, type FlatItem } from "../utils/grouping";
+import {
+  buildFlatItems,
+  flatItemIdentity,
+  NEEDS_YOU_GROUP_KEY,
+  type FlatItem,
+} from "../utils/grouping";
 import { getAgentShortCode } from "../../lib/agents";
 import { displayWidth } from "../utils/format";
 
@@ -1698,5 +1703,125 @@ describe("SessionList wheel", () => {
     await setup.renderOnce();
 
     expect(box!.scrollTop).toBe(1);
+  });
+});
+
+describe("SessionList row identity", () => {
+  const T0 = Date.parse("2024-01-15T12:00:00Z");
+  const sessions = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      mockEnrichedSession({
+        id: `row-${i}`,
+        project: `repo-${i % 3}`,
+        summary: `#${i} rendering fix`,
+        lastUserInputAt: new Date(T0 - i * 60_000).toISOString(),
+      }),
+    );
+
+  async function mount(
+    onActivate?: (item: FlatItem, index: number) => void,
+  ): Promise<ReturnType<typeof createTUIStore>> {
+    let store!: ReturnType<typeof createTUIStore>;
+    setup = await testRender(
+      () => {
+        store = createTUIStore({
+          groupBy: "project",
+          searchPaneContent: false,
+          searchTranscript: false,
+        });
+        store.actions.setSessions(sessions(9));
+        return (
+          <TickContext.Provider value={{ tick: () => 0 }}>
+            <SessionList
+              items={store.flatItems()}
+              selectedIndex={store.selectedIndex()}
+              previewWidth={30}
+              onActivate={onActivate}
+            />
+          </TickContext.Provider>
+        );
+      },
+      { width: 100, height: 40 },
+    );
+    await setup.renderOnce();
+    return store;
+  }
+
+  /** Each row's renderable by its FlatItem identity. `For` draws one child
+   *  per item, in item order. */
+  function rowsByKey(store: ReturnType<typeof createTUIStore>) {
+    const rows = findScrollBoxes(setup.renderer)[0]!.content.getChildren();
+    const items = store.flatItems();
+    expect(rows).toHaveLength(items.length);
+    return new Map(items.map((item, i) => [flatItemIdentity(item), rows[i]]));
+  }
+
+  /** Keys whose row is a new renderable. Keys, not renderables, so a failure
+   *  prints a list instead of diffing two render trees. */
+  const remounted = (
+    before: Map<string, unknown>,
+    after: Map<string, unknown>,
+  ) =>
+    [...after]
+      .filter(([key, row]) => before.get(key) !== row)
+      .map(([key]) => key);
+
+  /** The session numbers in the order the frame draws them. */
+  const drawnOrder = () =>
+    [...setup.captureCharFrame().matchAll(/#(\d+) render/g)].map(
+      (m) => `row-${m[1]}`,
+    );
+  const itemOrder = (store: ReturnType<typeof createTUIStore>) =>
+    store
+      .flatItems()
+      .flatMap((i) =>
+        i.type === "session" ? [i.filteredSession.session.id] : [],
+      );
+
+  it("keeps every row mounted across a search keystroke, drawing the new match", async () => {
+    const store = await mount();
+    store.actions.setSearchQuery("render");
+    await setup.renderOnce();
+    const before = rowsByKey(store);
+
+    store.actions.setSearchQuery("renderi");
+    await setup.renderOnce();
+    const after = rowsByKey(store);
+
+    expect(after.size).toBe(before.size);
+    expect(remounted(before, after)).toEqual([]);
+    // A kept row shows this keystroke's match, not the last one's.
+    const spans = setup.captureSpans().lines.flatMap((l) => l.spans);
+    expect(spans.filter((s) => s.text === "renderi")).toHaveLength(9);
+    expect(spans.some((s) => s.text === "render")).toBe(false);
+    expect(drawnOrder()).toEqual(itemOrder(store));
+  });
+
+  it("keeps a row mounted when it moves into the needs-you band, and hands it over as it is now", async () => {
+    const calls: FlatItem[] = [];
+    const store = await mount((item) => calls.push(item));
+    const before = rowsByKey(store);
+
+    const moved = sessions(9)[7]!;
+    store.actions.updateSession({
+      ...moved,
+      status: "waiting",
+      attentionType: "permission",
+    });
+    await setup.renderOnce();
+    const after = rowsByKey(store);
+
+    // Only the band's own header is new.
+    expect(remounted(before, after)).toEqual([`header:${NEEDS_YOU_GROUP_KEY}`]);
+    expect(store.flatItems()[1]?.type === "session").toBe(true);
+    expect(drawnOrder()).toEqual(itemOrder(store));
+    expect(drawnOrder()[0]).toBe("row-7");
+
+    // The kept row's handler reads the item it has now, in the band.
+    await setup.mockMouse.click(3, 1);
+    const clicked = calls.at(-1);
+    expect(clicked?.type === "session" && clicked.groupKey).toBe(
+      NEEDS_YOU_GROUP_KEY,
+    );
   });
 });

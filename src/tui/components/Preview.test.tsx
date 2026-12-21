@@ -10,7 +10,6 @@ import {
   type ScrollBoxRenderable,
 } from "@opentui/core";
 import { theme } from "../theme";
-import { TickContext } from "../store";
 import {
   expectContentSizedThumb,
   findScrollBoxes,
@@ -44,6 +43,10 @@ const { Preview, metadataSegments, trimTrailingBlankLines } = await import(
   "./Preview",
 );
 const { setDaemonSocketPath } = await import("../utils/server-guard");
+// After the mock too: store imports utils/tmux, and since Bun 1.5 mocking it
+// re-evaluates a store an earlier test file loaded, so a static import would
+// provide a different TickContext than the one Preview's useTick reads.
+const { TickContext } = await import("../store");
 
 type Setup = Awaited<ReturnType<typeof testRender>>;
 let setup: Setup;
