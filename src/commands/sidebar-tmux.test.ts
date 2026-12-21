@@ -317,10 +317,12 @@ it.skipIf(!tmuxBinary)("re-arms the resize hook when a mixed-version upgrade orp
     expect(resizeHookBody()).toContain("-x 30");
 
     // A body from before `@ccmux_role` misses a renamed sidebar: replaced.
-    tmux("set-hook", "-g", "window-resized[99]", "run-shell -C '#{P:#{?#{==:#{pane_title},ccmux-sidebar},resize-pane -t #{pane_id} -x 30 ; ,}}'");
+    tmux("set-hook", "-g", "window-resized[99]", "run-shell -C '#{P:#{?#{==:#{pane_title},ccmux-sidebar},resize-pane -t #{pane_id} -x 40 ; ,}}'");
     expect(resizeHookBody()).not.toContain("@ccmux_role");
     repair(30);
     expect(resizeHookBody()).toContain("@ccmux_role");
+    // The other sidebars were opened at the old hook's width.
+    expect(resizeHookBody()).toContain("-x 40");
   } finally {
     Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
     rmSync(home, { recursive: true, force: true });

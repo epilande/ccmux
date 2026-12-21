@@ -236,8 +236,8 @@ export function parseResizeHook(output: string): boolean {
     );
 }
 
-/** Whether the registered resize hook is the body this build writes. */
-function isCurrentResizeHook(output: string): boolean {
+/** Whether the registered resize hook finds sidebars by role, not by title. */
+function isRoleResizeHook(output: string): boolean {
   return output
     .split("\n")
     .some(
@@ -579,8 +579,11 @@ export async function repairResizeHook(width: number): Promise<void> {
     isAutoOpenHookRegistered(),
     readResizeHook(),
   ]);
-  if (autoOpen && !isCurrentResizeHook(resizeHook)) {
-    await registerResizeHook(width);
+  if (autoOpen && !isRoleResizeHook(resizeHook)) {
+    // Keep the width the old body pins: the other sidebars were opened at it,
+    // and this one may have booted without a `--width`.
+    const pinned = /window-resized\[99\].*-x (\d+)/.exec(resizeHook);
+    await registerResizeHook(pinned ? Number(pinned[1]) : width);
   }
 }
 
