@@ -75,7 +75,7 @@ async function spawnTermImmune(): Promise<Bun.Subprocess> {
 function createServer(opts: {
   agentPid?: () => number | null;
   foreground?: () => string | null;
-  inMode?: boolean;
+  inMode?: () => boolean;
 }) {
   const manager = new SessionManager();
   const paneCache = new Map<string, TmuxPane>();
@@ -112,7 +112,7 @@ function createServer(opts: {
       }),
       sendPromptToPane: mock(async () => true),
       getPaneCommand: mock(async () => foreground()),
-      isPaneInMode: mock(async () => opts.inMode ?? false),
+      isPaneInMode: mock(async () => opts.inMode?.() ?? false),
     },
     null,
     null,
@@ -269,7 +269,7 @@ describe("restart refuses before killing what it cannot resume", () => {
     const child = spawnSleep();
     const { manager, internals, sends } = createServer({
       agentPid: () => child.pid,
-      inMode: true,
+      inMode: () => true,
     });
     const session = manager.createPaneTrackedSession({
       agentType: "codex",
@@ -379,6 +379,29 @@ describe("restart types the resume command only after the agent exits", () => {
         `resume command not sent (run \`codex resume ${CODEX_ID}\` to resume)`,
     );
     expect(isAlive(child.pid)).toBe(false);
+    expect(sends).toEqual([]);
+  });
+
+  it("names the resume command when the pane enters copy-mode during the wait", async () => {
+    const child = spawnSleep();
+    const { manager, internals, sends } = createServer({
+      agentPid: () => child.pid,
+      inMode: () => !isAlive(child.pid),
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%54",
+      cwd: "/Users/test/proj",
+      pid: child.pid,
+    });
+    manager.setNativeSessionId(session.id, CODEX_ID);
+
+    const { status, body } = await restart(internals, session.id);
+
+    expect(status).toBe(409);
+    expect(body.error).toBe(
+      `Pane is in copy-mode; resume command not sent (run \`codex resume ${CODEX_ID}\` to resume)`,
+    );
     expect(sends).toEqual([]);
   });
 

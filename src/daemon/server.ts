@@ -3805,10 +3805,8 @@ export class DaemonServer {
   ): Promise<Response> {
     // tmux, not the shell, takes keys sent to a pane in copy-mode, and
     // `send-keys` still reports success.
-    if (
-      session.tmuxPane &&
-      (await (this.paneSendDeps.isPaneInMode ?? isPaneInMode)(session.tmuxPane))
-    ) {
+    const inCopyMode = this.paneSendDeps.isPaneInMode ?? isPaneInMode;
+    if (session.tmuxPane && (await inCopyMode(session.tmuxPane))) {
       return Response.json(
         {
           error: "Pane is in copy-mode; restart refused and nothing was killed",
@@ -3877,6 +3875,18 @@ export class DaemonServer {
               `resume command not sent (run \`${resumeCommand}\` to resume)`
             : `Pane foreground is "${shown}", not a shell, and the session has ` +
               "no pid to stop; nothing was killed",
+        },
+        { status: 409, headers },
+      );
+    }
+
+    // Asked again: the user can scroll the pane while the agent exits.
+    if (await inCopyMode(target)) {
+      return Response.json(
+        {
+          error:
+            "Pane is in copy-mode; resume command not sent " +
+            `(run \`${resumeCommand}\` to resume)`,
         },
         { status: 409, headers },
       );
