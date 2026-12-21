@@ -100,10 +100,7 @@ import {
 } from "./gh-spawn-source";
 import { getAgentDisplayName, getAgents, type AgentDef } from "../lib/agents";
 import { summaryFromPaneTitle } from "../lib/pane-summary";
-import {
-  ownPublishedBuild,
-  type PublishedBuild,
-} from "../lib/build-identity";
+import { ownPublishedBuild, type PublishedBuild } from "../lib/build-identity";
 import { listSpawnableAgents, spawnBinaryFor } from "../lib/spawnable-agents";
 import {
   isBackgroundSession,
@@ -3843,7 +3840,9 @@ export class DaemonServer {
       (await (this.paneSendDeps.isPaneInMode ?? isPaneInMode)(session.tmuxPane))
     ) {
       return Response.json(
-        { error: "Pane is in copy-mode; restart refused and nothing was killed" },
+        {
+          error: "Pane is in copy-mode; restart refused and nothing was killed",
+        },
         { status: 409, headers },
       );
     }
@@ -4094,7 +4093,8 @@ export class DaemonServer {
         "Session is an invocation; cancel it instead of interrupting",
       );
     }
-    const pane = session.trackingMode === "background" ? null : session.tmuxPane;
+    const pane =
+      session.trackingMode === "background" ? null : session.tmuxPane;
     if (!pane) {
       return refuse(400, "no-pane", "Session has no associated tmux pane");
     }
