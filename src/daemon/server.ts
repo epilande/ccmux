@@ -31,6 +31,7 @@ import {
   sendPromptToPane,
 } from "./pane-io";
 import { isShellCommand, showsIdleClaudeComposer } from "./pane-classify";
+import { ProcessTree, shellCommKey } from "./process-tree";
 import { resolveSessionRef } from "./session-ref";
 import type { SessionRefResolution } from "./session-ref";
 import { MAX_TURNS, parseTurnsField, renderTurns } from "./transcript-read";
@@ -3751,13 +3752,11 @@ export class DaemonServer {
       return Response.json({ error: resume.error }, { status: 400, headers });
     }
 
-    // An agent started as the pane's own command (`tmux new-window claude`)
-    // takes the pane down with it, leaving no shell to resume in.
-    if (session.pid && this.paneOf(session)?.panePid === session.pid) {
+    if (await this.exitClosesPane(session)) {
       return Response.json(
         {
           error:
-            "The agent is its pane's own process, so stopping it closes the " +
+            "The agent is its pane's own command, so stopping it closes the " +
             "pane; restart refused and nothing was killed",
         },
         { status: 400, headers },
@@ -3776,6 +3775,26 @@ export class DaemonServer {
     } finally {
       this.restartsInFlight.delete(sessionId);
     }
+  }
+
+  /**
+   * Whether the agent is what its pane was opened to run (`tmux new-window
+   * claude`), directly or through a launcher that exits with it (npm's `node`
+   * wrapper): no shell above it means the pane closes when it stops. False
+   * when the ancestry can't be read.
+   */
+  private async exitClosesPane(session: Readonly<Session>): Promise<boolean> {
+    const root = this.paneOf(session)?.panePid;
+    if (!session.pid || !root) return false;
+    let pid: number | undefined = session.pid;
+    if (pid === root) return true;
+    const tree = await ProcessTree.build();
+    while (pid && pid !== root) {
+      pid = tree.getProcess(pid)?.ppid;
+      const comm = pid && tree.getProcess(pid)?.comm;
+      if (comm && isShellCommand(shellCommKey(comm))) return false;
+    }
+    return pid === root;
   }
 
   /** The half of {@link handleRestartSession} past its up-front refusals. */

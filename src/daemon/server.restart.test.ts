@@ -222,10 +222,47 @@ describe("restart refuses before killing what it cannot resume", () => {
     const { status, body } = await restart(internals, session.id);
 
     expect(status).toBe(400);
-    expect(body.error).toContain("pane's own process");
+    expect(body.error).toContain("pane's own command");
     await Bun.sleep(150);
     expect(isAlive(child.pid)).toBe(true);
     expect(sends).toEqual([]);
+  });
+
+  it("leaves an agent running when a launcher is its pane's own process", async () => {
+    // npm's Copilot: `node` spawns the tracked binary and exits with it.
+    const launcher = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        'const c = Bun.spawn(["sleep", "30"]); console.log(c.pid); await c.exited;',
+      ],
+      { stdout: "pipe" },
+    );
+    children.push(launcher);
+    const { value } = await launcher.stdout.getReader().read();
+    const agentPid = Number(new TextDecoder().decode(value));
+    const { manager, internals, sends, paneCache } = createServer({
+      agentPid: () => agentPid,
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "copilot",
+      paneId: "%53",
+      cwd: "/Users/test/proj",
+      pid: agentPid,
+    });
+    manager.setNativeSessionId(session.id, "copilot-native-1");
+    paneCache.set("%53", { paneId: "%53", panePid: launcher.pid } as TmuxPane);
+
+    try {
+      const { status, body } = await restart(internals, session.id);
+
+      expect(status).toBe(400);
+      expect(body.error).toContain("pane's own command");
+      expect(isAlive(agentPid)).toBe(true);
+      expect(sends).toEqual([]);
+    } finally {
+      if (isAlive(agentPid)) process.kill(agentPid, "SIGKILL");
+    }
   });
 
   it("leaves the agent running when its pane is in copy-mode", async () => {
