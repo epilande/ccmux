@@ -546,22 +546,24 @@ async function branchTracksPR(
 
 /**
  * `main`/`master`, the branch the PR targets, or whatever `origin/HEAD`
- * records as the default.
+ * records as the default. Any case, because on a case-insensitive disk
+ * `Main` is `main`.
  */
 async function isDefaultBranch(
   mainRepoRoot: string,
   pr: PRSource,
   git: GitRun,
 ): Promise<boolean> {
-  const name = pr.headRefName;
-  if (["main", "master", pr.baseRefName].includes(name)) return true;
+  const name = pr.headRefName.toLowerCase();
+  if (["main", "master", pr.baseRefName.toLowerCase()].includes(name))
+    return true;
   const head = await git(mainRepoRoot, [
     "symbolic-ref",
     "--quiet",
     "--short",
     "refs/remotes/origin/HEAD",
   ]);
-  return head.exitCode === 0 && head.stdout.trim() === `origin/${name}`;
+  return head.stdout.trim().toLowerCase() === `origin/${name}`;
 }
 
 /** The local branch a `--pr` spawn will check out, as {@link resolvePRBranch} settled it. */
@@ -584,7 +586,8 @@ export interface PRLocalBranch {
  * branch's pull and push at the fork.
  *
  * The rule, per candidate name:
- * - absent: use it; the spawn creates it.
+ * - absent: use it; the spawn creates it. For a fork PR, a branch that
+ *   differs only by case counts as present and unproven.
  * - present and {@link branchTracksPR}: use it; it is this PR's branch.
  * - present and unproven: for a FORK PR, try the next candidate. A same-repo
  *   PR keeps its head name and the caller decides (an unoccupied one is
@@ -620,6 +623,16 @@ export async function resolvePRBranch(
   }
   for (const branch of candidates) {
     if (!(await localBranchExists(mainRepoRoot, branch, git))) {
+      // On a case-insensitive disk, creating `Main` over a packed `main`
+      // moves `main`, so a fork's name is free only if no case of it exists.
+      if (pr.isCrossRepository) {
+        const variant = await git(mainRepoRoot, [
+          "for-each-ref",
+          "--ignore-case",
+          `refs/heads/${branch}`,
+        ]);
+        if (variant.stdout.trim()) continue;
+      }
       return { ok: true, value: { branch, exists: false, proven: false } };
     }
     if (await branchTracksPR(mainRepoRoot, branch, pr, git)) {

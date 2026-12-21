@@ -9297,6 +9297,41 @@ describe("POST /spawn with --pr and --issue", () => {
     }
   });
 
+  // On a case-insensitive disk a loose `Fix/...` ref shadows a packed
+  // `fix/...`, so creating the fork's spelling would move the user's branch.
+  // The default branch's name is skipped in any case for the same reason.
+  it.each([
+    ["Main", "main"],
+    ["Fix/Mine", "fix/mine"],
+  ])(
+    "does not create a fork head %s over the user's packed %s",
+    async (headRefName, mine) => {
+      const repo = makeRepo();
+      if (mine !== "main") runFixtureGit(repo, "branch", mine);
+      runFixtureGit(repo, "pack-refs", "--all");
+      const before = branchState(repo, mine);
+
+      const { internals } = createServer();
+      const restoreTmux = withTmuxOnlyStub();
+      const restoreEnv = withStubbedEnv({ ...FORK_MAIN_PR, headRefName });
+      try {
+        const res = await spawnInto(internals, {
+          agent: "claude",
+          cwd: repo,
+          pr: 7,
+        });
+        const body = (await res.json()) as SpawnBody;
+
+        expect(res.status).toBe(200);
+        expect(body.worktree?.branch).toBe(`LiadOz/${headRefName}`);
+        expect(branchState(repo, mine)).toBe(before);
+      } finally {
+        restoreEnv();
+        restoreTmux();
+      }
+    },
+  );
+
   // `gh pr checkout` on a fork that does not allow maintainer edits tracks
   // the pull ref on the base repo instead of the fork's branch.
   it("reopens a checkout gh made for a fork without maintainer edits", async () => {
