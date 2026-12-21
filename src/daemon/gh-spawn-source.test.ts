@@ -453,6 +453,7 @@ describe("resolvePRBranch", () => {
     headRemoteUrl: "https://github.com/LiadOz/ccmux.git",
     headOwner: "LiadOz",
   };
+  const forkFix: PRSource = { ...forkMain, headRefName: "fix/flaky-binder" };
   /** What a clone's own `main` carries: origin, not the fork. */
   const userMain: Array<[string, Partial<GitResult>]> = [
     ["rev-parse --verify --quiet refs/heads/main", { stdout: "aaa\n" }],
@@ -466,13 +467,38 @@ describe("resolvePRBranch", () => {
 
   it("uses the head name when no local branch has it", async () => {
     const git = gitAnswering([
+      ["symbolic-ref", { stdout: "origin/main\n" }],
       ["rev-parse --verify --quiet refs/heads/", { exitCode: 1 }],
     ]);
-    const local = await resolvePRBranch("/repo", forkMain, git);
+    const local = await resolvePRBranch("/repo", forkFix, git);
     expect(local).toEqual({
       ok: true,
-      value: { branch: "main", exists: false, proven: false },
+      value: { branch: "fix/flaky-binder", exists: false, proven: false },
     });
+  });
+
+  // A clone without a local default branch: taking the head name would
+  // create a `trunk` that pulls from and pushes to the fork.
+  it("never gives a fork the default branch's name, even when it is free", async () => {
+    const git = gitAnswering([
+      ["symbolic-ref", { stdout: "origin/trunk\n" }],
+      ["rev-parse --verify --quiet refs/heads/", { exitCode: 1 }],
+    ]);
+    for (const headRefName of ["main", "trunk"]) {
+      const local = await resolvePRBranch(
+        "/repo",
+        { ...forkMain, headRefName },
+        git,
+      );
+      expect(local).toEqual({
+        ok: true,
+        value: {
+          branch: `LiadOz/${headRefName}`,
+          exists: false,
+          proven: false,
+        },
+      });
+    }
   });
 
   // THE BUG. The head name `main` matched the user's own branch, and
@@ -491,17 +517,21 @@ describe("resolvePRBranch", () => {
 
   it("reuses the head name when that branch already tracks the fork", async () => {
     const git = gitAnswering([
-      ["rev-parse --verify --quiet refs/heads/main", { stdout: "aaa\n" }],
-      ["config --get branch.main.merge", { stdout: "refs/heads/main\n" }],
+      ["symbolic-ref", { stdout: "origin/main\n" }],
+      ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
       [
-        "config --get branch.main.remote",
+        "config --get branch.fix/flaky-binder.merge",
+        { stdout: "refs/heads/fix/flaky-binder\n" },
+      ],
+      [
+        "config --get branch.fix/flaky-binder.remote",
         { stdout: "https://github.com/LiadOz/ccmux.git\n" },
       ],
     ]);
-    const local = await resolvePRBranch("/repo", forkMain, git);
+    const local = await resolvePRBranch("/repo", forkFix, git);
     expect(local).toEqual({
       ok: true,
-      value: { branch: "main", exists: true, proven: true },
+      value: { branch: "fix/flaky-binder", exists: true, proven: true },
     });
   });
 
@@ -542,42 +572,22 @@ describe("resolvePRBranch", () => {
     const local = await resolvePRBranch("/repo", forkMain, git);
     expect(local.ok).toBe(false);
     if (local.ok) return;
-    expect(local.error).toContain("'main' and 'LiadOz/main'");
-  });
-
-  // Git's own rule decides the fallback, so an owner it would not accept as
-  // a ref component leaves only the head name, which is refused.
-  it("refuses rather than using a fallback git rejects as a branch name", async () => {
-    const git = gitAnswering([
-      ["check-ref-format --branch", { exitCode: 1 }],
-      ...userMain,
-    ]);
-    const local = await resolvePRBranch("/repo", forkMain, git);
-    expect(local.ok).toBe(false);
-    if (local.ok) return;
-    expect(local.error).toContain("local branch 'main' already exist");
+    expect(local.error).toContain("(taken: 'LiadOz/main')");
   });
 
   // A same-repo PR has no fallback: its head name in its own repo is kept,
   // unproven, and the caller decides (prepare refuses, occupied opens
   // without rewriting the config).
   it("keeps a same-repo head name even when the branch proves nothing", async () => {
-    const calls: string[][] = [];
-    const git = gitAnswering(
-      [
-        ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
-        ["config --get branch.fix/flaky-binder.merge", { stdout: "" }],
-      ],
-      calls,
-    );
+    const git = gitAnswering([
+      ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
+      ["config --get branch.fix/flaky-binder.merge", { stdout: "" }],
+    ]);
     const local = await resolvePRBranch("/repo", { ...OPEN_PR }, git);
     expect(local).toEqual({
       ok: true,
       value: { branch: "fix/flaky-binder", exists: true, proven: false },
     });
-    expect(calls.map((c) => c.join(" ")).join("\n")).not.toContain(
-      "check-ref-format",
-    );
   });
 });
 

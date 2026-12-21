@@ -507,7 +507,11 @@ that is not that PR (a branch counts as the PR's only when its `merge` _and_ `re
 both already point at it, so a fork PR cannot ride in on a name collision with
 one of your origin-tracking branches). The remote is compared as a repository,
 not as text, so a branch you set up yourself with `git remote add fork <url>`
-and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A local
+and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A fork
+PR whose head name is taken by such a branch, or is your default branch, is
+checked out as `<owner>/<head>` instead, and refused only when that is taken
+too. A same-repo PR's branch that is already checked out is opened either way,
+but its tracking config is left alone unless it already points at the PR. A local
 branch that _is_ the PR is fast-forwarded, never force-updated. If it has
 diverged, ccmux leaves it alone and says so.
 

@@ -9207,6 +9207,35 @@ describe("POST /spawn with --pr and --issue", () => {
     }
   });
 
+  // A user the old bug already hit: `main` carries the fork's config, so it
+  // passes the merge+remote check and used to be opened all over again.
+  it("does not reopen a main that already points at the fork", async () => {
+    const repo = makeRepo();
+    runFixtureGit(repo, "config", "branch.main.remote", FORK_URL);
+    runFixtureGit(repo, "config", "branch.main.merge", "refs/heads/main");
+    const before = branchState(repo, "main");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv(FORK_MAIN_PR);
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(body.worktree?.created).toBe(true);
+      expect(body.worktree?.branch).toBe("LiadOz/main");
+      expect(branchState(repo, "main")).toBe(before);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
   // The fallback is a NAME too, and a name proves nothing: the second
   // spawn reuses it only because it now tracks the fork.
   it("reopens the <owner>/<head> checkout on a second spawn", async () => {
@@ -9258,7 +9287,7 @@ describe("POST /spawn with --pr and --issue", () => {
       const body = (await res.json()) as SpawnBody;
 
       expect(res.status).toBe(400);
-      expect(body.error).toContain("'main' and 'LiadOz/main'");
+      expect(body.error).toContain("(taken: 'LiadOz/main')");
       expect(body.error).toContain("gh pr checkout 7 --branch");
       expect(branchState(repo, "main")).toBe(main);
       expect(branchState(repo, "LiadOz/main")).toBe(fallback);

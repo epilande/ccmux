@@ -538,6 +538,22 @@ async function branchTracksPR(
   );
 }
 
+/** `main`/`master`, or whatever `origin/HEAD` records as the default. */
+async function isDefaultBranch(
+  mainRepoRoot: string,
+  name: string,
+  git: GitRun,
+): Promise<boolean> {
+  if (name === "main" || name === "master") return true;
+  const head = await git(mainRepoRoot, [
+    "symbolic-ref",
+    "--quiet",
+    "--short",
+    "refs/remotes/origin/HEAD",
+  ]);
+  return head.exitCode === 0 && head.stdout.trim() === `origin/${name}`;
+}
+
 /** The local branch a `--pr` spawn will check out, as {@link resolvePRBranch} settled it. */
 export interface PRLocalBranch {
   branch: string;
@@ -565,31 +581,31 @@ export interface PRLocalBranch {
  *   refused by {@link preparePRBranch}; an occupied one is opened without
  *   having its tracking config rewritten).
  *
- * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives a
- * fork head that collides with the default branch, so a later `gh pr
- * checkout` lands on the same branch. It is never reused on its name alone
- * either: it passes the same check, and the spawn is refused when that name
- * is also taken by a branch that is not this PR's.
+ * A fork head named after the default branch skips its own name outright, as
+ * `gh pr checkout` does. Absent, it would become a local `main` that pulls
+ * from and pushes to the fork; and a `main` an older ccmux already repointed
+ * at the fork passes {@link branchTracksPR}.
+ *
+ * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives such
+ * a head, so a later `gh pr checkout` lands on the same branch. It is never
+ * reused on its name alone either: it passes the same check, and the spawn is
+ * refused when that name is also taken by a branch that is not this PR's.
  *
  * Read-only and outside the repo lock. {@link preparePRBranch} re-checks
- * under the lock, so a branch that appears in between is refused there.
+ * under the lock, so an unoccupied branch that appears in between is refused
+ * there.
  */
 export async function resolvePRBranch(
   mainRepoRoot: string,
   pr: PRSource,
   git: GitRun = runGit,
 ): Promise<SourceResult<PRLocalBranch>> {
-  const candidates = [pr.headRefName];
+  let candidates = [pr.headRefName];
   if (pr.isCrossRepository && pr.headOwner) {
     const fallback = `${pr.headOwner}/${pr.headRefName}`;
-    // The owner comes from GitHub; git's own rule decides whether the joined
-    // name is a branch it will accept, rather than a hand-rolled regex.
-    const valid = await git(mainRepoRoot, [
-      "check-ref-format",
-      "--branch",
-      fallback,
-    ]);
-    if (valid.exitCode === 0) candidates.push(fallback);
+    candidates = (await isDefaultBranch(mainRepoRoot, pr.headRefName, git))
+      ? [fallback]
+      : [pr.headRefName, fallback];
   }
   for (const branch of candidates) {
     if (!(await localBranchExists(mainRepoRoot, branch, git))) {
@@ -602,10 +618,9 @@ export async function resolvePRBranch(
       return { ok: true, value: { branch, exists: true, proven: false } };
     }
   }
-  const taken = candidates.map((b) => `'${b}'`).join(" and ");
   return {
     ok: false,
-    error: `PR #${pr.number} comes from a fork, and local ${candidates.length > 1 ? "branches" : "branch"} ${taken} already exist without tracking it, so ccmux will not reuse or repoint ${candidates.length > 1 ? "them" : "it"}. Rename one, or check the PR out by hand with 'gh pr checkout ${pr.number} --branch <name>'.`,
+    error: `PR #${pr.number} comes from a fork, and ccmux will not reuse or repoint a local branch that does not track it (taken: ${candidates.map((b) => `'${b}'`).join(", ")}). Rename one, or check the PR out by hand with 'gh pr checkout ${pr.number} --branch <name>'.`,
   };
 }
 
@@ -745,7 +760,7 @@ export async function preparePRBranch(
  * which is what a fresh clone actually has.
  *
  * Re-asserted on a reused branch too, since every write here is idempotent,
- * so a branch created by an older ccmux (or by hand) heals on the next spawn.
+ * so a branch already proven to be the PR's heals on the next spawn.
  *
  * The three TRACKING keys are checked, and a failure is reported rather
  * than swallowed. They are not independent: `remote` landing while
