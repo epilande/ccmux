@@ -31,7 +31,6 @@ import {
   sendPromptToPane,
 } from "./pane-io";
 import { isShellCommand, showsIdleClaudeComposer } from "./pane-classify";
-import { ProcessTree, shellCommKey } from "./process-tree";
 import { resolveSessionRef } from "./session-ref";
 import type { SessionRefResolution } from "./session-ref";
 import { MAX_TURNS, parseTurnsField, renderTurns } from "./transcript-read";
@@ -3780,21 +3779,23 @@ export class DaemonServer {
   /**
    * Whether the agent is what its pane was opened to run (`tmux new-window
    * claude`), directly or through a launcher that exits with it (npm's `node`
-   * wrapper): no shell above it means the pane closes when it stops. False
-   * when the ancestry can't be read.
+   * wrapper, a `sh -c`), so the pane closes when it stops. An interactive
+   * shell gives each job its own process group; an agent still in the pane's
+   * own group has no prompt to return to. False when `ps` can't say.
    */
   private async exitClosesPane(session: Readonly<Session>): Promise<boolean> {
     const root = this.paneOf(session)?.panePid;
     if (!session.pid || !root) return false;
-    let pid: number | undefined = session.pid;
-    if (pid === root) return true;
-    const tree = await ProcessTree.build();
-    while (pid && pid !== root) {
-      pid = tree.getProcess(pid)?.ppid;
-      const comm = pid && tree.getProcess(pid)?.comm;
-      if (comm && isShellCommand(shellCommKey(comm))) return false;
+    if (session.pid === root) return true;
+    try {
+      const ps = Bun.spawn(["ps", "-o", "pgid=", "-p", String(session.pid)], {
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      return Number(await new Response(ps.stdout).text()) === root;
+    } catch {
+      return false;
     }
-    return pid === root;
   }
 
   /** The half of {@link handleRestartSession} past its up-front refusals. */

@@ -229,15 +229,12 @@ describe("restart refuses before killing what it cannot resume", () => {
   });
 
   it("leaves an agent running when a launcher is its pane's own process", async () => {
-    // npm's Copilot: `node` spawns the tracked binary and exits with it.
-    const launcher = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        'const c = Bun.spawn(["sleep", "30"]); console.log(c.pid); await c.exited;',
-      ],
-      { stdout: "pipe" },
-    );
+    // Like npm's Copilot wrapper or a `sh -c`: it leads the pane's process
+    // group (`detached`, as tmux starts it) and the agent stays in it.
+    const launcher = Bun.spawn(["sh", "-c", "sleep 30 & echo $!; wait"], {
+      stdout: "pipe",
+      detached: true,
+    });
     children.push(launcher);
     const { value } = await launcher.stdout.getReader().read();
     const agentPid = Number(new TextDecoder().decode(value));
