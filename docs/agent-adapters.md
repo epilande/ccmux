@@ -263,3 +263,4 @@ oh-my-pi (`omp`) is a hard fork of Pi that kept Pi's extension API, so its adapt
 - Antigravity marker: `~/.config/ccmux/session-pids/antigravity-<conversationId>.json`
 - Copilot marker: `~/.config/ccmux/session-pids/copilot-<sessionId>.json`
 - Markers: `~/.config/ccmux/session-pids/<agent_type>-<session_id>.json` (written by hook scripts for Claude/Codex/Cursor/Antigravity/Copilot, the bundled plugin for OpenCode, or the bundled extensions for Pi and omp; consumed by the daemon's `HookManager`)
+- Missing-jq breadcrumb: `~/.config/ccmux/hook-jq-missing` (written by a bash hook that ran without jq on its PATH; reported by `ccmux setup --status` and at daemon start, cleared by `ccmux setup`; see `adapters/jq-requirement.ts`)
