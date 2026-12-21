@@ -780,25 +780,13 @@ export class DaemonServer {
   private getPaneCache: PaneCacheGetter;
   private getAgentByType: AgentLookup;
   private visibleSessions = new Set<string>();
-  /**
-   * Last NORMALIZED pane-title summary broadcast for each visible session, so
-   * `syncPaneSummaries` can tell a real change from the churn around it.
-   * Keyed by session id, cleared wherever `visibleSessions` is.
-   *
-   * The one invariant: the value recorded here equals what was last put ON
-   * THE WIRE for that session. Two writers keep it. `recordBroadcast` takes
-   * it from the projection every send ships (the session-event arms,
-   * `rebroadcastSession`, and `onBranchPRsChanged` when it sends), and
-   * `syncPaneSummaries` records the value it just compared.
-   *
-   * The per-client `init` snapshot is deliberately NOT recorded: it reaches
-   * one new client, and recording off it would suppress the broadcast the
-   * other clients still need.
-   */
-  private lastPaneSummary = new Map<string, string | null>();
+  private lastPaneMetadata = new Map<
+    string,
+    Pick<EnrichedSession, "summary" | "tmuxTarget"> | null
+  >();
   /**
    * The project last put on the wire for each visible session, recorded by
-   * `recordBroadcast` beside `lastPaneSummary` and cleared with it, and by
+   * `recordBroadcast`, cleared when the row leaves, and seeded by
    * `init` for a row nothing has been broadcast for yet. A row's
    * project can change with no event and no new git answer, when the walk
    * or another session's creation fills the shared project cache, so the
@@ -1661,67 +1649,30 @@ export class DaemonServer {
       );
   }
 
-  /**
-   * Note that every SSE client is about to be told this session's CURRENT
-   * summary, so the next `syncPaneSummaries` does not say it again. Without
-   * this funnel a turn that ends by changing status and title together
-   * broadcast twice, once on the event and once on the next scan.
-   *
-   * Called with the projection every send ships: the three session-event
-   * arms, `rebroadcastSession`, and `onBranchPRsChanged` when it sends.
-   * Exact, because it records the very values on the wire. It records the
-   * project too (`lastProject`). See `lastPaneSummary` for the invariant
-   * and for the other writer.
-   */
   private recordBroadcast(projected: EnrichedSession): void {
-    this.lastPaneSummary.set(projected.id, projected.summary);
+    this.lastPaneMetadata.set(projected.id, {
+      summary: projected.summary,
+      tmuxTarget: projected.tmuxTarget,
+    });
     this.lastProject.set(projected.id, projected.project);
     this.projectUnsettled.delete(projected.id);
   }
 
-  /**
-   * Re-broadcast every visible session whose agent-written pane-title summary
-   * changed since the last scan.
-   *
-   * The summary is enrichment: it is read off the pane cache in
-   * `enrichSession` and never lands on `Session`, so no tracked-field
-   * comparison in `SessionManager` can see it move. Without this, a row that
-   * is otherwise idle would hold the summary it had when it was last
-   * broadcast for some other reason, and a long-lived sidebar would show the
-   * previous turn's title indefinitely. Exactly the shape `onBranchPRsChanged`
-   * already uses for PR enrichment: enrichment changed, so re-broadcast.
-   *
-   * Compares the NORMALIZED summary, not the raw title. codex and omp rewrite
-   * the title on every spinner frame, so the raw string differs on nearly
-   * every scan tick and this would broadcast the whole roster continuously.
-   *
-   * A session with no recorded value yet is recorded and NOT broadcast: the
-   * `init` that made it visible already carried its current title.
-   *
-   * Runs after the reconcile that may have broadcast the same session for its
-   * own reasons; `recordBroadcast` is what keeps this from saying it twice.
-   *
-   * With no SSE client connected (the daemon's usual state) the whole pass is
-   * skipped, `broadcastEvent`'s own gate one step earlier. Skipping the map
-   * bookkeeping along with it is deliberate and costs nothing: the first sync
-   * that has a client finds `had === true` against a stale recorded value and
-   * ships the accumulated change as ONE broadcast. Redundant, since that
-   * client already read the current summary out of its own `init`, but
-   * bounded at one event per session and self-correcting from there.
-   */
   syncPaneSummaries(): void {
     if (this.sseClients.size === 0) return;
     const paneCache = this.getPaneCache();
     for (const session of this.sessionManager.getSessions()) {
       if (!this.visibleSessions.has(session.id)) continue;
-      const summary = paneSummaryOf(
-        session,
-        session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
-      );
-      const had = this.lastPaneSummary.has(session.id);
-      const previous = this.lastPaneSummary.get(session.id) ?? null;
-      this.lastPaneSummary.set(session.id, summary);
-      if (had && previous !== summary) {
+      const pane = session.tmuxPane ? paneCache.get(session.tmuxPane) : null;
+      const summary = paneSummaryOf(session, pane);
+      const tmuxTarget = pane?.target ?? null;
+      const previous = this.lastPaneMetadata.get(session.id);
+      if (previous === undefined) {
+        this.lastPaneMetadata.set(session.id, { summary, tmuxTarget });
+      } else if (
+        previous?.summary !== summary ||
+        previous?.tmuxTarget !== tmuxTarget
+      ) {
         this.rebroadcastSession(session.id);
       }
     }
@@ -5168,6 +5119,18 @@ export class DaemonServer {
         // last broadcast never get this `init`; if this `init` carried
         // something else, the clients now disagree until the next broadcast.
         for (const row of sessions) {
+          const pane = this.lastPaneMetadata.get(row.id);
+          if (pane === undefined) {
+            this.lastPaneMetadata.set(row.id, {
+              summary: row.summary,
+              tmuxTarget: row.tmuxTarget,
+            });
+          } else if (
+            pane?.summary !== row.summary ||
+            pane?.tmuxTarget !== row.tmuxTarget
+          ) {
+            this.lastPaneMetadata.set(row.id, null);
+          }
           const sent = this.lastProject.get(row.id);
           if (sent === undefined) this.lastProject.set(row.id, row.project);
           else if (sent !== row.project) this.projectUnsettled.add(row.id);
@@ -5274,7 +5237,7 @@ export class DaemonServer {
         if (!isVisibleNow && wasVisible) {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
-          this.lastPaneSummary.delete(session.id);
+          this.lastPaneMetadata.delete(session.id);
           this.lastProject.delete(session.id);
           this.projectUnsettled.delete(session.id);
           return {
@@ -5291,7 +5254,7 @@ export class DaemonServer {
         const sessionId = event.sessionId!;
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
-          this.lastPaneSummary.delete(sessionId);
+          this.lastPaneMetadata.delete(sessionId);
           this.lastProject.delete(sessionId);
           this.projectUnsettled.delete(sessionId);
           return {

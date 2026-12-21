@@ -110,7 +110,7 @@ type ServerInternals = {
   visibleSessions: Set<string>;
   /** Exposed so a test can read what was last put on the wire for a session,
    *  which is the invariant the three writers of this map all keep. */
-  lastPaneSummary: Map<string, string | null>;
+  lastPaneMetadata: Map<string, { summary: string | null; tmuxTarget: string | null } | null>;
   lastSidebarState: {
     selectedSessionId: string | null;
     selectedHeaderKey: string | null;
@@ -849,7 +849,7 @@ describe("DaemonServer", () => {
       };
       // Demoted before the PR lookup lands, the way a removal leaves it.
       internals.visibleSessions.delete("match");
-      internals.lastPaneSummary.delete("match");
+      internals.lastPaneMetadata.delete("match");
 
       await internals.onBranchPRsChanged("/Users/test/proj", "feat/x");
 
@@ -857,7 +857,7 @@ describe("DaemonServer", () => {
       // for it either: the sync iterates visible sessions only, so nothing
       // would ever reap it.
       expect(events).toEqual([]);
-      expect(internals.lastPaneSummary.has("match")).toBe(false);
+      expect(internals.lastPaneMetadata.has("match")).toBe(false);
     });
   });
 
@@ -10621,17 +10621,19 @@ describe("syncPaneSummaries", () => {
     internals.broadcastEvent = (event: SSEEvent) => {
       events.push(event);
     };
-    const setTitle = (next: string | null) => {
+    const setPane = (overrides: Partial<TmuxPane>) => {
       cache.set(
         "%1",
         fakePane({
           paneId: "%1",
-          paneTitle: next,
+          paneTitle,
           currentPath: "/Users/test/proj",
+          ...overrides,
         }),
       );
     };
-    return { server, events, setTitle, manager, internals };
+    const setTitle = (next: string | null) => setPane({ paneTitle: next });
+    return { server, events, setTitle, setPane, manager, internals };
   }
 
   const drain = () => new Promise((r) => setTimeout(r, 50));
@@ -10713,6 +10715,35 @@ describe("syncPaneSummaries", () => {
 
     expect(events).toHaveLength(1);
     expect(events[0].type).toBe("session_updated");
+  });
+
+  it("broadcasts a moved window even before the first scan after init", async () => {
+    const { server, events, setPane, internals } = await setup("✳ One");
+    internals.sseClients.clear();
+    const res = internals.handleSSE();
+    const reader = (res.body as unknown as ReadableStream<string>).getReader();
+    try {
+      const { value = "" } = await reader.read();
+      expect(JSON.parse(value.slice("data: ".length))).toMatchObject({
+        type: "init",
+        sessions: [{ tmuxTarget: "main:0.0" }],
+      });
+      events.length = 0;
+      setPane({ windowIndex: 10, target: "main:10.0" });
+      server.syncPaneSummaries();
+      server.syncPaneSummaries();
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: "session_updated",
+          session: expect.objectContaining({
+            tmuxTarget: "main:10.0",
+            summary: "One",
+          }),
+        }),
+      ]);
+    } finally {
+      await reader.cancel();
+    }
   });
 
   it("stays quiet while only the spinner frame turns", async () => {
@@ -10819,7 +10850,7 @@ describe("syncPaneSummaries", () => {
     // Skipping the bookkeeping is the point, not a compromise: the recorded
     // value still says "✳ One", so the next sync that HAS someone to tell
     // ships the whole accumulated change in one broadcast.
-    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("One");
+    expect(internals.lastPaneMetadata.get("claude_pane1")?.summary).toBe("One");
 
     internals.sseClients.set("client-0", {
       id: "client-0",
@@ -10828,6 +10859,6 @@ describe("syncPaneSummaries", () => {
     server.syncPaneSummaries();
     await settle(events, 1);
     expect(events).toHaveLength(1);
-    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("Three");
+    expect(internals.lastPaneMetadata.get("claude_pane1")?.summary).toBe("Three");
   });
 });
