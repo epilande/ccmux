@@ -12,6 +12,12 @@ import { tmpdir } from "os";
 import { spawn, type ChildProcess } from "child_process";
 import { stopDaemon, isDaemonRunning } from "./lifecycle";
 import { DAEMON_PORT, getPidFilePath } from "../lib/config";
+import { DaemonServer } from "./server";
+import { SessionManager } from "./sessions";
+import { AttentionTracker } from "./attention-tracker";
+import { InvocationManager } from "./invocation-manager";
+import { InvocationRegistry } from "./invokers/registry";
+import { stubInvoker } from "./invokers/test-helpers";
 
 /**
  * Tests spawn real processes to test actual signal delivery rather than
@@ -322,6 +328,31 @@ describe("stopDaemon", () => {
     await settle();
     expect(isAlive(innocent)).toBe(true);
     expect(existsSync(getPidFilePath(port))).toBe(false);
+  });
+});
+
+describe("GET /health", () => {
+  it("reports the daemon's own pid, which stopDaemon confirms against", async () => {
+    const manager = new SessionManager();
+    const server = new DaemonServer(
+      manager,
+      () => new Map(),
+      () => undefined,
+      new AttentionTracker(5_000),
+      new InvocationManager(
+        manager,
+        new InvocationRegistry(
+          stubInvoker("claude-interactive"),
+          stubInvoker("subprocess"),
+        ),
+      ),
+      () => null,
+    ) as unknown as { handleRequest(req: Request): Promise<Response> };
+
+    const response = await server.handleRequest(
+      new Request("http://127.0.0.1/health"),
+    );
+    expect(await response.json()).toMatchObject({ pid: process.pid });
   });
 });
 
