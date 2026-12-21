@@ -117,7 +117,12 @@ function createServer(opts: {
     null,
     null,
   );
-  return { manager, internals: server as unknown as Internals, sends };
+  return {
+    manager,
+    internals: server as unknown as Internals,
+    sends,
+    paneCache,
+  };
 }
 
 async function restart(internals: Internals, id: string) {
@@ -195,6 +200,29 @@ describe("restart refuses before killing what it cannot resume", () => {
     expect(body.error).toBe(
       "Agent 'gemini' has no resume command; set 'agents.gemini.resumeCommand' in ccmux.json to restart it",
     );
+    await Bun.sleep(150);
+    expect(isAlive(child.pid)).toBe(true);
+    expect(sends).toEqual([]);
+  });
+
+  it("leaves an agent that is its pane's own process running", async () => {
+    const child = spawnSleep();
+    const { manager, internals, sends, paneCache } = createServer({
+      agentPid: () => child.pid,
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%52",
+      cwd: "/Users/test/proj",
+      pid: child.pid,
+    });
+    manager.setNativeSessionId(session.id, CODEX_ID);
+    paneCache.set("%52", { paneId: "%52", panePid: child.pid } as TmuxPane);
+
+    const { status, body } = await restart(internals, session.id);
+
+    expect(status).toBe(400);
+    expect(body.error).toContain("pane's own process");
     await Bun.sleep(150);
     expect(isAlive(child.pid)).toBe(true);
     expect(sends).toEqual([]);

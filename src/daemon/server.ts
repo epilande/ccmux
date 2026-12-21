@@ -3803,6 +3803,19 @@ export class DaemonServer {
       return Response.json({ error: resume.error }, { status: 400, headers });
     }
 
+    // An agent started as the pane's own command (`tmux new-window claude`)
+    // takes the pane down with it, leaving no shell to resume in.
+    if (session.pid && this.paneOf(session)?.panePid === session.pid) {
+      return Response.json(
+        {
+          error:
+            "The agent is its pane's own process, so stopping it closes the " +
+            "pane; restart refused and nothing was killed",
+        },
+        { status: 400, headers },
+      );
+    }
+
     if (this.restartsInFlight.has(sessionId)) {
       return Response.json(
         { error: "Session is already being restarted" },
