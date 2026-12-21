@@ -3866,7 +3866,7 @@ export class DaemonServer {
           {
             error:
               `Process ${pid} did not exit within ${RESTART_EXIT_TIMEOUT_MS / 1000}s ` +
-              "of SIGTERM; resume command not sent",
+              `of SIGTERM; resume command not sent (run \`${resumeCommand}\` once it exits)`,
           },
           { status: 409, headers },
         );
@@ -3883,7 +3883,11 @@ export class DaemonServer {
     const target = session.tmuxPane;
     if (!target) {
       return Response.json(
-        { error: "Session's tmux pane closed during restart" },
+        {
+          error:
+            "Session's tmux pane closed during restart; run " +
+            `\`${resumeCommand}\` to resume`,
+        },
         { status: 409, headers },
       );
     }

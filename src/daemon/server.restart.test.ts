@@ -294,7 +294,7 @@ describe("restart types the resume command only after the agent exits", () => {
 
       expect(status).toBe(409);
       expect(body.error).toBe(
-        `Process ${child.pid} did not exit within 5s of SIGTERM; resume command not sent`,
+        `Process ${child.pid} did not exit within 5s of SIGTERM; resume command not sent (run \`codex resume ${CODEX_ID}\` once it exits)`,
       );
       expect(isAlive(child.pid)).toBe(true);
       expect(sends).toEqual([]);
