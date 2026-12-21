@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { sessionAutoOpenHookCommand } from "./sidebar";
+import { SIDEBAR_PANE_CONDITION } from "../lib/pane-role";
 import { tmuxArgvFor } from "../lib/tmux-exec";
 
 const tmuxBinary = Bun.which("tmux");
@@ -127,6 +128,7 @@ it.skipIf(!tmuxBinary)("toggles off exactly its own sidebars, whatever the panes
     join(bin, "ccmux"),
     `#!${process.execPath}
 import { claimOwnPane } from ${JSON.stringify(join(root, "src/lib/pane-role.ts"))};
+process.on("SIGTERM", () => process.exit(0));
 await claimOwnPane("sidebar");
 if (process.env.CLAIMED) await Bun.write(process.env.CLAIMED, "");
 await Bun.sleep(60000);
@@ -181,6 +183,14 @@ await Bun.sleep(60000);
     expect(role(shell)).not.toBe("");
     ordinary.push(shell);
 
+    // A shell whose hand-run sidebar exited normally: the marker is cleared.
+    const quit = newWindow("/bin/sh");
+    tmux("send-keys", "-t", quit, "ccmux sidebar", "Enter");
+    await waitFor("the sidebar to quit", () => role(quit) !== "");
+    process.kill(Number(role(quit).split(":")[1]), "SIGTERM");
+    await waitFor("its marker to clear", () => role(quit) === "");
+    ordinary.push(quit);
+
     // A sidebar in a terminal nested in a pane inherits that pane's TMUX_PANE.
     const nested = newWindow("/bin/sh");
     const claimed = join(home, "claimed");
@@ -209,6 +219,15 @@ await Bun.sleep(60000);
     expect(spawned).toHaveLength(ordinary.length - 1);
     await waitFor("the spawned sidebars", () => spawned.every((pane) => role(pane) !== ""));
     tmux("select-pane", "-t", spawned[0], "-T", "notes");
+    // As opened by a build without the option: only its start command is left.
+    tmux("set-option", "-p", "-u", "-t", spawned[1], "@ccmux_role");
+
+    // The resize hook's own test agrees, except on the killed sidebar's shell:
+    // it cannot see that a process is gone.
+    const hookMatches = panes().filter(
+      (pane) => tmux("display-message", "-p", "-t", pane, `#{?${SIDEBAR_PANE_CONDITION},1,0}`) === "1",
+    );
+    expect(hookMatches).toEqual([...spawned, handRun, shell].sort());
 
     toggle();
     expect(panes()).toEqual(ordinary.sort());
