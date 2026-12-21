@@ -9236,6 +9236,40 @@ describe("POST /spawn with --pr and --issue", () => {
     }
   });
 
+  // `gh pr checkout` on a fork that does not allow maintainer edits tracks
+  // the pull ref on the base repo instead of the fork's branch.
+  it("reopens a checkout gh made for a fork without maintainer edits", async () => {
+    const repo = makeRepo();
+    const elsewhere = join(root, "elsewhere");
+    runFixtureGit(repo, "worktree", "add", "-b", "fix/flaky-binder", elsewhere);
+    const key = "branch.fix/flaky-binder";
+    runFixtureGit(repo, "config", `${key}.remote`, "origin");
+    runFixtureGit(repo, "config", `${key}.merge`, "refs/pull/7/head");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv({
+      ...FORK_MAIN_PR,
+      headRefName: "fix/flaky-binder",
+    });
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(body.worktree?.created).toBe(false);
+      expect(body.worktree?.path).toBe(realpathSync(elsewhere));
+      expect(body.warnings).toBeUndefined();
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
   // The fallback is a NAME too, and a name proves nothing: the second
   // spawn reuses it only because it now tracks the fork.
   it("reopens the <owner>/<head> checkout on a second spawn", async () => {

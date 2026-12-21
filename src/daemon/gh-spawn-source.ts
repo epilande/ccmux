@@ -511,6 +511,9 @@ export async function branchCheckedOutAt(
  * fork PR checked out under {@link resolvePRBranch}'s fallback name still
  * tracks `refs/heads/<headRefName>` on the fork.
  *
+ * `refs/pull/<n>/head` on the base repository is this PR too: it is what
+ * `gh pr checkout` writes when the fork does not allow maintainer edits.
+ *
  * The remote is compared as a REPOSITORY, not as a string: either side may
  * be a URL or a remote name, and {@link remoteSlug} resolves a name through
  * `remote.<name>.url` so the two spellings of one repository match. A
@@ -522,12 +525,15 @@ async function branchTracksPR(
   pr: PRSource,
   git: GitRun,
 ): Promise<boolean> {
-  const expectedRemote = pr.headRemoteUrl ?? "origin";
   const [merge, remote] = await Promise.all([
     git(mainRepoRoot, ["config", "--get", `branch.${branch}.merge`]),
     git(mainRepoRoot, ["config", "--get", `branch.${branch}.remote`]),
   ]);
-  if (merge.stdout.trim() !== `refs/heads/${pr.headRefName}`) return false;
+  const mergeRef = merge.stdout.trim();
+  const isPullRef = mergeRef === `refs/pull/${pr.number}/head`;
+  if (!isPullRef && mergeRef !== `refs/heads/${pr.headRefName}`) return false;
+  // `origin` is the base repository; see {@link prRepoMismatch}.
+  const expectedRemote = (isPullRef ? null : pr.headRemoteUrl) ?? "origin";
   const configured = remote.stdout.trim();
   return (
     configured === expectedRemote ||
