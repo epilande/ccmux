@@ -458,7 +458,7 @@ export async function getProcessCommand(pid: number): Promise<string | null> {
  * it across install paths. Fail-open on an unreadable cmd (preserve zombie
  * recovery); only spare a readable cmd that clearly isn't ours (foreign squatter).
  */
-async function isKillableDaemonPid(pid: number): Promise<boolean> {
+export async function isKillableDaemonPid(pid: number): Promise<boolean> {
   const cmd = await getProcessCommand(pid);
   if (!cmd) return true; // unreadable -> fail open
   return /(^|\s)daemon\s+start(\s|$)/.test(cmd);
