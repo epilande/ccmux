@@ -271,7 +271,7 @@ describe("restart types the resume command only after the agent exits", () => {
     const child = spawnSleep();
     const { manager, internals, sends } = createServer({
       agentPid: () => child.pid,
-      foreground: () => "tcsh",
+      foreground: () => "vim",
     });
     const session = manager.createPaneTrackedSession({
       agentType: "codex",
@@ -285,11 +285,31 @@ describe("restart types the resume command only after the agent exits", () => {
 
     expect(status).toBe(409);
     expect(body.error).toBe(
-      'Agent exited but the pane foreground is "tcsh", not a shell; ' +
+      'Agent exited but the pane foreground is "vim", not a shell; ' +
         `resume command not sent (run \`codex resume ${CODEX_ID}\` to resume)`,
     );
     expect(isAlive(child.pid)).toBe(false);
     expect(sends).toEqual([]);
+  });
+
+  it("resumes at a tcsh prompt", async () => {
+    const child = spawnSleep();
+    const { manager, internals, sends } = createServer({
+      agentPid: () => child.pid,
+      foreground: () => (isAlive(child.pid) ? "codex" : "tcsh"),
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%49",
+      cwd: "/Users/test/proj",
+      pid: child.pid,
+    });
+    manager.setNativeSessionId(session.id, CODEX_ID);
+
+    const { status } = await restart(internals, session.id);
+
+    expect(status).toBe(200);
+    expect(sends).toHaveLength(1);
   });
 
   it("resumes an id-less template without a native id", async () => {
