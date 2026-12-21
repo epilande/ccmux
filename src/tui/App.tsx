@@ -3892,7 +3892,7 @@ export function App(props: AppProps) {
   //
   // Four signals drive a re-check, and it takes all four to cover every way a
   // window goes on or off screen: SSE `active_pane` events (the common case,
-  // but the daemon suppresses them for ccmux-titled panes), terminal dimension
+  // but the daemon suppresses them for ccmux's own panes), terminal dimension
   // changes (a client attach/detach resizes panes without a select hook),
   // keypresses in the sidebar (the heal for the suppressed-event case, since a
   // keypress means someone is looking at it), and the 30s safety poll inside
@@ -4310,7 +4310,7 @@ export function App(props: AppProps) {
 
   useKeyboard((event: KeyEvent) => {
     activationToken++;
-    // The daemon suppresses `active_pane` for ccmux-titled panes, so a sidebar
+    // The daemon suppresses `active_pane` for ccmux's own panes, so a sidebar
     // that is its own window's active pane never gets the event that would
     // unhide it; a keypress is the only signal that it is being looked at.
     // Only the hidden gate needs healing: a sidebar already believed visible

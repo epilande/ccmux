@@ -1422,7 +1422,7 @@ export interface PruneOptions extends PruneDeps {
    * Surfaces need no exemption of their own — a `display-popup` is not a pane
    * (verified: a popup running a long command does not appear in
    * `list-panes -a`), and a sidebar, which IS a real pane, is exempt by its
-   * title (see {@link paneOccupants}) rather than by sending an id it cannot
+   * role (see {@link paneOccupants}) rather than by sending an id it cannot
    * always know. Callers that have `$TMUX_PANE` send it anyway, the same
    * convention spawn placement uses.
    *

@@ -463,9 +463,9 @@ Either of two things is enough:
 
 A surface typed into a shell by a build without the option has neither, and reads as an ordinary pane until it is restarted. Unknown always means ordinary: nothing is killed, and a prune is refused rather than allowed.
 
-The resize hook runs the same sidebar test inside tmux (`SIDEBAR_PANE_CONDITION`), since it must not start a process. It cannot check that the surface pid is alive, which is why surfaces unset the option on exit.
+The resize hook runs the same sidebar test inside tmux (`SIDEBAR_PANE_CONDITION`), since it must not start a process. It cannot check that the surface pid is alive, which is why surfaces unset the option on exit. A surface that dies without exiting normally (`SIGKILL`, or any signal before the renderer has installed its handlers) leaves its marker behind, so the hook keeps pinning that shell. The toggle and prune ignore the marker, unless an unrelated process of the same user is later given the same pid.
 
-tmux versions: pane options need 3.0a. Before that, only the start command is used, so a sidebar typed into a shell is not recognized. The resize hook needs 3.3 for `window-resized`, as it did before.
+tmux versions: pane options need 3.0a. Before that, only the start command is used, so a sidebar typed into a shell is not recognized, nor a picker made persistent by config rather than `--persistent`. tmux 3.1c and older also print a multi-line start command raw, so a pane whose command is `ccmux sidebar`, a newline, then something else reads as a sidebar there. The resize hook needs 3.3 for `window-resized`, as it did before.
 
 ## Daemon lifecycle and boot ordering
 
@@ -639,6 +639,7 @@ Checkout proof remains asymmetric: PRs match `headRefOid` to the local tip, neve
 | A tmux server orphaned from its deleted socket file (lsof holder, recovery hint)                                                         | `src/daemon/orphaned-tmux-server.ts`                |
 | Central `tmux` argv builder (`-S`/`-L` injection, shell prefix)                                                                          | `src/lib/tmux-exec.ts`                              |
 | Single-server invariant guard (`isSameTmuxServer`)                                                                                       | `src/lib/tmux-server.ts`                            |
+| Which panes are ccmux's own (`@ccmux_role`, start command)                                                                               | `src/lib/pane-role.ts`                              |
 | Session-to-pane matching policy (binder)                                                                                                 | `src/daemon/binder/`                                |
 | Binder I/O wrapper (`matchSessionsToPanes`)                                                                                              | `src/daemon/session-pane-match.ts`                  |
 | Agent process discovery                                                                                                                  | `src/daemon/processes.ts`                           |
