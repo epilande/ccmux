@@ -1784,6 +1784,10 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     string,
     Extract<FlatItem, { type: "session" }>
   >();
+  let previousHeaderItems = new Map<
+    string,
+    Extract<FlatItem, { type: "header" }>
+  >();
 
   const flatItems = trackedMemo("flatItems", () => {
     const isSearching = state.searchQuery.trim().length > 0;
@@ -1801,8 +1805,35 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       string,
       Extract<FlatItem, { type: "session" }>
     >();
+    const nextHeaderItems = new Map<
+      string,
+      Extract<FlatItem, { type: "header" }>
+    >();
     const stabilized = rawItems.map((item) => {
-      if (item.type !== "session") return item;
+      if (item.type === "header") {
+        // Every status flip reruns this memo, and a fresh header object would
+        // push new props into every kept header row. Members compare by
+        // session: every reader of a header's members reads only `.session`,
+        // so a reused header may carry an older wrapper of the same session.
+        const prev = previousHeaderItems.get(item.groupKey);
+        const prevKeys = prev?.rawKeys;
+        const header =
+          prev &&
+          prev.label === item.label &&
+          prev.count === item.count &&
+          prev.collapsed === item.collapsed &&
+          prev.repoRoot === item.repoRoot &&
+          prev.hiddenWaiting === item.hiddenWaiting &&
+          (prevKeys === item.rawKeys ||
+            (prevKeys?.length === item.rawKeys?.length &&
+              prevKeys!.every((k, i) => k === item.rawKeys![i]))) &&
+          prev.members.length === item.members.length &&
+          prev.members.every((m, i) => m.session === item.members[i]!.session)
+            ? prev
+            : item;
+        nextHeaderItems.set(item.groupKey, header);
+        return header;
+      }
       const cacheKey = `${item.groupKey}\0${item.filteredSession.session.id}`;
       const prev = previousSessionItems.get(cacheKey);
       if (
@@ -1826,6 +1857,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       return item;
     });
     previousSessionItems = nextSessionItems;
+    previousHeaderItems = nextHeaderItems;
     return stabilized;
   });
 
