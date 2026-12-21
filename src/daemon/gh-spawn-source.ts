@@ -601,9 +601,9 @@ export interface PRLocalBranch {
  * passes {@link branchTracksPR}.
  *
  * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives a
- * head that is the default branch's. It is never
- * reused on its name alone either: it passes the same check, and the spawn is
- * refused when that name is also taken by a branch that is not this PR's.
+ * head that is the default branch's. It is never reused on its name alone
+ * either: it passes the same check, and the spawn is refused when that name is
+ * also taken by a branch that is not this PR's.
  *
  * Read-only and outside the repo lock. {@link preparePRBranch} re-checks
  * under the lock, so an unoccupied branch that appears in between is refused
