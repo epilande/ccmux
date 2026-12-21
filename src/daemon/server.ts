@@ -869,6 +869,9 @@ export class DaemonServer {
   /** Sessions with an interrupt request between its gates and its last key
    *  (see {@link handleInterruptSession}). */
   private interruptsInFlight = new Set<string>();
+  /** Sessions being restarted: two overlapping restarts would interleave
+   *  their resume commands on one prompt line. */
+  private restartsInFlight = new Set<string>();
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -3800,6 +3803,26 @@ export class DaemonServer {
       return Response.json({ error: resume.error }, { status: 400, headers });
     }
 
+    if (this.restartsInFlight.has(sessionId)) {
+      return Response.json(
+        { error: "Session is already being restarted" },
+        { status: 409, headers },
+      );
+    }
+    this.restartsInFlight.add(sessionId);
+    try {
+      return await this.killAndResume(session, resume.command, headers);
+    } finally {
+      this.restartsInFlight.delete(sessionId);
+    }
+  }
+
+  /** The half of {@link handleRestartSession} past its up-front refusals. */
+  private async killAndResume(
+    session: Readonly<Session>,
+    resumeCommand: string,
+    headers: Record<string, string>,
+  ): Promise<Response> {
     const pid = session.pid;
     if (pid) {
       try {
@@ -3853,7 +3876,7 @@ export class DaemonServer {
         {
           error: pid
             ? `Agent exited but the pane foreground is "${shown}", not a shell; ` +
-              `resume command not sent (run \`${resume.command}\` to resume)`
+              `resume command not sent (run \`${resumeCommand}\` to resume)`
             : `Pane foreground is "${shown}", not a shell, and the session has ` +
               "no pid to stop; nothing was killed",
         },
@@ -3863,7 +3886,7 @@ export class DaemonServer {
 
     const sent = await this.paneSendDeps.sendLiteralToPane(
       target,
-      resume.command,
+      resumeCommand,
       true,
     );
     if (!sent) {
@@ -3871,7 +3894,7 @@ export class DaemonServer {
         {
           error:
             "tmux send-keys failed; run " +
-            `\`${resume.command}\` in the pane to resume`,
+            `\`${resumeCommand}\` in the pane to resume`,
         },
         { status: 500, headers },
       );

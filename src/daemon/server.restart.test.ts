@@ -312,6 +312,30 @@ describe("restart types the resume command only after the agent exits", () => {
     expect(sends).toHaveLength(1);
   });
 
+  it("refuses a second restart while the first is running", async () => {
+    const child = spawnSleep();
+    const { manager, internals, sends } = createServer({
+      agentPid: () => child.pid,
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%50",
+      cwd: "/Users/test/proj",
+      pid: child.pid,
+    });
+    manager.setNativeSessionId(session.id, CODEX_ID);
+
+    const results = await Promise.all([
+      restart(internals, session.id),
+      restart(internals, session.id),
+    ]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(sends).toHaveLength(1);
+    // The slot is released: a later restart is not refused.
+    expect((await restart(internals, session.id)).status).toBe(200);
+  });
+
   it("resumes an id-less template without a native id", async () => {
     // `opencode --continue` resumes the cwd's latest session by itself, so a
     // missing native id is no reason to refuse.
