@@ -22,7 +22,7 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import type { SessionStatus } from "../types/session";
 import { mapWithConcurrency } from "../lib/concurrency";
-import { isCcmuxPane } from "../lib/config";
+import type { PaneRole } from "../lib/pane-role";
 import { isShellCommand } from "./pane-classify";
 import { scanTmuxPanesOrThrow } from "./pane-discovery";
 import { tmuxArgv } from "../lib/tmux-exec";
@@ -1277,8 +1277,8 @@ export interface OccupantPane {
   paneId: string;
   currentPath: string | null;
   currentCommand: string | null;
-  /** `#{pane_title}`, which is how a ccmux surface identifies itself. */
-  paneTitle: string | null;
+  /** Set when the pane is a ccmux surface; see `parsePaneRole`. */
+  ccmuxRole: PaneRole | null;
 }
 
 /**
@@ -1318,8 +1318,9 @@ export function pathIsWithin(root: string, path: string): boolean {
  * covered it, and `callerPane` cannot cover it either: inside a
  * `display-popup` TMUX_PANE is unset, so the popup picker sends no exemption
  * at all and refused every prune of a worktree a sidebar happened to sit in.
- * The pane title is what distinguishes them — every ccmux surface sets one
- * (`isCcmuxPane`), and a surface is never the work a prune should refuse on.
+ * `ccmuxRole` is what distinguishes them, and a surface is never the work a
+ * prune should refuse on. It never comes from the pane title: anyone can set
+ * one, and an editor in a pane titled `ccmux-notes` is work.
  *
  * `ignorePaneIds` carries the panes this run actually closed, which
  * {@link runPrune} has already stopped by this point; a pane tmux has not
@@ -1341,7 +1342,7 @@ export function paneOccupants(
     if (ignored.has(pane.paneId)) return false;
     if (!pane.currentPath) return false;
     if (!pathIsWithin(root, normalizePath(pane.currentPath))) return false;
-    if (isCcmuxPane(pane.paneTitle)) return false;
+    if (pane.ccmuxRole) return false;
     return !isShellCommand(pane.currentCommand);
   });
 }
@@ -1604,7 +1605,7 @@ async function defaultListPanes(): Promise<OccupantPane[]> {
     paneId: pane.paneId,
     currentPath: pane.currentPath,
     currentCommand: pane.currentCommand,
-    paneTitle: pane.paneTitle,
+    ccmuxRole: pane.ccmuxRole ?? null,
   }));
 }
 

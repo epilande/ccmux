@@ -70,6 +70,7 @@ tmux -L ccmux-verify kill-server
 - Do not use a raw `<text>` in `src/tui`. Use `Text` from `src/tui/components/Text.tsx`, whose `fg` defaults to `theme.text` (a bare `<text>` renders OpenTUI's opaque white, invisible on light themes); `Text.test.tsx` fails the suite on any raw one
 - Do not let a `Text` inside a scrollbox outgrow a fixed-height box. It is a scroller in its own right, and OpenTUI gives it the wheel before the list. Fit the text, give the box its natural height, or set `wrapMode="none"`; `wheelTraps()` in `test-helpers.tsx` is the check
 - Do not register new `HookAdapter`s in `src/commands/setup.ts` and `src/daemon/index.ts` separately. Add them to `createBuiltinHookAdapters()` in `src/daemon/adapters/index.ts` — both call sites go through it
+- Do not decide whether a pane is ccmux's own (sidebar, persistent picker) from its title, which anyone can set. Put `PANE_ROLE_FIELDS` last in the format and read them with `parsePaneRole` (`src/lib/pane-role.ts`); see [`docs/architecture.md#recognizing-ccmuxs-own-panes`](docs/architecture.md#recognizing-ccmuxs-own-panes)
 - Do not spawn `tmux` directly. Build the argv with `tmuxArgv`/`tmuxArgvFor` from `src/lib/tmux-exec.ts`, or `tmuxShellPrefix()` for a nested invocation inside a format-expanded shell body (`run-shell`, a hook) — a configured socket override reaches every call site through them and nowhere else
 
 ## Commands
