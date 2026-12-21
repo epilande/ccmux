@@ -9398,6 +9398,44 @@ describe("POST /spawn with --pr and --issue", () => {
     }
   });
 
+  // git refuses a plain push from a branch whose upstream has another name.
+  // The command is run as printed, with a head name a shell would misread.
+  it("prints a push command that updates the PR from <owner>/<head>", async () => {
+    const repo = makeRepo();
+    const headRefName = "fix/it's;$(false)";
+    runFixtureGit(repo, "branch", headRefName);
+    const fork = join(root, "fork.git");
+    runFixtureGit(root, "init", "--bare", fork);
+    runFixtureGit(repo, "config", `url.${fork}.insteadOf`, FORK_URL);
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv({ ...FORK_MAIN_PR, headRefName });
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+      const worktree = body.worktree?.path ?? "";
+
+      expect(body.worktree?.branch).toBe(`LiadOz/${headRefName}`);
+      expect(body.warnings).toHaveLength(1);
+      const command = body.warnings?.[0].split("use: ")[1] ?? "";
+      Bun.spawnSync(["sh", "-c", command], { cwd: worktree });
+      expect(gitOut(fork, "for-each-ref", "--format=%(refname)")).toBe(
+        `refs/heads/${headRefName}`,
+      );
+      expect(gitOut(fork, "rev-parse", `refs/heads/${headRefName}`)).toBe(
+        gitOut(worktree, "rev-parse", "HEAD"),
+      );
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
   it("refuses when <owner>/<head> is also taken by a branch that is not the PR's", async () => {
     const repo = makeRepo();
     trackOriginMain(repo);

@@ -6432,6 +6432,17 @@ export class DaemonServer {
           else if (configured.value.baseNote) {
             warnings.push(configured.value.baseNote);
           }
+          if (
+            prSource.headRemoteUrl &&
+            created.result.branch !== prSource.headRefName
+          ) {
+            // Quoted because the fork's author chose the name and the user
+            // pastes this into a shell.
+            const refspec = `'HEAD:refs/heads/${prSource.headRefName.replace(/'/g, `'\\''`)}'`;
+            warnings.push(
+              `plain 'git push' may not update PR #${prSource.number} from '${created.result.branch}', because the PR's branch has another name; use: git push ${prSource.headRemoteUrl} ${refspec}`,
+            );
+          }
         }
       }
     }

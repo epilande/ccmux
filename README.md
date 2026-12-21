@@ -484,7 +484,10 @@ checkout need no exclusion and leave the file untouched.
 spawns the agent into a worktree checked out on the PR's **own branch**, set
 up to track it the way `gh pr checkout` would, including a fork PR, whose
 branch is pointed at the fork's clone URL so `git push` updates the PR instead
-of failing. By default its logical name is `pr-<n>-<head-ref>`, which
+of failing. A fork PR checked out as `<owner>/<head>` (see below) is the
+exception: its local name differs from the PR's, so git's default settings
+refuse a plain `git push`, and `ccmux spawn` prints the command that updates the
+PR. By default the worktree's logical name is `pr-<n>-<head-ref>`, which
 deliberately never collides with the `pr-<n>` directories Claude Code creates
 for its own fetch-only PR checkouts. `worktree.path` controls only the
 directory; it does not change the PR branch, and the tmux window uses the

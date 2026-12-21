@@ -776,7 +776,11 @@ export async function preparePRBranch(
  * Same-repo PRs track `origin` and carry NO `pushRemote`; a fork's branch
  * tracks the fork's clone URL as both `remote` and `pushRemote` (gh does not
  * add a named remote for it). Either way `git push` from the new worktree
- * updates the PR instead of failing or, worse, opening a second one.
+ * updates the PR instead of failing or, worse, opening a second one, as long
+ * as the local branch has the PR head's name. Under {@link resolvePRBranch}'s
+ * `<owner>/<head>` it does not: git's default `push.default` refuses, and
+ * `current` pushes to a new branch on the fork. git has no per-branch setting
+ * for that, so the spawn warns with the full push command instead.
  *
  * `ccmux-base` is ccmux's own key: it is what the picker's `D` branch review diffs
  * against, and for a PR the useful base is the branch the PR targets rather
