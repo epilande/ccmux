@@ -74,5 +74,9 @@ describe("sweepOrphanInvokeSessions", () => {
       "ccmux-invoke-dead",
       "ccmux-invoke-unmarked",
     ]);
+    // Untruncated, or a long command line loses its `daemon start`.
+    expect(calls.filter((c) => c[0] === "ps" && !c.includes("-ww"))).toEqual(
+      [],
+    );
   });
 });

@@ -438,10 +438,12 @@ export async function findDaemonPidByPort(): Promise<number | null> {
 
 /**
  * Return the full command line for a PID via `ps`, or null if it can't be read.
+ * `-ww` because Linux `ps` cuts the line at an exported `COLUMNS`, which would
+ * lose the `daemon start` tail `isKillableDaemonPid` looks for.
  */
 export async function getProcessCommand(pid: number): Promise<string | null> {
   try {
-    const proc = Bun.spawn(["ps", "-o", "command=", "-p", String(pid)], {
+    const proc = Bun.spawn(["ps", "-ww", "-o", "command=", "-p", String(pid)], {
       stdout: "pipe",
       stderr: "ignore",
     });
