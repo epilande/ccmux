@@ -204,7 +204,7 @@ export function createDaemonCommand(): Command {
     .description("Stop the daemon")
     .action(async () => {
       // Signals the pid file's process only once it is confirmed to be the
-      // daemon on THIS port; a pid file naming anything else is dropped.
+      // daemon on THIS port; one it cannot confirm is left for a manual kill.
       const result = await stopDaemon();
       if (result.kind === "stopped") {
         console.log("Daemon stopped");
@@ -213,9 +213,10 @@ export function createDaemonCommand(): Command {
       if (result.kind === "unconfirmed") {
         console.error(
           `The pid file names process ${result.pid}, which could not be confirmed ` +
-            `as the ccmux daemon on port ${DAEMON_PORT} (needs \`lsof\` or \`ss\` ` +
-            "on PATH, or a daemon new enough to report its pid), so it was not " +
-            `signalled. If it is, stop it with: kill ${result.pid}`,
+            `as the ccmux daemon on port ${DAEMON_PORT}, so it was not signalled. ` +
+            "It may be starting, stuck, or serving another port (without `lsof` " +
+            "or `ss` on PATH, a slow or older daemon cannot be confirmed either). " +
+            `If it is the one to stop, run: kill ${result.pid}`,
         );
         process.exit(1);
       }

@@ -76,34 +76,21 @@ export type StopDaemonResult =
   | { kind: "unconfirmed"; pid: number };
 
 /**
- * What `/health` on `port` says about who serves it. `pid` is the pid the
- * answering daemon reports; only a process bound to `port` can answer, so a
- * match is proof. `answered` without a pid is a daemon built before the
- * field (or something else on the port). `refused` means nothing listens
- * (including a daemon that has not bound its port yet). A timeout is NOT that
- * (a hung daemon, or one busy booting, times out), so it reads as no answer.
+ * The pid the daemon answering `/health` on `port` reports. Only a process
+ * bound to `port` can answer, so a match is proof. Null when nothing answers
+ * (no daemon, or one hung or not yet bound) or the answer names no pid (a
+ * daemon built before the field, or something else on the port).
  */
-type HealthAnswer =
-  | { kind: "pid"; pid: number }
-  | { kind: "answered" }
-  | { kind: "refused" }
-  | { kind: "silent" };
-
-async function probeHealthPid(port: number): Promise<HealthAnswer> {
+async function probeHealthPid(port: number): Promise<number | null> {
   try {
     const response = await fetch(`http://${DAEMON_HOST}:${port}/health`, {
       signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
     });
-    const body = response.ok
-      ? ((await response.json().catch(() => null)) as { pid?: unknown } | null)
-      : null;
-    return typeof body?.pid === "number"
-      ? { kind: "pid", pid: body.pid }
-      : { kind: "answered" };
-  } catch (error) {
-    return shouldRetryHealthProbe(error)
-      ? { kind: "silent" }
-      : { kind: "refused" };
+    if (!response.ok) return null;
+    const body = (await response.json()) as { pid?: unknown } | null;
+    return typeof body?.pid === "number" ? body.pid : null;
+  } catch {
+    return null;
   }
 }
 
@@ -115,7 +102,8 @@ async function probeHealthPid(port: number): Promise<HealthAnswer> {
  * per-port, every port shared one) or a recycled pid now owned by something
  * else. A pid file the checks prove wrong is removed without signalling
  * anything; one they cannot judge stays, unless its process is plainly not a
- * ccmux daemon.
+ * ccmux daemon. An empty port proves nothing about a live daemon: it writes its
+ * pid file before it binds, and may be stuck in between.
  */
 export async function stopDaemon(
   port: number = DAEMON_PORT,
@@ -129,8 +117,8 @@ export async function stopDaemon(
   };
   if (Number.isNaN(pid) || !isProcessAlive(pid)) return dropFile();
 
-  const health = await probeHealthPid(port);
-  let confirmed = health.kind === "pid" && health.pid === pid;
+  const healthPid = await probeHealthPid(port);
+  let confirmed = healthPid === pid;
   let lookup: PortLookup | null = null;
   if (!confirmed) {
     lookup = await lookupDaemonPort(port);
@@ -146,11 +134,8 @@ export async function stopDaemon(
     return killed ? { kind: "stopped", pid } : { kind: "not-running" };
   }
 
-  // Someone else is this port's daemon, or nothing listens on it: the pid
-  // file is wrong either way.
-  if (health.kind === "pid" || lookup?.kind === "listener") return dropFile();
-  if (health.kind === "refused" || lookup?.kind === "none") return dropFile();
-  // Nothing could say who serves the port.
+  // Someone else serves this port, so the pid file is wrong.
+  if (healthPid !== null || lookup?.kind === "listener") return dropFile();
   if (!(await isKillableDaemonPid(pid))) return dropFile();
   return { kind: "unconfirmed", pid };
 }

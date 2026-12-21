@@ -227,11 +227,16 @@ describe("stopDaemon", () => {
     writePidFileFor(a.port, a.pid);
     writePidFileFor(emptyPort, a.pid);
 
-    expect(await stopDaemon(emptyPort)).toEqual({ kind: "not-running" });
+    // A live daemon and an empty port: it could as well be this port's daemon
+    // stuck before it binds, so it is reported rather than signalled.
+    expect(await stopDaemon(emptyPort)).toEqual({
+      kind: "unconfirmed",
+      pid: a.pid,
+    });
     await settle();
 
     expect(isAlive(a.pid)).toBe(true);
-    expect(existsSync(getPidFilePath(emptyPort))).toBe(false);
+    expect(existsSync(getPidFilePath(emptyPort))).toBe(true);
     expect(readFileSync(getPidFilePath(a.port), "utf-8")).toBe(String(a.pid));
   });
 
