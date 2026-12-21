@@ -3823,6 +3823,18 @@ export class DaemonServer {
     resumeCommand: string,
     headers: Record<string, string>,
   ): Promise<Response> {
+    // tmux, not the shell, takes keys sent to a pane in copy-mode, and
+    // `send-keys` still reports success.
+    if (
+      session.tmuxPane &&
+      (await (this.paneSendDeps.isPaneInMode ?? isPaneInMode)(session.tmuxPane))
+    ) {
+      return Response.json(
+        { error: "Pane is in copy-mode; restart refused and nothing was killed" },
+        { status: 409, headers },
+      );
+    }
+
     const pid = session.pid;
     if (pid) {
       try {

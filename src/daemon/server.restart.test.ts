@@ -6,7 +6,7 @@
  * Like `server.kill.test.ts`, these drive REAL child processes (a `sleep`, a
  * SIGTERM-immune `bash`) so "not killed" and "typed after exit" are proved
  * against the real process table. Nothing here reaches tmux: the pane ids are
- * fake, and both the foreground probe and the send are injected.
+ * fake, and the foreground probe, copy-mode probe and send are injected.
  */
 
 import { afterEach, describe, it, expect, mock } from "bun:test";
@@ -75,6 +75,7 @@ async function spawnTermImmune(): Promise<Bun.Subprocess> {
 function createServer(opts: {
   agentPid?: () => number | null;
   foreground?: () => string | null;
+  inMode?: boolean;
 }) {
   const manager = new SessionManager();
   const paneCache = new Map<string, TmuxPane>();
@@ -111,6 +112,7 @@ function createServer(opts: {
       }),
       sendPromptToPane: mock(async () => true),
       getPaneCommand: mock(async () => foreground()),
+      isPaneInMode: mock(async () => opts.inMode ?? false),
     },
     null,
     null,
@@ -193,6 +195,29 @@ describe("restart refuses before killing what it cannot resume", () => {
     expect(body.error).toBe(
       "Agent 'gemini' has no resume command; set 'agents.gemini.resumeCommand' in ccmux.json to restart it",
     );
+    await Bun.sleep(150);
+    expect(isAlive(child.pid)).toBe(true);
+    expect(sends).toEqual([]);
+  });
+
+  it("leaves the agent running when its pane is in copy-mode", async () => {
+    const child = spawnSleep();
+    const { manager, internals, sends } = createServer({
+      agentPid: () => child.pid,
+      inMode: true,
+    });
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%51",
+      cwd: "/Users/test/proj",
+      pid: child.pid,
+    });
+    manager.setNativeSessionId(session.id, CODEX_ID);
+
+    const { status, body } = await restart(internals, session.id);
+
+    expect(status).toBe(409);
+    expect(body.error).toContain("copy-mode");
     await Bun.sleep(150);
     expect(isAlive(child.pid)).toBe(true);
     expect(sends).toEqual([]);
