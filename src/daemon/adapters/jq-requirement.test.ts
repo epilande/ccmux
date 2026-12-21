@@ -381,7 +381,7 @@ describe("describeJqProblems", () => {
     );
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain(
-      "A codex hook ran without jq on its PATH (last at 2026-12-15T10:00:00Z)",
+      "The codex hooks ran without jq on their PATH (last at 2026-12-15T10:00:00Z)",
     );
     expect(lines[0]).toContain("make sure your agents' PATH has it too");
     expect(lines[0]).not.toContain("brew install jq");

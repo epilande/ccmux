@@ -136,7 +136,7 @@ export function describeJqProblems(
   const report = readJqMissingReport(options.ccmuxDir);
   if (report) {
     lines.push(
-      `A ${report.agent} hook ran without jq on its PATH (last at ${report.at}) and wrote no session marker. ${jqHere ? "jq is on this PATH, so make sure your agents' PATH has it too, then" : "Once jq is installed,"} rerun \`ccmux setup\` to clear this notice.`,
+      `The ${report.agent} hooks ran without jq on their PATH (last at ${report.at}) and wrote no session marker. ${jqHere ? "jq is on this PATH, so make sure your agents' PATH has it too, then" : "Once jq is installed,"} rerun \`ccmux setup\` to clear this notice.`,
     );
   }
   return lines;
