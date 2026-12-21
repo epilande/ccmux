@@ -544,13 +544,17 @@ async function branchTracksPR(
   );
 }
 
-/** `main`/`master`, or whatever `origin/HEAD` records as the default. */
+/**
+ * `main`/`master`, the branch the PR targets, or whatever `origin/HEAD`
+ * records as the default.
+ */
 async function isDefaultBranch(
   mainRepoRoot: string,
-  name: string,
+  pr: PRSource,
   git: GitRun,
 ): Promise<boolean> {
-  if (name === "main" || name === "master") return true;
+  const name = pr.headRefName;
+  if (["main", "master", pr.baseRefName].includes(name)) return true;
   const head = await git(mainRepoRoot, [
     "symbolic-ref",
     "--quiet",
@@ -587,13 +591,14 @@ export interface PRLocalBranch {
  *   refused by {@link preparePRBranch}; an occupied one is opened without
  *   having its tracking config rewritten).
  *
- * A fork head named after the default branch skips its own name outright, as
- * `gh pr checkout` does. Absent, it would become a local `main` that pulls
- * from and pushes to the fork; and a `main` an older ccmux already repointed
- * at the fork passes {@link branchTracksPR}.
+ * A fork head named after the default branch, or after the branch the PR
+ * targets, skips its own name outright, as `gh pr checkout` does for the
+ * default. Absent, it would become a local `main` that pulls from and pushes
+ * to the fork; and a `main` an older ccmux already repointed at the fork
+ * passes {@link branchTracksPR}.
  *
- * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives such
- * a head, so a later `gh pr checkout` lands on the same branch. It is never
+ * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives a
+ * head that is the default branch's. It is never
  * reused on its name alone either: it passes the same check, and the spawn is
  * refused when that name is also taken by a branch that is not this PR's.
  *
@@ -609,7 +614,7 @@ export async function resolvePRBranch(
   let candidates = [pr.headRefName];
   if (pr.isCrossRepository && pr.headOwner) {
     const fallback = `${pr.headOwner}/${pr.headRefName}`;
-    candidates = (await isDefaultBranch(mainRepoRoot, pr.headRefName, git))
+    candidates = (await isDefaultBranch(mainRepoRoot, pr, git))
       ? [fallback]
       : [pr.headRefName, fallback];
   }

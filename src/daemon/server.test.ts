@@ -9269,6 +9269,34 @@ describe("POST /spawn with --pr and --issue", () => {
     }
   });
 
+  // `origin/HEAD` is not recorded in this repo, so only the PR's own base
+  // says that `develop` is a branch the repository lives on.
+  it("never gives a fork the name of the branch it targets", async () => {
+    const repo = makeRepo();
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv({
+      ...FORK_MAIN_PR,
+      headRefName: "develop",
+      baseRefName: "develop",
+    });
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(200);
+      expect(body.worktree?.branch).toBe("LiadOz/develop");
+      expect(gitOut(repo, "branch", "--list", "develop")).toBe("");
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
   // `gh pr checkout` on a fork that does not allow maintainer edits tracks
   // the pull ref on the base repo instead of the fork's branch.
   it("reopens a checkout gh made for a fork without maintainer edits", async () => {
