@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 import type { HookAdapter } from "../hook-adapter";
+import { createBuiltinHookAdapters } from ".";
 import {
   PREINVOCATION_HOOK_SCRIPT as AGY_PREINVOCATION,
   STOP_HOOK_SCRIPT as AGY_STOP,
@@ -251,6 +252,13 @@ function markerFiles(): string[] {
     : [];
 }
 
+it("requiresJq is set on exactly the built-in adapters whose hooks need jq", () => {
+  const flagged = createBuiltinHookAdapters()
+    .filter((a) => a.requiresJq)
+    .map((a) => a.agentType);
+  expect(new Set(flagged)).toEqual(new Set(HOOK_CASES.map((c) => c.agent)));
+});
+
 describe("hook scripts with jq absent from PATH", () => {
   for (const c of HOOK_CASES) {
     it(`${c.agent} ${c.name}: writes no marker, leaves the breadcrumb, and keeps the agent's exit contract`, async () => {
@@ -453,6 +461,8 @@ describe("ccmux setup with jq absent from PATH", () => {
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain("Failed: jq not found on PATH");
+      expect(result.stdout).toContain("Setup complete for 1 agent");
+      expect(result.stdout).toContain("1 agent failed");
       expect(existsSync(join(root, "home", ".pi"))).toBe(true);
       expect(existsSync(claudeSettings())).toBe(false);
     },
