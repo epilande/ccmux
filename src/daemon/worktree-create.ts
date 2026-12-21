@@ -650,7 +650,7 @@ export async function withRepoLock<T>(
 }
 
 /** Whether the repo already has a local branch of this name. */
-async function localBranchExists(
+export async function localBranchExists(
   mainRepoRoot: string,
   name: string,
   git: GitRun,

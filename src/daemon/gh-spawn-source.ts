@@ -13,7 +13,7 @@
  * file setup. See `handleSpawn` in `server.ts` for the ordering.
  */
 
-import { withRepoLock } from "./worktree-create";
+import { localBranchExists, withRepoLock } from "./worktree-create";
 import { listWorktrees, runGit, type GitRun } from "./worktree-git";
 
 /**
@@ -536,20 +536,6 @@ async function branchTracksPR(
       await remoteSlug(mainRepoRoot, expectedRemote, git),
     )
   );
-}
-
-async function localBranchExists(
-  mainRepoRoot: string,
-  branch: string,
-  git: GitRun,
-): Promise<boolean> {
-  const res = await git(mainRepoRoot, [
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    `refs/heads/${branch}`,
-  ]);
-  return res.exitCode === 0;
 }
 
 /** The local branch a `--pr` spawn will check out, as {@link resolvePRBranch} settled it. */
