@@ -79,9 +79,9 @@ export type StopDaemonResult =
  * What `/health` on `port` says about who serves it. `pid` is the pid the
  * answering daemon reports; only a process bound to `port` can answer, so a
  * match is proof. `answered` without a pid is a daemon built before the
- * field (or something else on the port). `refused` means nothing listens:
- * a timeout is NOT that (a hung or booting daemon times out), so it reads as
- * no answer at all.
+ * field (or something else on the port). `refused` means nothing listens
+ * (including a daemon that has not bound its port yet). A timeout is NOT that
+ * (a hung daemon, or one busy booting, times out), so it reads as no answer.
  */
 type HealthAnswer =
   | { kind: "pid"; pid: number }
