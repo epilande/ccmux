@@ -67,6 +67,7 @@ describe("sweepOrphanInvokeSessions", () => {
     });
 
     expect(await sweepOrphanInvokeSessions()).toBe(3);
+    expect(calls[0]!.at(-1)).toBe("#{@ccmux_owner_pid} #{session_name}");
     expect(
       calls.filter((c) => c.includes("kill-session")).map((c) => c.at(-1)),
     ).toEqual([
