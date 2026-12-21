@@ -23,8 +23,8 @@ import { stubInvoker } from "./invokers/test-helpers";
  * Tests spawn real processes to test actual signal delivery rather than
  * mocking process.kill. The cross-port tests go further: each "daemon" is a
  * real stand-in that listens on its own ephemeral port, answers `/health`
- * with its pid, and carries `daemon start` in its argv, so neither the port
- * check nor the command-line check alone could tell them apart.
+ * with its pid, and carries `daemon start` in its argv, so the command line
+ * cannot tell them apart; only the port check can.
  */
 
 const spawnedPids: number[] = [];
@@ -288,6 +288,50 @@ describe("stopDaemon", () => {
     });
     await settle();
     expect(isAlive(daemon.pid)).toBe(false);
+  });
+
+  it("does not signal the port's listener when it is not a ccmux daemon", async () => {
+    // A recycled PID that now serves this very port: only its command line
+    // says it is not ours.
+    const innocent = spawnSleepProcess();
+    const port = freePort();
+    writePidFileFor(port, innocent);
+    globalThis.fetch = (async () =>
+      new Response("not ccmux")) as unknown as typeof fetch;
+    Bun.spawn = ((cmd: string[]) => ({
+      stdout: new Blob([
+        cmd[0] === "ps" ? "sleep 60" : `${innocent}\n`,
+      ]).stream(),
+      exited: Promise.resolve(0),
+    })) as unknown as typeof Bun.spawn;
+
+    expect(await stopDaemon(port)).toEqual({ kind: "not-running" });
+    await settle();
+    expect(isAlive(innocent)).toBe(true);
+  });
+
+  it("refuses, and keeps the file, when /health times out and no tool can look", async () => {
+    const suspect = spawnSleepProcess();
+    const port = freePort();
+    writePidFileFor(port, suspect);
+    globalThis.fetch = (async () => {
+      throw new DOMException("timed out", "TimeoutError");
+    }) as unknown as typeof fetch;
+    Bun.spawn = ((cmd: string[]) => {
+      if (cmd[0] !== "ps") throw new Error(`Executable not found: ${cmd[0]}`);
+      return {
+        stdout: new Blob(["/usr/bin/bun x daemon start"]).stream(),
+        exited: Promise.resolve(0),
+      };
+    }) as unknown as typeof Bun.spawn;
+
+    expect(await stopDaemon(port)).toEqual({
+      kind: "unconfirmed",
+      pid: suspect,
+    });
+    await settle();
+    expect(isAlive(suspect)).toBe(true);
+    expect(existsSync(getPidFilePath(port))).toBe(true);
   });
 
   it("refuses, and keeps the file, when nothing can confirm a daemon-looking PID", async () => {
