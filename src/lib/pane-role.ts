@@ -63,17 +63,17 @@ export const SIDEBAR_PANE_CONDITION =
 
 /** Read the values of {@link PANE_ROLE_FIELDS}, split on the separator. */
 export function parsePaneRole(fields: readonly string[]): PaneRole | null {
-  const [marker = "", panePid = "", ...startCommand] = fields;
+  // More than three means some value held the separator. That can be one before
+  // these (a path, a title), which would shift its own text in as the marker.
+  if (fields.length !== PANE_ROLE_FIELDS.length) return null;
+  const [marker, panePid, startCommand] = fields;
   const [, role, surfacePid, markedPanePid] = MARKER_RE.exec(marker) ?? [];
   if (role && markedPanePid === panePid && isProcessAlive(Number(surfacePid))) {
     return role as PaneRole;
   }
 
-  // More than one part means the command held the separator, which neither
-  // pattern allows.
-  if (startCommand.length !== 1) return null;
-  if (SIDEBAR_START_RE.test(startCommand[0])) return "sidebar";
-  if (PICKER_START_RE.test(startCommand[0])) return "picker";
+  if (SIDEBAR_START_RE.test(startCommand)) return "sidebar";
+  if (PICKER_START_RE.test(startCommand)) return "picker";
   return null;
 }
 

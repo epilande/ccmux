@@ -42,6 +42,13 @@ describe("parsePaneRole: @ccmux_role", () => {
     }
   });
 
+  // A separator in a path or title ahead of these shifts its text in here.
+  it("ignores a marker in a row with extra fields", () => {
+    expect(parsePaneRole([live("sidebar"), PANE_PID, "", "4243", ""])).toBe(
+      null,
+    );
+  });
+
   it("reads missing fields as an ordinary pane", () => {
     expect(parsePaneRole([])).toBe(null);
   });
@@ -82,7 +89,7 @@ describe("parsePaneRole: start command", () => {
     "nvim;/usr/bin/ccmux sidebar",
     "nvim 'ccmux sidebar'",
     "nvim ccmux sidebar",
-    "ccmux sidebar\nnvim",
+    "ccmux sidebar\\nnvim",
     "ccmux sidebar-notes",
     "ccmux sidebar --width $(nvim)",
     "ccmux sidebar --toggle",
