@@ -731,7 +731,7 @@ export async function preparePRBranch(
       const updated = await git(mainRepoRoot, [
         "fetch",
         "origin",
-        `refs/pull/${pr.number}/head:${branch}`,
+        `refs/pull/${pr.number}/head:refs/heads/${branch}`,
       ]);
       if (updated.exitCode !== 0) {
         return {

@@ -9236,6 +9236,39 @@ describe("POST /spawn with --pr and --issue", () => {
     }
   });
 
+  // git reads an unqualified `heads/main` destination as `refs/heads/main`.
+  it("fast-forwards a reused branch named heads/main, not main", async () => {
+    const repo = makeRepo();
+    runFixtureGit(repo, "checkout", "-b", "elsewhere");
+    runFixtureGit(repo, "update-ref", "refs/heads/heads/main", "main");
+    runFixtureGit(repo, "config", "branch.heads/main.remote", FORK_URL);
+    runFixtureGit(
+      repo,
+      "config",
+      "branch.heads/main.merge",
+      "refs/heads/heads/main",
+    );
+    const before = branchState(repo, "main");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv({
+      ...FORK_MAIN_PR,
+      headRefName: "heads/main",
+    });
+    try {
+      await spawnInto(internals, { agent: "claude", cwd: repo, pr: 7 });
+
+      expect(branchState(repo, "main")).toBe(before);
+      expect(gitOut(repo, "rev-parse", "refs/heads/heads/main")).toBe(
+        gitOut(repo, "ls-remote", "origin", "refs/pull/7/head").split("\t")[0],
+      );
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
   // `gh pr checkout` on a fork that does not allow maintainer edits tracks
   // the pull ref on the base repo instead of the fork's branch.
   it("reopens a checkout gh made for a fork without maintainer edits", async () => {

@@ -824,7 +824,7 @@ describe("preparePRBranch", () => {
     // No leading '+': the non-forced refspec is what refuses divergence
     // instead of discarding the user's commits.
     expect(calls.map((c) => c.join(" "))).toContain(
-      "fetch origin refs/pull/7/head:fix/flaky-binder",
+      "fetch origin refs/pull/7/head:refs/heads/fix/flaky-binder",
     );
   });
 
