@@ -37,6 +37,7 @@ import {
   clearJqMissingReport,
   describeJqProblems,
   findJqBlockedAgents,
+  jqBlockedInstallMessage,
   readJqMissingReport,
 } from "./jq-requirement";
 
@@ -344,8 +345,20 @@ describe("describeJqProblems", () => {
       { which: noJq, ccmuxDir: ccmuxHome },
     );
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("jq not found on PATH: the claude hooks");
+    expect(lines[0]).toContain("the claude hooks write no session markers");
+    expect(lines[0]).toContain("Claude sessions disappear from ccmux");
     expect(lines[0]).toContain("brew install jq");
+  });
+
+  it("does not claim sessions disappear for agents that stay pane-tracked", () => {
+    const [line] = describeJqProblems(
+      [fakeAdapter("codex", { requiresJq: true })],
+      { which: noJq, ccmuxDir: ccmuxHome },
+    );
+    expect(line).toContain("the codex hooks write no session markers");
+    expect(line).not.toContain("disappear");
+    expect(jqBlockedInstallMessage("codex")).not.toContain("disappear");
+    expect(jqBlockedInstallMessage("claude")).toContain("disappear");
   });
 
   it("reports a hook's breadcrumb even when jq is on this PATH", () => {
@@ -362,6 +375,8 @@ describe("describeJqProblems", () => {
     expect(lines[0]).toContain(
       "A codex hook ran without jq on its PATH (last at 2026-12-15T10:00:00Z)",
     );
+    expect(lines[0]).toContain("make sure your agents' PATH has it too");
+    expect(lines[0]).not.toContain("brew install jq");
   });
 
   it("says nothing when no jq-dependent hook is installed", () => {
@@ -475,7 +490,7 @@ describe("ccmux setup with jq absent from PATH", () => {
       expect(status.exitCode).toBe(0);
       expect(status.stdout).toContain("claude: installed");
       expect(status.stdout).toContain(
-        "jq not found on PATH: the claude hooks cannot write session markers",
+        "the claude hooks write no session markers",
       );
     },
     SETUP_TIMEOUT_MS,

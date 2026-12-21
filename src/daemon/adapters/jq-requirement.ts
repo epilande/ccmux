@@ -99,7 +99,10 @@ export function findJqBlockedAgents(
 }
 
 export function jqBlockedInstallMessage(agentType: string): string {
-  return `jq not found on PATH. ccmux's ${agentType} hooks need jq to write session markers; installed without it they write nothing and ccmux loses track of ${agentType} sessions. ${JQ_INSTALL_HINT}, then rerun \`ccmux setup\`.`;
+  // Only Claude's installed hooks turn off pane tracking.
+  const hidden =
+    agentType === "claude" ? " and Claude sessions disappear from ccmux" : "";
+  return `jq not found on PATH. ccmux's ${agentType} hooks need jq to write session markers; installed without it they write nothing${hidden}. ${JQ_INSTALL_HINT}, then rerun \`ccmux setup\`.`;
 }
 
 /**
@@ -120,15 +123,20 @@ export function describeJqProblems(
   if (installed.length === 0) return [];
 
   const lines: string[] = [];
-  if (!isJqOnPath(options.which)) {
+  const jqHere = isJqOnPath(options.which);
+  if (!jqHere) {
+    // The hooks run with the agent's PATH, which can differ from this one.
+    const hidden = installed.includes("claude")
+      ? ", and Claude sessions disappear from ccmux"
+      : "";
     lines.push(
-      `jq not found on PATH: the ${installed.join(", ")} hooks cannot write session markers, so those sessions are not tracked. ${JQ_INSTALL_HINT}.`,
+      `jq not found on PATH: if your agents' PATH lacks it too, the ${installed.join(", ")} hooks write no session markers${hidden}. ${JQ_INSTALL_HINT}.`,
     );
   }
   const report = readJqMissingReport(options.ccmuxDir);
   if (report) {
     lines.push(
-      `A ${report.agent} hook ran without jq on its PATH (last at ${report.at}) and wrote no session marker. ${JQ_INSTALL_HINT} where your agents run, then rerun \`ccmux setup\` to clear this notice.`,
+      `A ${report.agent} hook ran without jq on its PATH (last at ${report.at}) and wrote no session marker. ${jqHere ? "jq is on this PATH, so make sure your agents' PATH has it too, then" : "Once jq is installed,"} rerun \`ccmux setup\` to clear this notice.`,
     );
   }
   return lines;
