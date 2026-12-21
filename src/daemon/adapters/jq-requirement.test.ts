@@ -470,6 +470,23 @@ describe("ccmux setup with jq absent from PATH", () => {
   );
 
   it(
+    "with jq: clears the breadcrumb for installed hooks whose agent is not on PATH",
+    async () => {
+      const bin = makeBinDir(join(root, "bin-jq"), true);
+      await setup(bin, "--agent", "claude");
+      writeFileSync(
+        join(ccmuxHome, JQ_MISSING_FILE),
+        "2026-12-15T10:00:00Z claude\n",
+      );
+
+      const rerun = await setup(bin);
+      expect(rerun.stdout).toContain("No agents set up");
+      expect(readJqMissingReport(ccmuxHome)).toBeNull();
+    },
+    SETUP_TIMEOUT_MS,
+  );
+
+  it(
     "with jq: installs, clears a stale breadcrumb, then --status flags jq once it is gone",
     async () => {
       mkdirSync(ccmuxHome, { recursive: true });

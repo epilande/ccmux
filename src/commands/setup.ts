@@ -176,7 +176,7 @@ async function runInstall(
   // jq is on this PATH, so a breadcrumb a hook left earlier is presumed
   // stale. A hook whose own PATH still lacks jq writes it again next run.
   const installedJqHooks = adapters.some(
-    (a) => a.requiresJq && !skip.has(a.agentType),
+    (a) => a.requiresJq && (!skip.has(a.agentType) || a.isInstalled()),
   );
   if (installedJqHooks && isJqOnPath()) clearJqMissingReport();
 }
