@@ -36,19 +36,29 @@ INPUT=$(cat)
 # @sh so eval is injection-safe even on hostile values.
 eval "$(printf '%s' "$INPUT" | jq -r '
   @sh "SESSION_ID=\\(.session_id // "")",
-  @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")"
+  @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")",
+  @sh "SESSION_SOURCE=\\(.source // "")"
 ' 2>/dev/null)"
 [ -n "$SESSION_ID" ] || exit 0
 
 CODEX_TTY=$(ps -p $PPID -o tty= 2>/dev/null | tr -d ' ')
+CODEX_TTY=\${CODEX_TTY:-unknown}
 
 MARKER_FILE="$MARKERS_DIR/codex-$SESSION_ID.json"
+if [ "$SESSION_SOURCE" = "compact" ] && [ -f "$MARKER_FILE" ] &&
+  jq -e --argjson pid "$PPID" --arg tty "$CODEX_TTY" \\
+    '.pid == $pid and .tty == $tty' "$MARKER_FILE" >/dev/null 2>&1; then
+  exit 0
+fi
+
 jq -nc \\
   --arg pid "$PPID" \\
-  --arg tty "\${CODEX_TTY:-unknown}" \\
+  --arg tty "$CODEX_TTY" \\
   --arg session_id "$SESSION_ID" \\
   --arg transcript_path "$TRANSCRIPT_PATH" \\
-  '{agent_type: "codex", pid: ($pid|tonumber), tty: $tty, session_id: $session_id, transcript_path: (if $transcript_path == "" then null else $transcript_path end), state: "idle", state_timestamp: now, timestamp: now}' \\
+  --arg source "$SESSION_SOURCE" \\
+  '{agent_type: "codex", pid: ($pid|tonumber), tty: $tty, session_id: $session_id, transcript_path: (if $transcript_path == "" then null else $transcript_path end), timestamp: now}
+    + (if $source == "compact" then {} else {state: "idle", state_timestamp: now} end)' \\
   > "$MARKER_FILE.tmp" 2>/dev/null && mv "$MARKER_FILE.tmp" "$MARKER_FILE" 2>/dev/null
 
 exit 0
