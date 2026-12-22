@@ -504,13 +504,20 @@ Both seed the agent's opening prompt with the title and URL, and your own
 `--prompt` is appended after it. A PR whose branch is already checked out is
 opened rather than duplicated; a second `--issue` of the same number opens the
 existing worktree for that issue branch. Both refuse rather than guess: a
-PR that is not open, an issue that is closed, and a same-named local branch
-that is not that PR (a branch counts as the PR's only when its `merge` _and_ `remote` config
+PR that is not open, an issue that is closed, and, for a PR from the same
+repository, a local branch of that name that is not that PR and is not checked
+out (a branch counts as the PR's only when its `merge` _and_ `remote` config
 both already point at it, so a fork PR cannot ride in on a name collision with
 one of your origin-tracking branches). The remote is compared as a repository,
 not as text, so a branch you set up yourself with `git remote add fork <url>`
-and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A local
-branch that _is_ the PR is fast-forwarded, never force-updated. If it has
+and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A fork
+PR is refused, with nothing changed, when its head name is your default branch
+or the branch the PR targets, starts with a remote's name (`origin/main`), or
+is held by a local branch that is not the PR's, checked out or not, all in any
+case. Check such a PR out by hand with `gh pr checkout <n> --branch <name>`.
+A same-repo PR's branch that is already checked out is opened either way, but its tracking
+config is left alone unless it already points at the PR. A local branch that
+_is_ the PR is fast-forwarded, never force-updated. If it has
 diverged, ccmux leaves it alone and says so.
 
 ccmux fetches the PR from `origin`, while `gh` resolves the number through its

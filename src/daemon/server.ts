@@ -87,6 +87,7 @@ import {
 } from "./worktree-create";
 import {
   branchCheckedOutAt,
+  checkPRBranch,
   configurePRBranch,
   prRepoMismatch,
   lookupIssue,
@@ -6343,17 +6344,27 @@ export class DaemonServer {
       }
 
       // A `--pr` spawn checks out the PR's OWN head ref, so its branch is
-      // decided here rather than by the worktree's name. Two steps, in this
-      // order:
+      // decided here rather than by the worktree's name. Three steps, in
+      // this order:
       //
-      // 1. The branch already being checked out somewhere is opened rather
+      // 1. `checkPRBranch` refuses a fork PR whose head name is unsafe to
+      //    use (the user's `main`, a branch that does not track it). This
+      //    comes first because step 2 skips every identity check.
+      // 2. The branch already being checked out somewhere is opened rather
       //    than refused: Enter on a checked-out PR goes THERE. Confirmed
       //    again under the repo lock inside `createWorktree`.
-      // 2. The fetch and the branch decision, which `preparePRBranch` runs
-      //    under the repo lock and releases before returning — it must not
-      //    still hold it when `createWorktree` takes the same lock below.
+      // 3. Otherwise the fetch and the branch decision, which
+      //    `preparePRBranch` runs under the repo lock and releases before
+      //    returning — it must not still hold it when `createWorktree` takes
+      //    the same lock below.
       let prBranch: string | undefined;
       let prBranchExisted: boolean | undefined;
+      // Whether the existing branch this spawn lands on is proven to track
+      // this PR. `configurePRBranch` may write only such a branch or one the
+      // spawn creates. An occupied same-repo branch that proves nothing is
+      // still opened (its name is the PR's head in the PR's own repo), but
+      // its pull and push config is the user's and stays as it is.
+      let prBranchProven = false;
       // `undefined` until prepare looks the base up. Occupied skips prepare,
       // and `configurePRBranch` must not treat that as a decline (a `null`
       // would unset the `ccmux-base` the first spawn recorded).
@@ -6367,19 +6378,24 @@ export class DaemonServer {
         if (mismatch) {
           return Response.json({ error: mismatch }, { status: 400, headers });
         }
-        const occupied = await branchCheckedOutAt(
-          mainRepoRoot,
-          prSource.headRefName,
-        );
+        const checked = await checkPRBranch(mainRepoRoot, prSource);
+        if (!checked.ok) {
+          return Response.json(
+            { error: checked.error },
+            { status: 400, headers },
+          );
+        }
+        prBranch = prSource.headRefName;
+        const occupied = await branchCheckedOutAt(mainRepoRoot, prBranch);
         if (occupied) {
           // Open that checkout rather than refusing. `createWorktree` will
           // confirm under the repo lock and open it; skip the fetch — the
           // branch is already here. Leave `prBase` unset so the later
           // `configurePRBranch` does not wipe a still-correct `ccmux-base`.
-          prBranch = prSource.headRefName;
           // Occupied means the branch exists; carried, not re-derived
           // (see `branchExists` in `worktree-create.ts`).
           prBranchExisted = true;
+          prBranchProven = checked.value.proven;
         } else {
           const prepared = await preparePRBranch(mainRepoRoot, prSource);
           if (!prepared.ok) {
@@ -6388,7 +6404,8 @@ export class DaemonServer {
               { status: 400, headers },
             );
           }
-          prBranch = prSource.headRefName;
+          // Prepare refuses any existing branch that does not track the PR.
+          prBranchProven = prepared.value.branchExisted;
           // Only this answer came through the checks that prove the branch is
           // this PR's, and the prep released the repo lock before returning,
           // so the create must not re-derive it (issue #157).
@@ -6552,7 +6569,10 @@ export class DaemonServer {
         worktreeInfo = created.result;
         spawnCwd = created.result.path;
         // After creation, and on the reused-branch path too: every write is
-        // idempotent, so a branch an older ccmux left half-configured heals.
+        // idempotent, so a proven branch missing `pushRemote` heals.
+        //
+        // `branchCreated` rather than prepare's "no such branch": one the
+        // user checked out since then is opened, and it is theirs.
         //
         // A failure is CARRIED rather than returned here, because by now the
         // worktree exists: it is reported through `setupFailure` below, which
@@ -6560,7 +6580,11 @@ export class DaemonServer {
         // (the worktree is deliberately not rolled back, and the response has
         // to name what the user now owns). Declared above the block so this
         // survives it.
-        if (prSource) {
+        if (prSource && !prBranchProven && !created.result.branchCreated) {
+          warnings.push(
+            `left the tracking config of '${created.result.branch}' as it was: it is already checked out and does not track PR #${prSource.number}`,
+          );
+        } else if (prSource) {
           const configured = await configurePRBranch(
             mainRepoRoot,
             created.result.branch,
