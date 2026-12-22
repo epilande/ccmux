@@ -224,13 +224,12 @@ export const PREFS_FILE = join(CCMUX_DIR, "ccmux.json");
 export const STATE_FILE = join(CCMUX_DIR, "state.json");
 export const MARKERS_DIR = join(CCMUX_DIR, "session-pids");
 
-const CCMUX_PANE_PREFIX = "ccmux-";
+/**
+ * Display only. To tell whether a pane is ccmux's own, use `parsePaneRole`
+ * (`pane-role.ts`), never the title.
+ */
 export const SIDEBAR_PANE_TITLE = "ccmux-sidebar";
 export const PICKER_PANE_TITLE = "ccmux-picker";
-
-export function isCcmuxPane(paneTitle: string | null): boolean {
-  return paneTitle?.startsWith(CCMUX_PANE_PREFIX) ?? false;
-}
 
 // Re-reads `CCMUX_HOME` at call time rather than reusing the import-frozen
 // `CCMUX_DIR`, so the lifecycle/stop tests can redirect the pid file to a temp

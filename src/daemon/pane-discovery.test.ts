@@ -109,6 +109,44 @@ describe("scanTmuxPanesOrThrow", () => {
       windowId: "@12",
     });
   });
+
+  // Any title used to be enough, `ccmux-` prefix and all, so an editor in a
+  // pane titled `ccmux-notes` let its worktree be pruned (issue #305).
+  it("takes a pane's ccmux role from the role fields, never its title", async () => {
+    const line = (paneId: string, title: string, ...role: string[]) =>
+      [
+        paneId,
+        "4242",
+        "work",
+        "1",
+        "0",
+        "/dev/ttys001",
+        "1700000000",
+        "1700000100",
+        title,
+        "nvim",
+        "/repo",
+        "@12",
+        ...role,
+      ].join(PANE_FIELD_SEP);
+    withTmuxResult({
+      exitCode: 0,
+      stdout: [
+        line("%1", "ccmux-notes", "", "4242", "nvim"),
+        line("%2", "ccmux-sidebar", "", "4242", ""),
+        line("%3", "renamed", `sidebar:${process.pid}:4242`, "4242", ""),
+        line("%4", "x", "", "4242", '"ccmux picker --persistent"'),
+      ].join("\n"),
+    });
+
+    const { panes } = await scanTmuxPanesOrThrow();
+    expect(panes.map((pane) => pane.ccmuxRole)).toEqual([
+      null,
+      null,
+      "sidebar",
+      "picker",
+    ]);
+  });
 });
 
 describe("findPaneHostingPid", () => {

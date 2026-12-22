@@ -1,8 +1,9 @@
 import { expect, it } from "bun:test";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { sessionAutoOpenHookCommand } from "./sidebar";
+import { SIDEBAR_PANE_CONDITION } from "../lib/pane-role";
 import { tmuxArgvFor } from "../lib/tmux-exec";
 
 const tmuxBinary = Bun.which("tmux");
@@ -23,8 +24,9 @@ it.skipIf(!tmuxBinary)("auto-opens sidebars in new sessions and windows until to
   writeFileSync(
     join(bin, "ccmux"),
     `#!${process.execPath}
+import { claimOwnPane } from ${JSON.stringify(join(root, "src/lib/pane-role.ts"))};
 import { tmuxArgv } from ${JSON.stringify(join(root, "src/lib/tmux-exec.ts"))};
-Bun.spawnSync(tmuxArgv("select-pane", "-t", process.env.TMUX_PANE, "-T", "ccmux-sidebar"));
+await claimOwnPane("sidebar");
 const window = Bun.spawnSync(tmuxArgv("display-message", "-p", "-t", process.env.TMUX_PANE, "#{window_id}")).stdout.toString().trim();
 Bun.spawnSync(tmuxArgv("wait-for", "-S", "sidebar-ready-" + window));
 Bun.spawnSync(tmuxArgv("wait-for", "sidebar-exit"));
@@ -103,6 +105,133 @@ Bun.spawnSync(tmuxArgv("wait-for", "sidebar-exit"));
     expect(tmux("list-panes", "-t", "disabled:", "-F", "#{pane_id}").split("\n")).toHaveLength(1);
     const disabledWindow = tmux("new-window", "-d", "-t", "disabled:", "-P", "-F", "#{window_id}", "sleep 60");
     expect(tmux("list-panes", "-t", disabledWindow, "-F", "#{pane_id}").split("\n")).toHaveLength(1);
+  } finally {
+    Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+// Issue #305: the toggle used to find sidebars by pane title alone.
+it.skipIf(!tmuxBinary)("toggles off exactly its own sidebars, whatever the panes are titled", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ccmux-sidebar-"));
+  const socket = `/tmp/ccmux-sidebar-${crypto.randomUUID()}`;
+  const bin = join(home, "bin");
+  const env = {
+    ...process.env,
+    CCMUX_HOME: home,
+    CCMUX_TMUX_SOCKET: socket,
+    TMUX: `${socket},0,0`,
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "ccmux"),
+    `#!${process.execPath}
+import { claimOwnPane } from ${JSON.stringify(join(root, "src/lib/pane-role.ts"))};
+process.on("SIGTERM", () => process.exit(0));
+await claimOwnPane("sidebar");
+if (process.env.CLAIMED) await Bun.write(process.env.CLAIMED, "");
+await Bun.sleep(60000);
+`,
+    { mode: 0o755 },
+  );
+
+  function tmux(...args: string[]): string {
+    const result = Bun.spawnSync(
+      tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, ...args),
+      { env },
+    );
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  }
+  function toggle(): void {
+    const result = Bun.spawnSync(
+      [process.execPath, "src/index.ts", "sidebar", "--toggle"],
+      { cwd: root, env },
+    );
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  }
+  const newWindow = (command: string): string =>
+    tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "main:", command);
+  const role = (pane: string): string =>
+    tmux("display-message", "-p", "-t", pane, "#{@ccmux_role}");
+  const panes = (): string[] =>
+    tmux("list-panes", "-a", "-F", "#{pane_id}").split("\n").sort();
+  async function waitFor(what: string, done: () => boolean): Promise<void> {
+    for (let i = 0; i < 100; i++) {
+      if (done()) return;
+      await Bun.sleep(50);
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  }
+
+  try {
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "main", "-x", "160", "-y", "40", "sleep 60");
+    tmux("set-option", "-g", "default-shell", "/bin/sh");
+    const ordinary = [tmux("list-panes", "-a", "-F", "#{pane_id}")];
+
+    // An ordinary pane with the sidebar's title.
+    const titled = newWindow("sleep 60");
+    tmux("select-pane", "-t", titled, "-T", "ccmux-sidebar");
+    ordinary.push(titled);
+
+    // A shell whose hand-run sidebar was killed before it could clean up.
+    const shell = newWindow("/bin/sh");
+    tmux("send-keys", "-t", shell, "ccmux sidebar", "Enter");
+    await waitFor("the hand-run sidebar", () => role(shell) !== "");
+    process.kill(Number(role(shell).split(":")[1]), "SIGKILL");
+    expect(role(shell)).not.toBe("");
+    ordinary.push(shell);
+
+    // A shell whose hand-run sidebar exited normally: the marker is cleared.
+    const quit = newWindow("/bin/sh");
+    tmux("send-keys", "-t", quit, "ccmux sidebar", "Enter");
+    await waitFor("the sidebar to quit", () => role(quit) !== "");
+    process.kill(Number(role(quit).split(":")[1]), "SIGTERM");
+    await waitFor("its marker to clear", () => role(quit) === "");
+    ordinary.push(quit);
+
+    // A sidebar in a terminal nested in a pane inherits that pane's TMUX_PANE.
+    const nested = newWindow("/bin/sh");
+    const claimed = join(home, "claimed");
+    tmux("send-keys", "-t", nested, `TMUX_PANE=${titled} CLAIMED=${claimed} ccmux sidebar`, "Enter");
+    await waitFor("the nested sidebar", () => existsSync(claimed));
+    expect(role(titled)).toBe("");
+    ordinary.push(nested);
+
+    // A sidebar pane respawned as something else. Its marker is still there.
+    const respawned = newWindow("ccmux sidebar");
+    await waitFor("the respawned sidebar", () => role(respawned) !== "");
+    const marker = role(respawned);
+    tmux("respawn-pane", "-k", "-t", respawned, "sleep 60");
+    tmux("set-option", "-p", "-t", respawned, "@ccmux_role", marker);
+    ordinary.push(respawned);
+
+    // A sidebar typed into a shell: only its marker identifies it.
+    const handRun = tmux("split-window", "-d", "-h", "-P", "-F", "#{pane_id}", "-t", ordinary[0], "/bin/sh");
+    tmux("send-keys", "-t", handRun, "ccmux sidebar", "Enter");
+    await waitFor("the second hand-run sidebar", () => role(handRun) !== "");
+    tmux("select-pane", "-t", handRun, "-T", "notes");
+
+    toggle();
+    const spawned = panes().filter((pane) => ![...ordinary, handRun].includes(pane));
+    // One each for the windows without a sidebar; none beside the renamed one.
+    expect(spawned).toHaveLength(ordinary.length - 1);
+    await waitFor("the spawned sidebars", () => spawned.every((pane) => role(pane) !== ""));
+    tmux("select-pane", "-t", spawned[0], "-T", "notes");
+    // As opened by a build without the option: only its start command is left.
+    tmux("set-option", "-p", "-u", "-t", spawned[1], "@ccmux_role");
+
+    // The resize hook's own test agrees, except on the killed sidebar's shell:
+    // it cannot see that a process is gone.
+    const hookMatches = panes().filter(
+      (pane) => tmux("display-message", "-p", "-t", pane, `#{?${SIDEBAR_PANE_CONDITION},1,0}`) === "1",
+    );
+    expect(hookMatches).toEqual([...spawned, handRun, shell].sort());
+
+    toggle();
+    expect(panes()).toEqual(ordinary.sort());
+    expect(tmux("show-hooks", "-g")).not.toContain("ccmux sidebar");
   } finally {
     Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
     rmSync(home, { recursive: true, force: true });
@@ -205,6 +334,14 @@ it.skipIf(!tmuxBinary)("re-arms the resize hook when a mixed-version upgrade orp
     tmux("set-hook", "-g", "after-new-session[99]", "split-window -fhbd 'sleep 60 && exec ccmux sidebar'");
     repair(30);
     expect(resizeHookBody()).toContain("-x 30");
+
+    // A body from before `@ccmux_role` misses a renamed sidebar: replaced.
+    tmux("set-hook", "-g", "window-resized[99]", "run-shell -C '#{P:#{?#{==:#{pane_title},ccmux-sidebar},resize-pane -t #{pane_id} -x 40 ; ,}}'");
+    expect(resizeHookBody()).not.toContain("@ccmux_role");
+    repair(30);
+    expect(resizeHookBody()).toContain("@ccmux_role");
+    // The other sidebars were opened at the old hook's width.
+    expect(resizeHookBody()).toContain("-x 40");
   } finally {
     Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
     rmSync(home, { recursive: true, force: true });

@@ -1,4 +1,5 @@
-import { getDaemonUrl, isCcmuxPane } from "../../lib/config";
+import { getDaemonUrl } from "../../lib/config";
+import { PANE_ROLE_FIELDS, parsePaneRole } from "../../lib/pane-role";
 import { PANE_FIELD_SEP } from "../../lib/tmux-format";
 import { tmuxArgv, tmuxShellPrefix } from "../../lib/tmux-exec";
 import {
@@ -90,15 +91,14 @@ function resetPaneStyle(paneId: string): void {
 }
 
 /**
- * Pure check over `list-panes -F "#{pane_id}<sep>#{pane_title}"` output:
+ * Pure check over `list-panes -F "#{pane_id}<sep>PANE_ROLE_FIELDS"` output:
  * true only when the window holds at least two non-ccmux panes.
  */
 export function hasMultipleMainPanesInList(output: string): boolean {
   let mainPanes = 0;
   for (const line of output.split("\n")) {
-    if (!line) continue;
-    const [id, title = ""] = line.split(PANE_FIELD_SEP);
-    if (id && !isCcmuxPane(title)) {
+    const [id, ...roleFields] = line.split(PANE_FIELD_SEP);
+    if (id.startsWith("%") && !parsePaneRole(roleFields)) {
       mainPanes++;
       if (mainPanes >= 2) return true;
     }
@@ -114,7 +114,7 @@ async function hasMultipleMainPanes(paneId: string): Promise<boolean> {
         "-t",
         paneId,
         "-F",
-        ["#{pane_id}", "#{pane_title}"].join(PANE_FIELD_SEP),
+        ["#{pane_id}", ...PANE_ROLE_FIELDS].join(PANE_FIELD_SEP),
       ),
       { stdout: "pipe", stderr: "ignore" },
     );
@@ -519,13 +519,13 @@ export function notifyActivePane(paneId: string): Promise<void> {
 
 /**
  * Pick the pane a TUI surface was launched over, from
- * "#{pane_id}<sep>#{pane_title}<sep>#{pane_active}" lines for its window.
+ * "#{pane_id}<sep>#{pane_active}<sep>PANE_ROLE_FIELDS" lines for its window.
  *
- * ccmux's own titled surfaces (`ccmux-sidebar`, a persistent
- * `ccmux-picker`) are always excluded: asking one of those to split "the
- * current pane" would halve the 30-column rail or the board itself.
+ * ccmux's own surfaces (a sidebar, a persistent picker) are always excluded:
+ * asking one of those to split "the current pane" would halve the 30-column
+ * rail or the board itself.
  *
- * `excludeSelf` covers the UNTITLED case, and it is surface-dependent, not
+ * `excludeSelf` covers the UNMARKED case, and it is surface-dependent, not
  * a constant. A sidebar persists, so its own pane must never be the target.
  * An inline one-shot picker is the opposite: it vacates its pane the moment
  * it spawns, so its pane is exactly where the user is and exactly where the
@@ -546,11 +546,10 @@ export function parseLaunchPane(
   let first: string | null = null;
 
   for (const line of output.split("\n")) {
-    if (!line) continue;
-    const [paneId, title, isActive] = line.split(PANE_FIELD_SEP);
-    if (!paneId) continue;
+    const [paneId, isActive, ...roleFields] = line.split(PANE_FIELD_SEP);
+    if (!paneId.startsWith("%")) continue;
     if (options.excludeSelf && paneId === selfPane) continue;
-    if (isCcmuxPane(title ?? null)) continue;
+    if (parsePaneRole(roleFields)) continue;
     if (first === null) first = paneId;
     if (isActive === "1") active = paneId;
   }
@@ -585,7 +584,9 @@ export async function resolveLaunchPane(
         // client's current window is exactly what it is drawn over.
         ...(selfPane ? ["-t", selfPane] : []),
         "-F",
-        ["#{pane_id}", "#{pane_title}", "#{pane_active}"].join(PANE_FIELD_SEP),
+        ["#{pane_id}", "#{pane_active}", ...PANE_ROLE_FIELDS].join(
+          PANE_FIELD_SEP,
+        ),
       ),
       { stdout: "pipe", stderr: "ignore" },
     );

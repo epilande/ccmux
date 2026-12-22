@@ -2416,9 +2416,9 @@ describe("DaemonServer", () => {
     });
 
     it("should skip ccmux-owned panes (sidebar, picker)", async () => {
-      for (const title of ["ccmux-sidebar", "ccmux-picker"]) {
+      for (const ccmuxRole of ["sidebar", "picker"] as const) {
         const paneCache = new Map<string, TmuxPane>();
-        paneCache.set("%5", fakePane({ paneId: "%5", paneTitle: title }));
+        paneCache.set("%5", fakePane({ paneId: "%5", ccmuxRole }));
         const { internals } = createServer(undefined, paneCache);
 
         const response = await postActivePane(internals, "%5");
@@ -2429,7 +2429,21 @@ describe("DaemonServer", () => {
 
         expect(data.success).toBe(true);
         expect(data.sessionId).toBeNull();
+        expect(internals.lastActivePaneId).not.toBe("%5");
       }
+    });
+
+    it("should track a pane that only has a ccmux title", async () => {
+      const paneCache = new Map<string, TmuxPane>();
+      paneCache.set(
+        "%5",
+        fakePane({ paneId: "%5", paneTitle: "ccmux-notes", ccmuxRole: null }),
+      );
+      const { internals } = createServer(undefined, paneCache);
+
+      await postActivePane(internals, "%5");
+
+      expect(internals.lastActivePaneId).toBe("%5");
     });
 
     it("should dedup consecutive identical pane IDs", async () => {

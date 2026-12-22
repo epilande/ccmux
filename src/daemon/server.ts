@@ -7,7 +7,6 @@ import {
   HEARTBEAT_INTERVAL_MS,
   MAX_SEND_PASTE_CHARS,
   MAX_SEND_TEXT_CHARS,
-  isCcmuxPane,
   PREFS_FILE,
   resolvedHomeDir,
 } from "../lib/config";
@@ -3362,8 +3361,7 @@ export class DaemonServer {
     }
 
     // Skip broadcasting if the focused pane belongs to ccmux (sidebar, picker, etc.)
-    const paneInfo = this.getPaneCache().get(paneId);
-    if (isCcmuxPane(paneInfo?.paneTitle ?? null)) {
+    if (this.getPaneCache().get(paneId)?.ccmuxRole) {
       return Response.json({ success: true, sessionId: null }, { headers });
     }
 
