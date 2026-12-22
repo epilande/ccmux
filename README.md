@@ -484,10 +484,7 @@ checkout need no exclusion and leave the file untouched.
 spawns the agent into a worktree checked out on the PR's **own branch**, set
 up to track it the way `gh pr checkout` would, including a fork PR, whose
 branch is pointed at the fork's clone URL so `git push` updates the PR instead
-of failing. A fork PR checked out as `<owner>/<head>` (see below) is the
-exception: its local name differs from the PR's, so git's default settings
-refuse a plain `git push`, and `ccmux spawn` prints the command that updates the
-PR. By default the worktree's logical name is `pr-<n>-<head-ref>`, which
+of failing. By default its logical name is `pr-<n>-<head-ref>`, which
 deliberately never collides with the `pr-<n>` directories Claude Code creates
 for its own fetch-only PR checkouts. `worktree.path` controls only the
 directory; it does not change the PR branch, and the tmux window uses the
@@ -512,10 +509,11 @@ both already point at it, so a fork PR cannot ride in on a name collision with
 one of your origin-tracking branches). The remote is compared as a repository,
 not as text, so a branch you set up yourself with `git remote add fork <url>`
 and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A fork
-PR whose head name is held by a branch that is not the PR's (in any case), or
-is your default branch or the branch the PR targets, is checked out as
-`<owner>/<head>` instead, and refused only when that is taken too. A same-repo
-PR's branch that is already checked out is opened either way, but its tracking
+PR is refused, with nothing changed, when its head name is your default branch
+or the branch the PR targets, starts with a remote's name (`origin/main`), or
+is held by a local branch that is not the PR's, checked out or not, all in any
+case. Check such a PR out by hand with `gh pr checkout <n> --branch <name>`.
+A same-repo PR's branch that is already checked out is opened either way, but its tracking
 config is left alone unless it already points at the PR. A local branch that
 _is_ the PR is fast-forwarded, never force-updated. If it has
 diverged, ccmux leaves it alone and says so.
