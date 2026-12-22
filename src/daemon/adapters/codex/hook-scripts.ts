@@ -22,7 +22,12 @@
  *   `.transcript_path`, `.tool_name`, `.tool_input.command`.
  */
 
-/** SessionStart: writes the PID marker. */
+/**
+ * SessionStart: writes the PID marker, with no `state`. Codex fires this as a
+ * turn begins (or mid-turn, on compaction), so an `idle` here would hide the
+ * turn it opened. The log owns the status until the next `Stop` or
+ * `PermissionRequest`.
+ */
 export function renderSessionStartScript(markersDir: string): string {
   return `#!/bin/bash
 # ccmux Codex SessionStart hook. Writes PID marker so the daemon can bind
@@ -36,8 +41,7 @@ INPUT=$(cat)
 # @sh so eval is injection-safe even on hostile values.
 eval "$(printf '%s' "$INPUT" | jq -r '
   @sh "SESSION_ID=\\(.session_id // "")",
-  @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")",
-  @sh "SESSION_SOURCE=\\(.source // "")"
+  @sh "TRANSCRIPT_PATH=\\(.transcript_path // "")"
 ' 2>/dev/null)"
 [ -n "$SESSION_ID" ] || exit 0
 
@@ -45,20 +49,12 @@ CODEX_TTY=$(ps -p $PPID -o tty= 2>/dev/null | tr -d ' ')
 CODEX_TTY=\${CODEX_TTY:-unknown}
 
 MARKER_FILE="$MARKERS_DIR/codex-$SESSION_ID.json"
-if [ "$SESSION_SOURCE" = "compact" ] && [ -f "$MARKER_FILE" ] &&
-  jq -e --argjson pid "$PPID" --arg tty "$CODEX_TTY" \\
-    '.pid == $pid and .tty == $tty' "$MARKER_FILE" >/dev/null 2>&1; then
-  exit 0
-fi
-
 jq -nc \\
   --arg pid "$PPID" \\
   --arg tty "$CODEX_TTY" \\
   --arg session_id "$SESSION_ID" \\
   --arg transcript_path "$TRANSCRIPT_PATH" \\
-  --arg source "$SESSION_SOURCE" \\
-  '{agent_type: "codex", pid: ($pid|tonumber), tty: $tty, session_id: $session_id, transcript_path: (if $transcript_path == "" then null else $transcript_path end), timestamp: now}
-    + (if $source == "compact" then {} else {state: "idle", state_timestamp: now} end)' \\
+  '{agent_type: "codex", pid: ($pid|tonumber), tty: $tty, session_id: $session_id, transcript_path: (if $transcript_path == "" then null else $transcript_path end), timestamp: now}' \\
   > "$MARKER_FILE.tmp" 2>/dev/null && mv "$MARKER_FILE.tmp" "$MARKER_FILE" 2>/dev/null
 
 exit 0

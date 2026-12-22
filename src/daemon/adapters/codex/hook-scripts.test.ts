@@ -55,10 +55,9 @@ describe("codex hook script templates", () => {
       expect(script).toContain(`mv "$MARKER_FILE.tmp" "$MARKER_FILE"`);
     });
 
-    it("records agent_type codex and initial idle state", () => {
+    it("records agent_type codex", () => {
       const script = renderSessionStartScript(markersDir);
       expect(script).toContain(`agent_type: "codex"`);
-      expect(script).toContain(`state: "idle"`);
     });
   });
 
@@ -172,49 +171,48 @@ describe("codex hook script execution (requires bash + jq)", () => {
       const marker = JSON.parse(readFileSync(markerFile, "utf-8"));
       expect(marker.agent_type).toBe("codex");
       expect(marker.session_id).toBe("0199c7dd-ff41-79c0-8270-d030bb51cd90");
-      expect(marker.state).toBe("idle");
       expect(marker.transcript_path).toBe("/tmp/rollout.jsonl");
       expect(typeof marker.pid).toBe("number");
       expect(typeof marker.timestamp).toBe("number");
     });
 
-    it("keeps the existing marker state when an active session compacts", async () => {
-      writeScript(renderSessionStartScript(markersDir));
-      const session_id = "abc";
-      await runScript(scriptPath, JSON.stringify({ session_id, source: "startup" }));
-      const markerFile = join(markersDir, "codex-abc.json");
-      const marker = {
-        ...JSON.parse(readFileSync(markerFile, "utf-8")),
-        state: "waiting_permission",
-        pending_tool: "Bash",
-      };
-      writeFileSync(markerFile, JSON.stringify(marker));
+    it.each(["startup", "resume", "clear", "compact", "fork"])(
+      "records the binding without a state on %s",
+      async (source) => {
+        writeScript(renderSessionStartScript(markersDir));
+        const markerFile = join(markersDir, "codex-abc.json");
+        // Left by an earlier turn of the same session.
+        writeFileSync(
+          markerFile,
+          JSON.stringify({
+            agent_type: "codex",
+            pid: 1,
+            session_id: "abc",
+            state: "waiting_permission",
+            state_timestamp: 1,
+            pending_tool: "Bash",
+            timestamp: 1,
+          }),
+        );
 
-      const result = await runScript(
-        scriptPath,
-        JSON.stringify({ session_id, source: "compact" }),
-      );
+        const result = await runScript(
+          scriptPath,
+          JSON.stringify({
+            session_id: "abc",
+            transcript_path: "/tmp/rollout.jsonl",
+            source,
+          }),
+        );
 
-      expect(result.exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(markerFile, "utf-8"))).toEqual(marker);
-    });
-
-    it("uses compaction as binding evidence without marking the session idle", async () => {
-      writeScript(renderSessionStartScript(markersDir));
-      const input = {
-        session_id: "abc",
-        transcript_path: "/tmp/rollout.jsonl",
-        source: "compact",
-      };
-      const result = await runScript(scriptPath, JSON.stringify(input));
-      expect(result.exitCode).toBe(0);
-      const marker = JSON.parse(
-        readFileSync(join(markersDir, "codex-abc.json"), "utf-8"),
-      );
-      expect(marker.transcript_path).toBe(input.transcript_path);
-      expect(marker.state).toBeUndefined();
-      expect(marker.state_timestamp).toBeUndefined();
-    });
+        expect(result.exitCode).toBe(0);
+        const marker = JSON.parse(readFileSync(markerFile, "utf-8"));
+        expect(marker.transcript_path).toBe("/tmp/rollout.jsonl");
+        expect(marker.pid).not.toBe(1);
+        expect(marker).not.toHaveProperty("state");
+        expect(marker).not.toHaveProperty("state_timestamp");
+        expect(marker).not.toHaveProperty("pending_tool");
+      },
+    );
 
     it("stores null transcript_path when the field is absent", async () => {
       writeScript(renderSessionStartScript(markersDir));
