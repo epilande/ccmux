@@ -4064,6 +4064,29 @@ describe("collectPaneTrackedSources (wiring)", () => {
       expect(sources.map((s) => s.name).sort()).toEqual(["log", "marker"]);
     });
 
+    // What Codex's SessionStart writes as the first turn begins.
+    it.each([
+      ["working while its log is fresh", FRESH_MTIME, "working"],
+      ["idle once its log goes silent", STALE_MTIME, "idle"],
+    ] as const)("marker without a state -> %s", (_name, mtime, expected) => {
+      const marker = makeMarker({
+        agent_type: "codex",
+        state: undefined,
+        state_timestamp: undefined,
+      });
+      const { sources } = collectPaneTrackedSources(
+        makeCollectorDeps({
+          marker,
+          hasLogAdapter: true,
+          now: () => NOW,
+          getLogFileMtime: () => mtime,
+        }),
+        stuckWorkingSession(),
+        null,
+      );
+      expect(evaluateCascade(sources).status).toBe(expected);
+    });
+
     it("matched rule takes the normal upgrade-only path instead of the synthetic source", () => {
       const { sources } = collectPaneTrackedSources(
         makeCollectorDeps({

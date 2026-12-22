@@ -1050,7 +1050,7 @@ export function clearTerminalRuleCache(): void {
  *   flags as suspect (`suspectPermissionUpgrade`, see
  *   `dropsStalePermissionTerminalUpgrade`) is settled here by a capture taken
  *   this tick, because only the caller can capture. When NO rule matched but the
- *   session is markerless and its linked log file has been silent past
+ *   session has no marker state and its linked log file has been silent past
  *   `PANE_IDLE_THRESHOLD_MS`, a synthetic idle baseline stands in so a
  *   frozen log-derived `working` converges instead of deadlocking
  *   (see `collectPaneTrackedSources`).
@@ -1257,7 +1257,7 @@ export function collectPaneTrackedSources(
     }
   } else if (
     !options.captureFailed &&
-    !marker &&
+    !marker?.state &&
     hasLinkedLog &&
     isLinkedLogSilent(deps, session)
   ) {
@@ -1266,9 +1266,10 @@ export function collectPaneTrackedSources(
     // never downgrade it, so a log that stops appending would deadlock. With
     // no rule match (no working/waiting indicator on screen) and a silent
     // log, a fresh idle baseline safely breaks the cascade tie to idle.
-    // Marker-backed sessions are excluded: hooks own their state, not this
-    // synthetic source. So is a failed capture: "no indicator on screen" is
-    // exactly what it cannot show.
+    // A marker that carries a state is excluded: hooks own it, not this
+    // synthetic source. One without (Codex's SessionStart) claims nothing.
+    // Also excluded is a failed capture: "no indicator on screen" is exactly
+    // what it cannot show.
     sources.push({
       name: "terminal",
       timestamp: deps.now(),
