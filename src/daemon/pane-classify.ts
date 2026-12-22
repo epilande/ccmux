@@ -53,6 +53,10 @@ const SHELL_COMMANDS = [
   "sh",
   "dash",
   "ksh",
+  "csh",
+  "tcsh",
+  "ash",
+  "elvish",
   "nu",
   "pwsh",
 ];
