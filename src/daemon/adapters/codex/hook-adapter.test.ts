@@ -122,6 +122,49 @@ describe("CodexHookAdapter", () => {
         lines.some((l) => l.includes("already installed in hooks.json")),
       ).toBe(true);
       expect(lines.some((l) => l.includes("already enabled"))).toBe(true);
+      expect(lines.some((l) => l.includes("already shows the thread"))).toBe(
+        true,
+      );
+    });
+
+    it("adds the thread id to the terminal title when none is configured", async () => {
+      mkdirSync(codexDir, { recursive: true });
+      writeFileSync(codexConfigFile, `model = "o3"\n`);
+
+      const { lines, changed } = await adapter.install();
+
+      expect(changed).toBe(true);
+      const config = Bun.TOML.parse(readConfigFile()) as Record<
+        string,
+        unknown
+      >;
+      expect(config).toEqual({
+        model: "o3",
+        features: { hooks: true },
+        tui: {
+          terminal_title: [
+            "activity",
+            "thread-name",
+            "project-name",
+            "thread-id",
+          ],
+        },
+      });
+      expect(lines.some((l) => l.startsWith("Added the thread id"))).toBe(true);
+    });
+
+    it("leaves a custom terminal title alone and says how to add the id", async () => {
+      mkdirSync(codexDir, { recursive: true });
+      const config = `[features]\nhooks = true\n\n[tui]\nterminal_title = ["model"]\n`;
+      writeFileSync(codexConfigFile, config);
+
+      const { lines } = await adapter.install();
+
+      expect(readConfigFile()).toBe(config);
+      expect(existsSync(`${codexConfigFile}.backup`)).toBe(false);
+      expect(
+        lines.some((l) => l.includes("custom") && l.includes(`"thread-id"`)),
+      ).toBe(true);
     });
 
     it("updates an installed SessionStart hook with the complete matcher", async () => {
@@ -269,9 +312,12 @@ describe("CodexHookAdapter", () => {
       );
     });
 
-    it("skips the config.toml write when the flag is already set", async () => {
+    it("skips the config.toml write when nothing in it needs to change", async () => {
       mkdirSync(codexDir, { recursive: true });
-      writeFileSync(codexConfigFile, `[features]\ncodex_hooks = true\n`);
+      writeFileSync(
+        codexConfigFile,
+        `[features]\ncodex_hooks = true\n[tui]\nterminal_title = []\n`,
+      );
 
       await adapter.install();
 
@@ -298,13 +344,12 @@ describe("CodexHookAdapter", () => {
       expect(lines.some((l) => l.includes("Removed ccmux entries"))).toBe(true);
     });
 
-    it("leaves config.toml untouched with an advisory note", async () => {
+    it("takes back only its own title line in config.toml, with an advisory note", async () => {
       await adapter.install();
-      const beforeConfig = readConfigFile();
 
       const { lines } = await adapter.uninstall();
 
-      expect(readConfigFile()).toBe(beforeConfig);
+      expect(readConfigFile()).toBe("[features]\nhooks = true\n\n[tui]\n");
       expect(
         lines.some((l) => l.includes("Codex hooks feature flag left as-is")),
       ).toBe(true);

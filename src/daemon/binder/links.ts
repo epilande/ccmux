@@ -3,7 +3,11 @@ import {
   type CodexRolloutCandidate,
 } from "../adapters/codex/link";
 import { assignGroup } from "./assign";
-import type { MarkerLinkSessionSlice, MarkerSlice } from "./types";
+import type {
+  MarkerLinkSessionSlice,
+  MarkerSlice,
+  TitleLinkSessionSlice,
+} from "./types";
 
 /** A pane-tracked codex session eligible for heuristic rollout linking. */
 export interface CodexLinkCandidate {
@@ -58,6 +62,32 @@ export function decideCodexRolloutLinks(
     });
   }
   return links;
+}
+
+/**
+ * Codex title → pane session. The title is the only signal that names the
+ * thread a pane is showing right now, so a session whose title disagrees with
+ * the id it holds moves to the titled thread.
+ *
+ * Two panes can show one thread (both resumed it). Only one row can hold the
+ * id, so the row that already has it keeps it; handing it to the other would
+ * swap the two on every scan.
+ */
+export function decideTitleLinks(
+  sessions: readonly TitleLinkSessionSlice[],
+): { sessionId: string; threadId: string }[] {
+  const taken = new Set<string>();
+  const moved: { sessionId: string; threadId: string }[] = [];
+  for (const { sessionId, nativeSessionId, titleThreadId } of sessions) {
+    if (titleThreadId === null) continue;
+    if (nativeSessionId?.startsWith(titleThreadId)) taken.add(titleThreadId);
+    else moved.push({ sessionId, threadId: titleThreadId });
+  }
+  return moved.filter(({ threadId }) => {
+    if (taken.has(threadId)) return false;
+    taken.add(threadId);
+    return true;
+  });
 }
 
 /** Freshness key for picking a pane's representative marker. */

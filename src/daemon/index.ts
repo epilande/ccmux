@@ -21,10 +21,13 @@ import {
   decideMigrationBindings,
   decideCodexRolloutLinks,
   decideMarkerLinks,
+  decideTitleLinks,
   pairProcsWithPanes,
   resolveExistingLogPath,
   type CodexLinkCandidate,
 } from "./binder";
+import type { CodexRolloutCandidate } from "./adapters/codex/link";
+import { codexTitleThreadId } from "./adapters/codex/title";
 import { SessionManager } from "./sessions";
 import { ClaudeBackgroundSource } from "./sources/claude-background";
 import { LogWatcher } from "./watcher";
@@ -33,7 +36,7 @@ import { createBuiltinHookAdapters } from "./adapters";
 import { describeJqProblems } from "./adapters/jq-requirement";
 import { CodexLogAdapter } from "./adapters/codex/log-adapter";
 import { CopilotLogAdapter } from "./adapters/copilot/log-adapter";
-import type { LogAdapter, SessionMetadata } from "./log-adapter";
+import type { LogAdapter } from "./log-adapter";
 import { DaemonServer } from "./server";
 import { HookManager } from "./hook-manager";
 import type { AgentDef } from "../lib/agents";
@@ -1122,6 +1125,10 @@ export class Daemon {
       .filter((s) => s.agentType === "codex" && s.trackingMode === "pane");
     if (codexSessions.length === 0) return;
 
+    // The pane's title outranks both passes below: it names the thread on
+    // screen, where markers only list the threads this pane has run.
+    const titled = await this.linkCodexTitles(codexSessions, panes);
+
     // Marker-backed ownership re-derivation: verifies every
     // codex session's native id against its own pane's markers and
     // re-dispatches `onMarkerAdded` when a session is unlinked OR holds an
@@ -1130,7 +1137,7 @@ export class Daemon {
     // written before the first process scan created the session). The
     // adapter's enrichment path is idempotent, so re-running it is cheap.
     await this.reconcileCodexMarkerLinks(
-      codexSessions,
+      codexSessions.filter((s) => !titled.has(s.id)),
       panes,
       processStartTimeByPid,
     );
@@ -1159,28 +1166,101 @@ export class Daemon {
 
     const links = decideCodexRolloutLinks(candidates, rollouts);
     for (const { sessionId, rollout } of links) {
-      // On a native-id conflict this rollout's id already belongs to another
-      // session; skip the log/enrichment below or both sessions converge onto
-      // one transcript (a "noop" re-fire still proceeds).
-      if (
-        this.sessionManager.setNativeSessionId(
-          sessionId,
-          rollout.metadata.nativeSessionId,
-        ) === "conflict"
-      ) {
-        continue;
-      }
-      this.sessionManager.setLogPath(sessionId, rollout.path);
-      const enrichment: Partial<SessionState> = {};
-      if (rollout.metadata.version)
-        enrichment.version = rollout.metadata.version;
-      if (rollout.metadata.gitBranch)
-        enrichment.gitBranch = rollout.metadata.gitBranch;
-      if (Object.keys(enrichment).length > 0) {
-        this.sessionManager.updateSession(sessionId, enrichment);
-      }
-      await this.codexWatcher.processPath(rollout.path);
+      await this.linkCodexRollout(sessionId, rollout);
     }
+  }
+
+  /**
+   * Move each Codex session onto the thread its pane's title names (the
+   * `thread-id` item `ccmux setup` adds), so the row follows `/new`, `/fork`
+   * and `/resume`. Under Codex's shared app-server no marker can do this: the
+   * hooks run outside the pane.
+   *
+   * Returns the sessions the title has settled, for the marker pass to leave
+   * alone. That includes a linked session whose titled thread has no rollout
+   * yet (`/new` before its first message): it waits on its old thread, and a
+   * marker from another of the pane's threads must not move it meanwhile.
+   */
+  private async linkCodexTitles(
+    sessions: readonly Session[],
+    panes: readonly TmuxPane[],
+  ): Promise<Set<string>> {
+    const titleByPane = new Map(
+      panes.map((p) => [p.paneId, codexTitleThreadId(p.paneTitle)]),
+    );
+    const slices = sessions.map((s) => ({
+      sessionId: s.id,
+      nativeSessionId: s.nativeSessionId ?? null,
+      titleThreadId: (s.tmuxPane && titleByPane.get(s.tmuxPane)) || null,
+    }));
+    for (const { sessionId, threadId } of decideTitleLinks(slices)) {
+      const rollout = await this.findCodexRollout(threadId);
+      if (rollout) {
+        await this.linkCodexRollout(sessionId, rollout, { reclaim: true });
+      }
+    }
+    return new Set(
+      slices
+        .filter(
+          (s) =>
+            s.titleThreadId !== null &&
+            this.sessionManager.getSession(s.sessionId)?.nativeSessionId,
+        )
+        .map((s) => s.sessionId),
+    );
+  }
+
+  /**
+   * The rollout of the thread whose id starts with `threadId`. Null when it
+   * isn't on disk yet, or is a subagent's, which Codex can also put on screen
+   * but which isn't the pane's own conversation.
+   */
+  private async findCodexRollout(
+    threadId: string,
+  ): Promise<CodexRolloutCandidate | null> {
+    const cwd = this.codexAdapter.logDirGlob;
+    if (!existsSync(cwd)) return null;
+    const glob = new Bun.Glob(`**/rollout-*-${threadId}*.jsonl`);
+    try {
+      for await (const path of glob.scan({ cwd, absolute: true })) {
+        const firstLine = await readFirstLine(path);
+        const metadata =
+          firstLine && this.codexAdapter.parseSessionMetadata(firstLine);
+        if (metadata) return { path, metadata };
+      }
+    } catch {
+      // An unreadable tree reads as no rollout; the next scan retries.
+    }
+    return null;
+  }
+
+  /** Point a Codex session at a rollout and load its state from it. */
+  private async linkCodexRollout(
+    sessionId: string,
+    rollout: CodexRolloutCandidate,
+    options: { reclaim?: boolean } = {},
+  ): Promise<void> {
+    // On a native-id conflict this rollout's id already belongs to another
+    // session; skip the log/enrichment below or both sessions converge onto
+    // one transcript (a "noop" re-fire still proceeds).
+    if (
+      this.sessionManager.setNativeSessionId(
+        sessionId,
+        rollout.metadata.nativeSessionId,
+        options,
+      ) === "conflict"
+    ) {
+      return;
+    }
+    this.sessionManager.setLogPath(sessionId, rollout.path);
+    const enrichment: Partial<SessionState> = {};
+    if (rollout.metadata.version) enrichment.version = rollout.metadata.version;
+    if (rollout.metadata.gitBranch)
+      enrichment.gitBranch = rollout.metadata.gitBranch;
+    if (Object.keys(enrichment).length > 0) {
+      this.sessionManager.updateSession(sessionId, enrichment);
+    }
+    await this.codexWatcher.processPath(rollout.path);
   }
 
   /**
@@ -1433,9 +1513,7 @@ export class Daemon {
    * Cap keeps the per-scan globbing bounded under noisy `~/.codex/sessions/`
    * histories.
    */
-  private async scanCodexRollouts(): Promise<
-    { path: string; metadata: SessionMetadata }[]
-  > {
+  private async scanCodexRollouts(): Promise<CodexRolloutCandidate[]> {
     const sessionsDir = this.codexAdapter.logDirGlob;
     if (!existsSync(sessionsDir)) return [];
 
@@ -1470,9 +1548,7 @@ export class Daemon {
       }),
     );
 
-    return results.filter(
-      (r): r is { path: string; metadata: SessionMetadata } => r !== null,
-    );
+    return results.filter((r): r is CodexRolloutCandidate => r !== null);
   }
 
   /**

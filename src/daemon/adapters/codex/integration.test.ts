@@ -173,6 +173,44 @@ describe("Codex LogWatcher integration", () => {
     expect(final.lastActivityAt).toBe("2026-04-17T12:00:05Z");
   });
 
+  it("drops a queued read of a rollout its session has moved off", async () => {
+    // A thread left by `/new` can still be running, so its last append is
+    // often queued when the row moves to the new thread.
+    const manager = new SessionManager();
+    const watcher = new LogWatcher(new CodexLogAdapter(), manager);
+    const internals = watcher as unknown as WatcherInternals;
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%6",
+      cwd: "/Users/test/proj",
+      pid: 8888,
+    });
+    const dir = newTempDir();
+    const oldPath = rolloutPath(dir);
+    const newPath = rolloutPath(dir, WORKING_MARKER_NATIVE_ID);
+    writeFileSync(oldPath, jsonl(sessionMeta()));
+    writeFileSync(newPath, jsonl(sessionMeta()));
+    manager.setNativeSessionId(session.id, NATIVE_ID);
+    manager.setLogPath(session.id, oldPath);
+    await watcher.processPath(oldPath);
+
+    appendFileSync(
+      oldPath,
+      jsonl(eventMsg("2026-04-17T12:00:05Z", { type: "task_started" })),
+    );
+    internals.handleChange(oldPath);
+    manager.setNativeSessionId(session.id, WORKING_MARKER_NATIVE_ID);
+    manager.setLogPath(session.id, newPath);
+    await watcher.processPath(newPath);
+
+    const deadline = Date.now() + 2000;
+    while (internals.debounceTimers.size > 0 && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+    await Bun.sleep(50);
+    expect(manager.getSession(session.id)?.status).toBe("idle");
+  });
+
   it("settles to idle on the one-shot link read when the turn already completed", async () => {
     // A fast turn can finish before `linkCodexSessions` discovers the
     // rollout. The link's one-shot `processPath` read is then the ONLY

@@ -189,10 +189,22 @@ export class LogWatcher {
 
     const timer = setTimeout(() => {
       this.debounceTimers.delete(path);
+      if (this.isRelinked(path, sessionId)) return;
       void this.processFile(path, sessionId);
     }, WATCHER_DEBOUNCE_MS);
 
     this.debounceTimers.set(path, timer);
+  }
+
+  /**
+   * Whether a pane-tracked session has moved to another log since this read
+   * was queued. A Codex thread keeps writing after `/new`, and one late read
+   * of it would put the old thread's status on the new one's row.
+   */
+  private isRelinked(path: string, sessionId: string): boolean {
+    if (this.adapter.agentType === "claude") return false;
+    const linked = this.sessionManager.getSession(sessionId)?.logPath;
+    return !!linked && linked !== path;
   }
 
   /**

@@ -311,3 +311,11 @@ export interface MarkerLinkSessionSlice {
   /** Current claim, re-verified against the pane's own markers each scan. */
   nativeSessionId: string | null;
 }
+
+/** Session slice used by the Codex title link pass (see `decideTitleLinks`). */
+export interface TitleLinkSessionSlice {
+  sessionId: string;
+  nativeSessionId: string | null;
+  /** Prefix of the thread id its pane's title shows, or null for none. */
+  titleThreadId: string | null;
+}

@@ -8,6 +8,7 @@ import {
   decideMigrationBindings,
   decideCodexRolloutLinks,
   decideMarkerLinks,
+  decideTitleLinks,
   encodingDriftWarning,
 } from "./index";
 import type {
@@ -1153,7 +1154,7 @@ describe("decideMigrationBindings", () => {
 });
 
 // ---------------------------------------------------------------------------
-// decideCodexRolloutLinks / decideMarkerLinks (ladder 5)
+// decideCodexRolloutLinks / decideTitleLinks / decideMarkerLinks (ladder 5)
 // ---------------------------------------------------------------------------
 
 describe("decideCodexRolloutLinks", () => {
@@ -1201,6 +1202,40 @@ describe("decideCodexRolloutLinks", () => {
       [rollout("r1", "/repo/a", 900_000)],
     );
     expect(links).toEqual([]);
+  });
+});
+
+describe("decideTitleLinks", () => {
+  const slice = (
+    sessionId: string,
+    nativeSessionId: string | null,
+    titleThreadId: string | null,
+  ) => ({ sessionId, nativeSessionId, titleThreadId });
+
+  it("moves a session off a thread its title doesn't name", () => {
+    expect(
+      decideTitleLinks([
+        slice("moved", "aaa-1", "bbb"),
+        slice("unlinked", null, "ccc"),
+        slice("settled", "ddd-1", "ddd"),
+        slice("untitled", "eee-1", null),
+      ]),
+    ).toEqual([
+      { sessionId: "moved", threadId: "bbb" },
+      { sessionId: "unlinked", threadId: "ccc" },
+    ]);
+  });
+
+  it("leaves a thread two panes show with the session that has it", () => {
+    expect(
+      decideTitleLinks([
+        slice("second", "bbb-1", "aaa"),
+        slice("holder", "aaa-1", "aaa"),
+      ]),
+    ).toEqual([]);
+    expect(
+      decideTitleLinks([slice("one", null, "aaa"), slice("two", null, "aaa")]),
+    ).toEqual([{ sessionId: "one", threadId: "aaa" }]);
   });
 });
 

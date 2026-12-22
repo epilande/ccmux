@@ -19,7 +19,13 @@ import {
   renderSessionStartScript,
   renderStopScript,
 } from "./hook-scripts";
-import { ensureCodexHooksEnabled, isCodexHooksEnabled } from "./toml";
+import {
+  addCodexThreadIdTitle,
+  ensureCodexHooksEnabled,
+  isCodexHooksEnabled,
+  removeCodexThreadIdTitle,
+  type CodexTitleEdit,
+} from "./toml";
 import {
   findPaneTrackedSession,
   type HookAdapter,
@@ -34,6 +40,16 @@ const STOP_SCRIPT = "ccmux-stop.sh";
 const PERMISSION_REQUEST_SCRIPT = "ccmux-permission-request.sh";
 
 const HOOK_TIMEOUT_SEC = 1;
+
+const ADD_TITLE_HINT = `To let ccmux follow /new, /fork and /resume, add "thread-id" to [tui].terminal_title in ${CODEX_CONFIG_FILE}`;
+
+/** What `install()` reports for the terminal title. */
+const TITLE_OUTCOME: Record<CodexTitleEdit["kind"], string> = {
+  added: `Added the thread id to Codex's terminal title in ${CODEX_CONFIG_FILE} (restart open Codex sessions to pick it up)`,
+  present: "Codex's terminal title already shows the thread id",
+  custom: `Left your custom Codex terminal title alone. ${ADD_TITLE_HINT}`,
+  unsupported: `Could not edit the Codex terminal title safely. ${ADD_TITLE_HINT}`,
+};
 
 type CodexHookSlot = "SessionStart" | "Stop" | "PermissionRequest";
 
@@ -73,8 +89,12 @@ interface CodexHooksFile {
  * the entry silently because `HooksFile` does not use
  * `#[serde(deny_unknown_fields)]`.
  *
- * `uninstall()` removes the ccmux-owned hooks.json entries and scripts
- * but deliberately leaves the codex hooks feature flag in `config.toml`
+ * It also adds `thread-id` to Codex's terminal title when the user has none
+ * configured, which is what lets the daemon tell which thread a pane shows
+ * (`linkCodexTitles` in `src/daemon/index.ts`).
+ *
+ * `uninstall()` removes the ccmux-owned hooks.json entries, scripts and title
+ * line, but deliberately leaves the codex hooks feature flag in `config.toml`
  * alone (either `[features] codex_hooks` pre-0.124 or `[features] hooks`
  * on 0.124+). The orphan flag is cosmetic (empty handler list = no
  * hooks fire); flipping it off would be a footgun for users who enabled
@@ -156,17 +176,31 @@ export class CodexHookAdapter implements HookAdapter {
     const currentConfig = existsSync(CODEX_CONFIG_FILE)
       ? readFileSync(CODEX_CONFIG_FILE, "utf-8")
       : "";
+    let nextConfig = currentConfig;
+    const configLines: string[] = [];
     if (isCodexHooksEnabled(currentConfig)) {
-      lines.push(`Codex hooks feature already enabled in ${CODEX_CONFIG_FILE}`);
+      configLines.push(
+        `Codex hooks feature already enabled in ${CODEX_CONFIG_FILE}`,
+      );
     } else {
+      nextConfig = ensureCodexHooksEnabled(nextConfig);
+      configLines.push(
+        `Enabled the codex hooks feature in ${CODEX_CONFIG_FILE}`,
+      );
+    }
+    const title = addCodexThreadIdTitle(nextConfig);
+    if (title.kind === "added") nextConfig = title.content;
+    configLines.push(TITLE_OUTCOME[title.kind]);
+
+    if (nextConfig !== currentConfig) {
       if (existsSync(CODEX_CONFIG_FILE)) {
         copyFileSync(CODEX_CONFIG_FILE, `${CODEX_CONFIG_FILE}.backup`);
         lines.push(`Backed up config to ${CODEX_CONFIG_FILE}.backup`);
       }
-      writeFileSync(CODEX_CONFIG_FILE, ensureCodexHooksEnabled(currentConfig));
-      lines.push(`Enabled the codex hooks feature in ${CODEX_CONFIG_FILE}`);
+      writeFileSync(CODEX_CONFIG_FILE, nextConfig);
       changed = true;
     }
+    lines.push(...configLines);
 
     return { lines, changed };
   }
@@ -207,6 +241,18 @@ export class CodexHookAdapter implements HookAdapter {
       if (existsSync(path)) {
         unlinkSync(path);
         lines.push(`Removed ${path}`);
+        changed = true;
+      }
+    }
+
+    if (existsSync(CODEX_CONFIG_FILE)) {
+      const config = readFileSync(CODEX_CONFIG_FILE, "utf-8");
+      const withoutTitle = removeCodexThreadIdTitle(config);
+      if (withoutTitle !== config) {
+        writeFileSync(CODEX_CONFIG_FILE, withoutTitle);
+        lines.push(
+          `Removed the thread id from Codex's terminal title in ${CODEX_CONFIG_FILE}`,
+        );
         changed = true;
       }
     }
