@@ -648,6 +648,7 @@ Checkout proof remains asymmetric: PRs match `headRefOid` to the local tip, neve
 | Marker file shape, cache, cleanup                                                                                                        | `src/daemon/session-markers.ts`                     |
 | Per-agent install + marker handling                                                                                                      | `src/daemon/adapters/<agent>/hook-adapter.ts`       |
 | Adapter factory (single source of truth)                                                                                                 | `src/daemon/adapters/index.ts`                      |
+| jq requirement for the bash hooks: setup refusal, `--status` and daemon warnings                                                         | `src/daemon/adapters/jq-requirement.ts`             |
 | SessionManager (EventEmitter)                                                                                                            | `src/daemon/sessions.ts`                            |
 | HTTP REST + SSE on port 2269                                                                                                             | `src/daemon/server.ts`                              |
 | Whole-session transcript search (`GET /search`)                                                                                          | `src/daemon/transcript-search.ts`                   |
