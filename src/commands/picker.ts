@@ -8,8 +8,7 @@ import {
   type IconStyle,
 } from "../lib/icons";
 import { markStartup } from "../lib/startup-timing";
-import { PICKER_PANE_TITLE } from "../lib/config";
-import { tmuxArgv } from "../lib/tmux-exec";
+import { claimOwnPane } from "../lib/pane-role";
 import { setPinnedTmuxClientTty } from "../lib/tmux-client";
 import { forkableAgentNames } from "../lib/agents";
 
@@ -88,13 +87,8 @@ export function createPickerCommand(): Command {
           prefs.persistent,
         );
 
-        // Tag persistent picker panes so the daemon ignores them for active-pane tracking
-        const selfPane = process.env.TMUX_PANE;
-        if (persistent && selfPane) {
-          Bun.spawn(
-            tmuxArgv("select-pane", "-t", selfPane, "-T", PICKER_PANE_TITLE),
-          );
-        }
+        // Mark persistent picker panes so the daemon ignores them for active-pane tracking
+        if (persistent) void claimOwnPane("picker");
 
         await tui.launchTUI({
           initialPreview: showPreview,

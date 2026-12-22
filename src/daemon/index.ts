@@ -469,9 +469,10 @@ export class Daemon {
     // daemon run that exited mid-invocation (SIGKILL, OOM, crash).
     // Their agents would otherwise keep running and consume the user's
     // subscription quota. Best-effort: errors are swallowed. MUST run
-    // before the server starts serving /invoke: the sweep kills every
-    // ccmux-invoke-* session indiscriminately, so an invocation admitted
-    // in the boot window would be reaped as a false orphan.
+    // before the server starts serving /invoke, so no invocation of ours
+    // is admitted mid-sweep. It also runs before the port binds, so it must
+    // spare the sessions of a live daemon on another port, even when this
+    // start then fails.
     const reaped = await sweepOrphanInvokeSessions();
     if (reaped > 0) {
       console.log(

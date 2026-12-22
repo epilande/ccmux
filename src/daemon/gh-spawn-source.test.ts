@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import {
   branchCheckedOutAt,
+  checkPRBranch,
   configurePRBranch,
   lookupIssue,
   lookupPR,
@@ -439,6 +440,138 @@ describe("branchCheckedOutAt", () => {
   });
 });
 
+describe("checkPRBranch", () => {
+  const forkFix: PRSource = {
+    ...OPEN_PR,
+    isCrossRepository: true,
+    headRemoteUrl: "https://github.com/LiadOz/ccmux.git",
+  };
+  const forkMain: PRSource = { ...forkFix, headRefName: "main" };
+  /** A clone with one remote, whose default is `main`. */
+  const clone: Array<[string, Partial<GitResult>]> = [
+    ["symbolic-ref", { stdout: "origin/main\n" }],
+    ["remote", { stdout: "origin\n" }],
+  ];
+  /** The fork's branch, tracking the fork. */
+  const tracksFork: Array<[string, Partial<GitResult>]> = [
+    ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
+    [
+      "config --get branch.fix/flaky-binder.merge",
+      { stdout: "refs/heads/fix/flaky-binder\n" },
+    ],
+    [
+      "config --get branch.fix/flaky-binder.remote",
+      { stdout: "https://github.com/LiadOz/ccmux.git\n" },
+    ],
+  ];
+
+  async function refusal(pr: PRSource, git: GitRun): Promise<string> {
+    const checked = await checkPRBranch("/repo", pr, git);
+    if (checked.ok) throw new Error("expected a refusal");
+    expect(checked.error).toContain(
+      `gh pr checkout ${pr.number} --branch <name>`,
+    );
+    return checked.error;
+  }
+
+  it("lets a fork create its head name when nothing is called that", async () => {
+    const git = gitAnswering([
+      ...clone,
+      ["rev-parse --verify --quiet refs/heads/", { exitCode: 1 }],
+    ]);
+    const checked = await checkPRBranch("/repo", forkFix, git);
+    expect(checked).toEqual({ ok: true, value: { proven: false } });
+  });
+
+  it("reuses a fork's branch that already tracks the fork", async () => {
+    const git = gitAnswering([...clone, ...tracksFork]);
+    const checked = await checkPRBranch("/repo", forkFix, git);
+    expect(checked).toEqual({ ok: true, value: { proven: true } });
+  });
+
+  // THE BUG: the head name `main` matched the user's own branch, and nothing
+  // downstream asked whether that branch was the PR's. Refused before the
+  // branch is even looked up, so a `main` an older ccmux repointed at the
+  // fork is refused too.
+  it("refuses a fork head named like the default or base branch", async () => {
+    const calls: string[][] = [];
+    const git = gitAnswering(
+      [["symbolic-ref", { stdout: "origin/trunk\n" }]],
+      calls,
+    );
+    for (const headRefName of ["main", "Master", "trunk", "develop"]) {
+      const error = await refusal(
+        { ...forkMain, headRefName, baseRefName: "develop" },
+        git,
+      );
+      expect(error).toContain(`'${headRefName}' is named like`);
+    }
+    expect(calls.map((c) => c[0])).not.toContain("rev-parse");
+  });
+
+  it("refuses a fork head that would shadow a remote-tracking branch", async () => {
+    const git = gitAnswering([
+      ["symbolic-ref", { stdout: "origin/main\n" }],
+      ["remote", { stdout: "origin\nupstream\n" }],
+    ]);
+    const error = await refusal(
+      { ...forkFix, headRefName: "upstream/fix" },
+      git,
+    );
+    expect(error).toContain("remote-tracking branches of 'upstream'");
+  });
+
+  it("refuses a fork head taken by a local branch that does not track it", async () => {
+    const git = gitAnswering([
+      ...clone,
+      ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
+      [
+        "config --get branch.fix/flaky-binder.merge",
+        { stdout: "refs/heads/fix/flaky-binder\n" },
+      ],
+      ["config --get branch.fix/flaky-binder.remote", { stdout: "origin\n" }],
+      [
+        "config --get remote.origin.url",
+        { stdout: "https://github.com/epilande/ccmux.git\n" },
+      ],
+    ]);
+    const error = await refusal(forkFix, git);
+    expect(error).toContain("already a local branch that does not track it");
+  });
+
+  // On a case-insensitive disk, creating `Fix` over a packed `fix` moves it.
+  it("refuses a fork head that differs from a local branch only by case", async () => {
+    const git = gitAnswering([
+      ...clone,
+      ["rev-parse --verify --quiet refs/heads/", { exitCode: 1 }],
+      ["for-each-ref", { stdout: "fix/flaky-binder\n" }],
+    ]);
+    const error = await refusal(
+      { ...forkFix, headRefName: "Fix/Flaky-Binder" },
+      git,
+    );
+    expect(error).toContain(
+      "collides with the local branch 'fix/flaky-binder'",
+    );
+  });
+
+  // A same-repo PR's head name in its own repo is kept, unproven, and the
+  // caller decides (prepare refuses, occupied opens without rewriting the
+  // config). None of the fork's name checks apply.
+  it("never refuses a same-repo head name", async () => {
+    const git = gitAnswering([
+      ["rev-parse --verify --quiet refs/heads/", { stdout: "aaa\n" }],
+      ["config --get branch.main.merge", { stdout: "" }],
+    ]);
+    const checked = await checkPRBranch(
+      "/repo",
+      { ...OPEN_PR, headRefName: "main" },
+      git,
+    );
+    expect(checked).toEqual({ ok: true, value: { proven: false } });
+  });
+});
+
 describe("preparePRBranch", () => {
   const pr: PRSource = { ...OPEN_PR };
 
@@ -515,7 +648,7 @@ describe("preparePRBranch", () => {
     expect(prepared.error).toContain("https://github.com/attacker/ccmux.git");
     // And nothing touched the ref: no branch-updating fetch was even issued.
     expect(calls.map((c) => c.join(" ")).join("\n")).not.toContain(
-      "refs/pull/7/head:fix/flaky-binder",
+      "refs/pull/7/head:refs/heads/fix/flaky-binder",
     );
   });
 
@@ -667,7 +800,7 @@ describe("preparePRBranch", () => {
     // No leading '+': the non-forced refspec is what refuses divergence
     // instead of discarding the user's commits.
     expect(calls.map((c) => c.join(" "))).toContain(
-      "fetch origin refs/pull/7/head:fix/flaky-binder",
+      "fetch origin refs/pull/7/head:refs/heads/fix/flaky-binder",
     );
   });
 

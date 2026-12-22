@@ -143,3 +143,22 @@ describe("resolvedHomeDir", () => {
     expect(resolvedHomeDir()).toBe(realpathSync(homedir()));
   });
 });
+
+describe("PID_FILE", () => {
+  // `Daemon.start` and `Daemon.stop` write and unlink this frozen constant,
+  // while the CLI reads `getPidFilePath()`. A subprocess, because both the
+  // port and the home are fixed when lib/config loads.
+  it("is this port's own pid file, the one the CLI reads", async () => {
+    const source = `import { PID_FILE, getPidFilePath } from ${JSON.stringify(join(import.meta.dir, "config.ts"))};
+      console.log(JSON.stringify([PID_FILE, getPidFilePath()]));`;
+    const child = Bun.spawn([process.execPath, "-e", source], {
+      env: { ...process.env, CCMUX_HOME: "/ccmux-home", CCMUX_PORT: "2270" },
+      stdout: "pipe",
+    });
+    const expected = join("/ccmux-home", "ccmux-2270.pid");
+    expect(JSON.parse(await new Response(child.stdout).text())).toEqual([
+      expected,
+      expected,
+    ]);
+  });
+});

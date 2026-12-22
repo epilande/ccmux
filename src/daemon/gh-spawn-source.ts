@@ -13,7 +13,7 @@
  * file setup. See `handleSpawn` in `server.ts` for the ordering.
  */
 
-import { withRepoLock } from "./worktree-create";
+import { localBranchExists, withRepoLock } from "./worktree-create";
 import { listWorktrees, runGit, type GitRun } from "./worktree-git";
 
 /**
@@ -489,6 +489,143 @@ export async function branchCheckedOutAt(
   return null;
 }
 
+/**
+ * Whether local `branch` is already set up to track this PR.
+ *
+ * The upstream config is the only evidence that an existing branch is THIS
+ * PR rather than someone's unrelated `fix-typo` (or their `main`). BOTH keys
+ * are required, and the `remote` half is what closes a fork hijack:
+ * `git checkout -b foo origin/foo` writes exactly `branch.foo.merge =
+ * refs/heads/foo` for every ordinary origin-tracking branch, so `merge`
+ * alone says nothing about WHICH repository the branch follows.
+ *
+ * `refs/pull/<n>/head` on the base repository is this PR too: it is what
+ * `gh pr checkout` writes when the fork does not allow maintainer edits.
+ *
+ * The remote is compared as a REPOSITORY, not as a string: either side may
+ * be a URL or a remote name, and {@link remoteSlug} resolves a name through
+ * `remote.<name>.url` so the two spellings of one repository match. A
+ * repository neither side can be resolved to is not a match.
+ */
+async function branchTracksPR(
+  mainRepoRoot: string,
+  branch: string,
+  pr: PRSource,
+  git: GitRun,
+): Promise<boolean> {
+  const [merge, remote] = await Promise.all([
+    git(mainRepoRoot, ["config", "--get", `branch.${branch}.merge`]),
+    git(mainRepoRoot, ["config", "--get", `branch.${branch}.remote`]),
+  ]);
+  const mergeRef = merge.stdout.trim();
+  const isPullRef = mergeRef === `refs/pull/${pr.number}/head`;
+  if (!isPullRef && mergeRef !== `refs/heads/${pr.headRefName}`) return false;
+  // `origin` is the base repository; see {@link prRepoMismatch}.
+  const expectedRemote = (isPullRef ? null : pr.headRemoteUrl) ?? "origin";
+  const configured = remote.stdout.trim();
+  return (
+    configured === expectedRemote ||
+    sameRepo(
+      await remoteSlug(mainRepoRoot, configured, git),
+      await remoteSlug(mainRepoRoot, expectedRemote, git),
+    )
+  );
+}
+
+/**
+ * `main`/`master`, the branch the PR targets, or whatever `origin/HEAD`
+ * records as the default. Any case, because on a case-insensitive disk
+ * `Main` is `main`.
+ */
+async function isDefaultBranch(
+  mainRepoRoot: string,
+  pr: PRSource,
+  git: GitRun,
+): Promise<boolean> {
+  const name = pr.headRefName.toLowerCase();
+  if (["main", "master", pr.baseRefName.toLowerCase()].includes(name))
+    return true;
+  const head = await git(mainRepoRoot, [
+    "symbolic-ref",
+    "--quiet",
+    "--short",
+    "refs/remotes/origin/HEAD",
+  ]);
+  return head.stdout.trim().toLowerCase() === `origin/${name}`;
+}
+
+/**
+ * Decide whether a `--pr` spawn may use the PR's head name as its local
+ * branch, BEFORE anything asks whether that branch is checked out somewhere.
+ *
+ * The order matters. Checking occupancy first lets a fork PR whose head is
+ * called `main` (or any branch the user has checked out) skip every identity
+ * check: the checkout that holds the user's own branch gets opened, and
+ * {@link configurePRBranch} then points that branch's pull and push at the
+ * fork.
+ *
+ * A fork PR is refused, and nothing is touched, when its head:
+ * - is named like `main`/`master`, the branch the PR targets, or origin's
+ *   default, in any case. Even a branch that tracks the fork: an older ccmux
+ *   repointed the user's `main` that way.
+ * - starts with a remote's name (`origin/main`), since a local branch of that
+ *   name shadows the remote-tracking one.
+ * - exists locally and does not pass {@link branchTracksPR}, checked out or
+ *   not.
+ * - is absent but a branch differing only by case exists: on a
+ *   case-insensitive disk, creating `Main` over a packed `main` moves `main`.
+ *
+ * A same-repo PR is never refused here. An existing branch that does not
+ * track it comes back unproven and the caller decides (an unoccupied one is
+ * refused by {@link preparePRBranch}; an occupied one is opened without
+ * having its tracking config rewritten).
+ *
+ * Read-only and outside the repo lock. {@link preparePRBranch} re-checks
+ * under the lock, so an unoccupied branch that appears in between is refused
+ * there.
+ */
+export async function checkPRBranch(
+  mainRepoRoot: string,
+  pr: PRSource,
+  git: GitRun = runGit,
+): Promise<SourceResult<{ proven: boolean }>> {
+  const branch = pr.headRefName;
+  const refuse = (reason: string): SourceResult<{ proven: boolean }> => ({
+    ok: false,
+    error: `PR #${pr.number} comes from a fork, and its branch '${branch}' ${reason}. Check it out by hand under another name with 'gh pr checkout ${pr.number} --branch <name>'.`,
+  });
+  if (pr.isCrossRepository) {
+    if (await isDefaultBranch(mainRepoRoot, pr, git)) {
+      return refuse("is named like this repo's default or base branch");
+    }
+    const remotes = await git(mainRepoRoot, ["remote"]);
+    const remote = remotes.stdout
+      .split("\n")
+      .find((name) => name && branch.startsWith(`${name}/`));
+    if (remote) {
+      return refuse(`would shadow the remote-tracking branches of '${remote}'`);
+    }
+  }
+  if (await localBranchExists(mainRepoRoot, branch, git)) {
+    const proven = await branchTracksPR(mainRepoRoot, branch, pr, git);
+    if (!proven && pr.isCrossRepository) {
+      return refuse("is already a local branch that does not track it");
+    }
+    return { ok: true, value: { proven } };
+  }
+  if (pr.isCrossRepository) {
+    const variant = await git(mainRepoRoot, [
+      "for-each-ref",
+      "--ignore-case",
+      "--format=%(refname:short)",
+      `refs/heads/${branch}`,
+    ]);
+    const taken = variant.stdout.trim().split("\n")[0];
+    if (taken) return refuse(`collides with the local branch '${taken}'`);
+  }
+  return { ok: true, value: { proven: false } };
+}
+
 /** What {@link configurePRBranch} could not finish, though the spawn is fine. */
 export interface PRBranchConfig {
   /** Set when the OPTIONAL `ccmux-base` key could not be written. */
@@ -568,47 +705,16 @@ export async function preparePRBranch(
       `${baseRemoteRef}^{commit}`,
     ]);
 
-    const existing = await git(mainRepoRoot, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `refs/heads/${branch}`,
-    ]);
-    const branchExisted = existing.exitCode === 0;
+    const branchExisted = await localBranchExists(mainRepoRoot, branch, git);
     if (branchExisted) {
-      // The upstream config is the only evidence that a same-named branch is
-      // THIS PR rather than someone's unrelated `fix-typo`. Reusing on the
-      // name alone would check the agent out onto history that has nothing to
-      // do with the PR, under a name that says it does.
-      //
-      // BOTH halves are required, and the `remote` half is what closes a
-      // fork hijack: `git checkout -b foo origin/foo` writes exactly
-      // `branch.foo.merge = refs/heads/foo` for every ordinary
-      // origin-tracking branch, so `merge` alone says nothing about WHICH
-      // repository the branch follows. A fork PR whose author names their
-      // head `foo` would pass on the merge key, get fast-forwarded onto the
-      // fork's commits (the non-forced fetch permits it whenever the local
-      // branch is an ancestor), and then have its remote rewritten to the
-      // fork by `configurePRBranch`. Requiring the remote to be the one this
-      // PR would be configured with makes the branch prove it is already
-      // this PR's before anything touches it.
-      const expectedRemote = pr.headRemoteUrl ?? "origin";
-      const [merge, remote] = await Promise.all([
-        git(mainRepoRoot, ["config", "--get", `branch.${branch}.merge`]),
-        git(mainRepoRoot, ["config", "--get", `branch.${branch}.remote`]),
-      ]);
-      const configured = remote.stdout.trim();
-      // Compared as REPOSITORIES, not as strings: either side may be a URL
-      // or a remote name, and `remoteSlug` resolves a name through
-      // `remote.<name>.url` so the two spellings of one repository match.
-      // A repository neither side can be resolved to stays a refusal.
-      const remoteMatches =
-        configured === expectedRemote ||
-        sameRepo(
-          await remoteSlug(mainRepoRoot, configured, git),
-          await remoteSlug(mainRepoRoot, expectedRemote, git),
-        );
-      if (merge.stdout.trim() !== `refs/heads/${branch}` || !remoteMatches) {
+      // Re-checked here, under the lock, even though `checkPRBranch`
+      // already looked: a branch that appeared since then has proven
+      // nothing. Without this, a fork PR would be fast-forwarded onto an
+      // ordinary origin-tracking branch of the same name (the non-forced
+      // fetch permits it whenever the local branch is an ancestor) and then
+      // have its remote rewritten to the fork by `configurePRBranch`.
+      if (!(await branchTracksPR(mainRepoRoot, branch, pr, git))) {
+        const expectedRemote = pr.headRemoteUrl ?? "origin";
         return {
           ok: false as const,
           error: `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${branch} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`,
@@ -620,7 +726,7 @@ export async function preparePRBranch(
       const updated = await git(mainRepoRoot, [
         "fetch",
         "origin",
-        `refs/pull/${pr.number}/head:${branch}`,
+        `refs/pull/${pr.number}/head:refs/heads/${branch}`,
       ]);
       if (updated.exitCode !== 0) {
         return {
@@ -655,7 +761,7 @@ export async function preparePRBranch(
  * which is what a fresh clone actually has.
  *
  * Re-asserted on a reused branch too, since every write here is idempotent,
- * so a branch created by an older ccmux (or by hand) heals on the next spawn.
+ * so a branch already proven to be the PR's heals on the next spawn.
  *
  * The three TRACKING keys are checked, and a failure is reported rather
  * than swallowed. They are not independent: `remote` landing while

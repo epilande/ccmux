@@ -245,6 +245,8 @@ ccmux sidebar --resize --width 30       # Snap every existing sidebar pane to <w
 
 The smart toggle fills gaps when some windows are missing sidebars, and kills all sidebars when every window already has one. New windows, including the first window in a new tmux session, automatically get a sidebar. Sidebars snap back to their configured width when a window is resized.
 
+The toggle only closes panes running a ccmux sidebar, whatever they are titled: renaming a sidebar does not hide it, and a pane of yours titled `ccmux-sidebar` is left alone. On tmux 3.0a or later that includes a sidebar you started by typing `ccmux sidebar` into a shell, and closing it closes that pane.
+
 Sidebars start without changing the active pane, so you can keep typing while a new window's sidebar initializes.
 Inside tmux, the sidebar renderer assumes truecolor to avoid legacy palette queries whose replies could otherwise reach the working pane.
 
@@ -503,13 +505,20 @@ Both seed the agent's opening prompt with the title and URL, and your own
 `--prompt` is appended after it. A PR whose branch is already checked out is
 opened rather than duplicated; a second `--issue` of the same number opens the
 existing worktree for that issue branch. Both refuse rather than guess: a
-PR that is not open, an issue that is closed, and a same-named local branch
-that is not that PR (a branch counts as the PR's only when its `merge` _and_ `remote` config
+PR that is not open, an issue that is closed, and, for a PR from the same
+repository, a local branch of that name that is not that PR and is not checked
+out (a branch counts as the PR's only when its `merge` _and_ `remote` config
 both already point at it, so a fork PR cannot ride in on a name collision with
 one of your origin-tracking branches). The remote is compared as a repository,
 not as text, so a branch you set up yourself with `git remote add fork <url>`
-and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A local
-branch that _is_ the PR is fast-forwarded, never force-updated. If it has
+and `git checkout -b <branch> fork/<branch>` is recognized as the PR's. A fork
+PR is refused, with nothing changed, when its head name is your default branch
+or the branch the PR targets, starts with a remote's name (`origin/main`), or
+is held by a local branch that is not the PR's, checked out or not, all in any
+case. Check such a PR out by hand with `gh pr checkout <n> --branch <name>`.
+A same-repo PR's branch that is already checked out is opened either way, but its tracking
+config is left alone unless it already points at the PR. A local branch that
+_is_ the PR is fast-forwarded, never force-updated. If it has
 diverged, ccmux leaves it alone and says so.
 
 ccmux fetches the PR from `origin`, while `gh` resolves the number through its
