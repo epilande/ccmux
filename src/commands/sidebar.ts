@@ -9,6 +9,13 @@ import {
 import { getUIState, resolvePromptDisplay } from "../lib/state";
 import { markStartup } from "../lib/startup-timing";
 import { SIDEBAR_PANE_TITLE, parseCcmuxPort } from "../lib/config";
+import {
+  PANE_ROLE_FIELDS,
+  PANE_ROLE_OPTION,
+  SIDEBAR_PANE_CONDITION,
+  claimOwnPane,
+  parsePaneRole,
+} from "../lib/pane-role";
 import { PANE_FIELD_SEP } from "../lib/tmux-format";
 import { tmuxArgv } from "../lib/tmux-exec";
 import { forkableAgentNames } from "../lib/agents";
@@ -141,11 +148,7 @@ export function createSidebarCommand(): Command {
         }
 
         const selfPane = process.env.TMUX_PANE;
-        if (selfPane) {
-          Bun.spawn(
-            tmuxArgv("select-pane", "-t", selfPane, "-T", SIDEBAR_PANE_TITLE),
-          );
-        }
+        void claimOwnPane("sidebar");
 
         // The bin/ccmux launcher cds to the project root for bun module
         // resolution. Restore the caller's cwd so tmux reports the correct
@@ -203,24 +206,23 @@ export function parseAutoOpenHook(output: string): boolean {
   return AUTO_OPEN_HOOKS.some((hook) => hasHookLine(output, hook));
 }
 
-/** Parse pane IDs of sidebar panes from "#{pane_id}<sep>#{pane_title}" format */
+/** Parse pane IDs of sidebar panes from "#{pane_id}<sep>PANE_ROLE_FIELDS" format */
 export function parseSidebarPaneIds(output: string): string[] {
   if (!output) return [];
   const ids: string[] = [];
   for (const line of output.split("\n")) {
-    if (!line) continue;
-    const [paneId, title] = line.split(PANE_FIELD_SEP);
-    if (paneId && title === SIDEBAR_PANE_TITLE) ids.push(paneId);
+    const [paneId, ...roleFields] = line.split(PANE_FIELD_SEP);
+    if (paneId && parsePaneRole(roleFields) === "sidebar") ids.push(paneId);
   }
   return ids;
 }
 
 /**
- * Whether the resize hook is registered. Older builds registered a body that
- * booted `ccmux sidebar --resize`; the current one is pure shell and only
- * mentions the sidebar *pane title*. Both count: a tmux server that has been
- * running since before the upgrade still holds the old body, and recognizing it
- * is what lets the next `--apply-width` replace it with the cheap one.
+ * Whether the resize hook is registered, by any build. The oldest body boots
+ * `ccmux sidebar --resize`, the next one filters on the sidebar pane *title*,
+ * and the current one filters on {@link SIDEBAR_PANE_CONDITION}. All count: a
+ * tmux server that has been running since before an upgrade still holds the old
+ * body, and recognizing it is what lets the next `--apply-width` replace it.
  */
 export function parseResizeHook(output: string): boolean {
   return output
@@ -228,7 +230,18 @@ export function parseResizeHook(output: string): boolean {
     .some(
       (line) =>
         line.includes(RESIZE_HOOK) &&
-        (line.includes(SIDEBAR_PANE_TITLE) || line.includes("ccmux sidebar")),
+        (line.includes(PANE_ROLE_OPTION) ||
+          line.includes(SIDEBAR_PANE_TITLE) ||
+          line.includes("ccmux sidebar")),
+    );
+}
+
+/** Whether the registered resize hook finds sidebars by role, not by title. */
+function isRoleResizeHook(output: string): boolean {
+  return output
+    .split("\n")
+    .some(
+      (line) => line.includes(RESIZE_HOOK) && line.includes(PANE_ROLE_OPTION),
     );
 }
 
@@ -267,7 +280,7 @@ interface ToggleState {
 
 /**
  * Parse all pane info needed for toggle in a single pass.
- * Expected format: "#{pane_id}<sep>#{session_name}:#{window_index}<sep>#{pane_title}<sep>#{pane_current_path}<sep>#{session_attached}<sep>#{window_active}"
+ * Expected format: "#{pane_id}<sep>#{session_name}:#{window_index}<sep>#{pane_current_path}<sep>#{session_attached}<sep>#{window_active}<sep>PANE_ROLE_FIELDS"
  */
 export function parseToggleState(output: string): ToggleState {
   const windows = new Map<string, string | undefined>();
@@ -280,7 +293,7 @@ export function parseToggleState(output: string): ToggleState {
 
   for (const line of output.split("\n")) {
     if (!line) continue;
-    const [paneId, target, title, path, attached, windowActive] =
+    const [paneId, target, path, attached, windowActive, ...roleFields] =
       line.split(PANE_FIELD_SEP);
     if (!paneId || !target) continue;
 
@@ -288,7 +301,7 @@ export function parseToggleState(output: string): ToggleState {
       activeWindows.add(target);
     }
 
-    if (title === SIDEBAR_PANE_TITLE) {
+    if (parsePaneRole(roleFields) === "sidebar") {
       sidebarPaneIds.push(paneId);
       sidebarWindows.add(target);
     } else if (!windows.has(target)) {
@@ -308,10 +321,10 @@ async function getAllPaneState(): Promise<ToggleState> {
     [
       "#{pane_id}",
       "#{session_name}:#{window_index}",
-      "#{pane_title}",
       "#{pane_current_path}",
       "#{session_attached}",
       "#{window_active}",
+      ...PANE_ROLE_FIELDS,
     ].join(PANE_FIELD_SEP),
   );
   return parseToggleState(output);
@@ -327,10 +340,11 @@ async function spawnSidebarInWindow(
   const splitFlag = position === "left" ? "-fhbd" : "-fhd";
   const spawnCmd = sidebarSpawnCmd(delaySeconds, width);
 
-  // The sidebar process sets its own pane title on startup (via select-pane
-  // -t $TMUX_PANE -T). We avoid setting the title from here because
-  // select-pane switches focus cross-window (triggering aggressive-resize
-  // layout distortion) and corrupts last-pane history.
+  // The sidebar process titles and marks its own pane on startup (see
+  // claimOwnPane); until then the pane is recognized by this spawn command. We
+  // avoid setting the title from here because select-pane switches focus
+  // cross-window (triggering aggressive-resize layout distortion) and corrupts
+  // last-pane history.
   //
   // Native probes are direct. launchTUI supplies a truecolor hint to skip
   // palette queries, which use passthrough on tmux older than 3.6.
@@ -346,7 +360,7 @@ async function getSidebarPaneIds(socket?: string): Promise<string[]> {
     "list-panes",
     "-a",
     "-F",
-    ["#{pane_id}", "#{pane_title}"].join(PANE_FIELD_SEP),
+    ["#{pane_id}", ...PANE_ROLE_FIELDS].join(PANE_FIELD_SEP),
   );
   return parseSidebarPaneIds(output);
 }
@@ -365,12 +379,11 @@ async function handleResize(width: number, socket?: string): Promise<void> {
  * One-shot boot re-pin: force this pane to the configured width.
  *
  * A sidebar pane can settle at the wrong width with no later resize event to
- * correct it: a window resized between pane creation and this process setting
- * its title evades `window-resized[99]`'s title filter (the pane is still
- * untitled), and a server left mid-upgrade can lack that hook entirely, since
- * a pre-`after-new-session` build's toggle-off removed only the hooks it
- * knew. Re-pin here so the pane converges on boot regardless of how it was
- * resized.
+ * correct it: a sidebar run by hand evades the `window-resized[99]` filter
+ * until this process has marked its pane, and a server left mid-upgrade can
+ * lack that hook entirely, since a pre-`after-new-session` build's toggle-off
+ * removed only the hooks it knew. Re-pin here so the pane converges on boot
+ * regardless of how it was resized.
  */
 export async function repinSidebarPaneWidth(
   paneId: string,
@@ -413,7 +426,11 @@ async function handleApplyWidth(
   await setPreferences({ sidebar: { ...prefs.sidebar, width } });
 
   const [paneIds, autoOpenRegistered, resizeHookRegistered] = await Promise.all(
-    [getSidebarPaneIds(), isAutoOpenHookRegistered(), isResizeHookRegistered()],
+    [
+      getSidebarPaneIds(),
+      isAutoOpenHookRegistered(),
+      readResizeHook().then(parseResizeHook),
+    ],
   );
 
   await Promise.all([
@@ -514,7 +531,7 @@ async function unregisterAutoOpenHook(): Promise<void> {
  * on `run-shell`: `-t` expects a target-pane without format-expanding its arg.)
  */
 export function resizeHookCommand(width: number): string {
-  const inner = `#{P:#{?#{==:#{pane_title},${SIDEBAR_PANE_TITLE}},resize-pane -t #{pane_id} -x ${width} ; ,}}`;
+  const inner = `#{P:#{?${SIDEBAR_PANE_CONDITION},resize-pane -t #{pane_id} -x ${width} ; ,}}`;
   return `run-shell -C '${inner}'`;
 }
 
@@ -540,12 +557,11 @@ async function isAutoOpenHookRegistered(): Promise<boolean> {
 
 // window-resized is a window-scoped hook: set-hook -g stores it in the
 // global window options, so it's listed by show-hooks -gw, not -g.
-async function isResizeHookRegistered(): Promise<boolean> {
+async function readResizeHook(): Promise<string> {
   try {
-    const output = await tmux("show-hooks", "-gw");
-    return parseResizeHook(output);
+    return await tmux("show-hooks", "-gw");
   } catch {
-    return false;
+    return "";
   }
 }
 
@@ -553,16 +569,22 @@ async function isResizeHookRegistered(): Promise<boolean> {
  * Repair a hook set left lopsided by a mixed-version upgrade: a build from
  * before `after-new-session[99]` existed unregisters only the hook names it
  * knows, so its toggle-off leaves that new hook live with no
- * `window-resized[99]` left to re-pin widths after window resizes. Every
- * sidebar boot re-arms the resize hook on such a server; a standalone
- * sidebar (no auto-open hooks) still installs nothing.
+ * `window-resized[99]` left to re-pin widths after window resizes. Likewise a
+ * hook body from before `@ccmux_role`, which filters on the pane title and so
+ * misses a renamed sidebar. Every sidebar boot re-arms the resize hook on such
+ * a server; a standalone sidebar (no auto-open hooks) still installs nothing.
  */
 export async function repairResizeHook(width: number): Promise<void> {
-  const [autoOpen, resize] = await Promise.all([
+  const [autoOpen, resizeHook] = await Promise.all([
     isAutoOpenHookRegistered(),
-    isResizeHookRegistered(),
+    readResizeHook(),
   ]);
-  if (autoOpen && !resize) await registerResizeHook(width);
+  if (autoOpen && !isRoleResizeHook(resizeHook)) {
+    // Keep the width the old body pins: the other sidebars were opened at it,
+    // and this one may have booted without a `--width`.
+    const pinned = /window-resized\[99\].*-x (\d+)/.exec(resizeHook);
+    await registerResizeHook(pinned ? Number(pinned[1]) : width);
+  }
 }
 
 async function handleToggle(

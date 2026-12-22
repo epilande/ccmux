@@ -21,14 +21,12 @@ export function createRestartCommand(): Command {
           process.exit(1);
         }
 
-        if (response.status === 400) {
+        // Every refusal carries the daemon's reason: a 400 means nothing was
+        // touched, and one past the kill names the command to resume by hand.
+        if (!response.ok) {
           const error = await daemonError(response);
           console.error(error ?? `HTTP ${response.status}`);
           process.exit(1);
-        }
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
         }
 
         console.log(`Restarted session: ${sessionId}`);

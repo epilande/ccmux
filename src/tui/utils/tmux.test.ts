@@ -26,6 +26,11 @@ const { openAgentsWindow, notifyActivePane, flashPane, flashPaneDetached } =
 
 const row = (...fields: string[]) => fields.join(PANE_FIELD_SEP);
 
+// PANE_ROLE_FIELDS values: option, pane pid, start command.
+const PLAIN = ["", "1", "/bin/zsh"];
+const SIDEBAR = [`sidebar:${process.pid}:1`, "1", "/bin/zsh"];
+const PICKER = [`picker:${process.pid}:1`, "1", "/bin/zsh"];
+
 // Format: "#{window_id}<sep>#{window_name}"
 describe("parseWindowIdByName", () => {
   it("finds the named window among others", () => {
@@ -83,25 +88,25 @@ describe("isSafeAgentShortId", () => {
 
 describe("parseLaunchPane", () => {
   it("returns the active sibling of a sidebar, never the sidebar itself", () => {
-    const output = [
-      row("%1", "zsh", "1"),
-      row("%2", "ccmux-sidebar", "0"),
-    ].join("\n");
+    const output = [row("%1", "1", ...PLAIN), row("%2", "0", ...SIDEBAR)].join(
+      "\n",
+    );
     expect(parseLaunchPane(output, "%2", { excludeSelf: true })).toBe("%1");
   });
 
   it("skips the sidebar even when the sidebar is the active pane", () => {
     // The user is typing in the sidebar, but a spawn must still land in
     // the main area rather than halving the rail.
-    const output = [
-      row("%1", "zsh", "0"),
-      row("%2", "ccmux-sidebar", "1"),
-    ].join("\n");
+    const output = [row("%1", "0", ...PLAIN), row("%2", "1", ...SIDEBAR)].join(
+      "\n",
+    );
     expect(parseLaunchPane(output, "%2", { excludeSelf: true })).toBe("%1");
   });
 
   it("returns the active pane for a popup picker, which is not a pane", () => {
-    const output = [row("%1", "zsh", "0"), row("%2", "nvim", "1")].join("\n");
+    const output = [row("%1", "0", ...PLAIN), row("%2", "1", ...PLAIN)].join(
+      "\n",
+    );
     expect(parseLaunchPane(output, null)).toBe("%2");
   });
 
@@ -109,18 +114,20 @@ describe("parseLaunchPane", () => {
     // The inline picker vacates its pane on spawn, so that pane is exactly
     // where the split belongs. Excluding it halves the neighbour instead —
     // someone's editor — which is what shipped before this was surfaced.
-    const output = [row("%1", "nvim", "0"), row("%2", "bun", "1")].join("\n");
+    const output = [row("%1", "0", ...PLAIN), row("%2", "1", ...PLAIN)].join(
+      "\n",
+    );
     expect(parseLaunchPane(output, "%2")).toBe("%2");
   });
 
   it("returns its own pane for an inline picker alone in its window", () => {
     // Excluding self here yielded null, dropping placement entirely and
     // letting the new window land on tmux's current-session guess.
-    expect(parseLaunchPane(row("%2", "bun", "1"), "%2")).toBe("%2");
+    expect(parseLaunchPane(row("%2", "1", ...PLAIN), "%2")).toBe("%2");
   });
 
-  it("still skips a titled persistent picker, which does not vacate", () => {
-    const output = [row("%1", "zsh", "0"), row("%2", "ccmux-picker", "1")].join(
+  it("still skips a persistent picker, which does not vacate", () => {
+    const output = [row("%1", "0", ...PLAIN), row("%2", "1", ...PICKER)].join(
       "\n",
     );
     expect(parseLaunchPane(output, "%2")).toBe("%1");
@@ -128,20 +135,27 @@ describe("parseLaunchPane", () => {
 
   it("falls back to the first eligible pane when the active one is ccmux's", () => {
     const output = [
-      row("%1", "ccmux-picker", "1"),
-      row("%2", "zsh", "0"),
-      row("%3", "nvim", "0"),
+      row("%1", "1", ...PICKER),
+      row("%2", "0", ...PLAIN),
+      row("%3", "0", ...PLAIN),
     ].join("\n");
     expect(parseLaunchPane(output, null)).toBe("%2");
   });
 
   it("returns null when the window holds nothing but ccmux surfaces", () => {
-    const output = row("%1", "ccmux-sidebar", "1");
+    const output = row("%1", "1", ...SIDEBAR);
     expect(parseLaunchPane(output, "%1", { excludeSelf: true })).toBe(null);
   });
 
   it("returns null on empty output", () => {
     expect(parseLaunchPane("", null)).toBe(null);
+  });
+
+  // tmux 3.1 and older print a multi-line start command as is.
+  it("never returns the tail of a multi-line start command as a pane", () => {
+    const output = `${row("%1", "0", "", "1", "echo a")}\necho b\n${row("%2", "1", ...PLAIN)}`;
+    expect(parseLaunchPane(output, null)).toBe("%2");
+    expect(parseLaunchPane("echo b", null)).toBe(null);
   });
 });
 
@@ -782,24 +796,24 @@ describe("notifyActivePane", () => {
 
 describe("hasMultipleMainPanesInList", () => {
   it("returns false for a single main pane alongside a sidebar", () => {
-    const output = [row("%1", "ccmux-sidebar"), row("%2", "claude")].join("\n");
+    const output = [row("%1", ...SIDEBAR), row("%2", ...PLAIN)].join("\n");
     expect(hasMultipleMainPanesInList(output)).toBe(false);
   });
 
   it("returns false when remaining panes are ccmux surfaces", () => {
     const output = [
-      row("%1", "ccmux-sidebar"),
-      row("%2", "ccmux-picker"),
-      row("%3", "zsh"),
+      row("%1", ...SIDEBAR),
+      row("%2", ...PICKER),
+      row("%3", ...PLAIN),
     ].join("\n");
     expect(hasMultipleMainPanesInList(output)).toBe(false);
   });
 
   it("returns true when two or more non-ccmux panes share the window", () => {
     const output = [
-      row("%1", "ccmux-sidebar"),
-      row("%2", "claude"),
-      row("%3", ""),
+      row("%1", ...SIDEBAR),
+      row("%2", ...PLAIN),
+      row("%3", ...PLAIN),
     ].join("\n");
     expect(hasMultipleMainPanesInList(output)).toBe(true);
   });
@@ -812,7 +826,7 @@ describe("hasMultipleMainPanesInList", () => {
 describe("flashPane and flashPaneDetached single-main-pane gating", () => {
   it("skips set-option in flashPaneDetached when window has only one main pane", async () => {
     const stubs = withTmuxStubs([
-      { stdout: [row("%1", "ccmux-sidebar"), row("%2", "claude")].join("\n") },
+      { stdout: [row("%1", ...SIDEBAR), row("%2", ...PLAIN)].join("\n") },
     ]);
     try {
       await flashPaneDetached("%2");
@@ -826,9 +840,9 @@ describe("flashPane and flashPaneDetached single-main-pane gating", () => {
     const stubs = withTmuxStubs([
       {
         stdout: [
-          row("%1", "ccmux-sidebar"),
-          row("%2", "claude"),
-          row("%3", "zsh"),
+          row("%1", ...SIDEBAR),
+          row("%2", ...PLAIN),
+          row("%3", ...PLAIN),
         ].join("\n"),
       },
       {},
@@ -855,12 +869,12 @@ describe("flashPane and flashPaneDetached single-main-pane gating", () => {
     }) as unknown as typeof setTimeout;
 
     const stubs = withTmuxStubs([
-      { stdout: [row("%1", "ccmux-sidebar"), row("%2", "claude")].join("\n") },
+      { stdout: [row("%1", ...SIDEBAR), row("%2", ...PLAIN)].join("\n") },
       {
         stdout: [
-          row("%1", "ccmux-sidebar"),
-          row("%2", "claude"),
-          row("%3", "zsh"),
+          row("%1", ...SIDEBAR),
+          row("%2", ...PLAIN),
+          row("%3", ...PLAIN),
         ].join("\n"),
       },
       {},
@@ -906,9 +920,9 @@ describe("flashPane and flashPaneDetached single-main-pane gating", () => {
       resolvePaneB = r;
     });
     const multiPaneList = [
-      row("%1", "ccmux-sidebar"),
-      row("%2", "claude"),
-      row("%3", "zsh"),
+      row("%1", ...SIDEBAR),
+      row("%2", ...PLAIN),
+      row("%3", ...PLAIN),
     ].join("\n");
 
     const stubs = withTmuxStubs([

@@ -2,6 +2,7 @@ import type { TmuxPane } from "../types/session";
 import type { ProcessTree } from "./process-tree";
 import { DaemonPerf } from "./perf";
 import { PANE_FIELD_SEP } from "../lib/tmux-format";
+import { PANE_ROLE_FIELDS, parsePaneRole } from "../lib/pane-role";
 import { tmuxArgv } from "../lib/tmux-exec";
 import { attemptedTmuxSocketPath } from "../lib/tmux-socket";
 
@@ -88,6 +89,7 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
           "#{pane_current_command}",
           "#{pane_current_path}",
           "#{window_id}",
+          ...PANE_ROLE_FIELDS,
         ].join(PANE_FIELD_SEP),
       ),
       {
@@ -140,6 +142,7 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
       currentCommand,
       currentPath,
       windowId,
+      ...roleFields
     ] = line.split(PANE_FIELD_SEP);
 
     const panePid = parseInt(panePidStr, 10);
@@ -169,6 +172,7 @@ export async function scanTmuxPanesOrThrow(): Promise<PaneScan> {
         paneTitle: paneTitle || null,
         currentCommand: currentCommand || null,
         currentPath: currentPath || null,
+        ccmuxRole: parsePaneRole(roleFields),
       });
     }
   }
