@@ -63,6 +63,7 @@ interface ClaudeSettings {
  */
 export class ClaudeHookAdapter implements HookAdapter {
   readonly agentType = "claude";
+  readonly requiresJq = true;
 
   async install(): Promise<HookAdapterOutcome> {
     const lines: string[] = [];

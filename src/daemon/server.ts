@@ -7,7 +7,6 @@ import {
   HEARTBEAT_INTERVAL_MS,
   MAX_SEND_PASTE_CHARS,
   MAX_SEND_TEXT_CHARS,
-  isCcmuxPane,
   PREFS_FILE,
   resolvedHomeDir,
 } from "../lib/config";
@@ -30,7 +29,7 @@ import {
   sendLiteralToPane,
   sendPromptToPane,
 } from "./pane-io";
-import { showsIdleClaudeComposer } from "./pane-classify";
+import { isShellCommand, showsIdleClaudeComposer } from "./pane-classify";
 import { resolveSessionRef } from "./session-ref";
 import type { SessionRefResolution } from "./session-ref";
 import { MAX_TURNS, parseTurnsField, renderTurns } from "./transcript-read";
@@ -88,6 +87,7 @@ import {
 } from "./worktree-create";
 import {
   branchCheckedOutAt,
+  checkPRBranch,
   configurePRBranch,
   prRepoMismatch,
   lookupIssue,
@@ -98,15 +98,11 @@ import {
   type GhRun,
   type PRSource,
 } from "./gh-spawn-source";
-import { getAgents, type AgentDef } from "../lib/agents";
+import { getAgentDisplayName, getAgents, type AgentDef } from "../lib/agents";
 import { summaryFromPaneTitle } from "../lib/pane-summary";
-import {
-  ownPublishedBuild,
-  type PublishedBuild,
-} from "../lib/build-identity";
+import { ownPublishedBuild, type PublishedBuild } from "../lib/build-identity";
 import { listSpawnableAgents, spawnBinaryFor } from "../lib/spawnable-agents";
 import {
-  getMarkerKey,
   isBackgroundSession,
   isVisibleSession,
   type SessionManager,
@@ -610,6 +606,13 @@ const SOURCE_REPO_CONCURRENCY = 3;
  *  normalize an unbounded list. */
 const MAX_PRUNE_PATHS = 500;
 
+/** How long `POST /sessions/:id/restart` waits for the SIGTERMed agent to
+ *  exit before refusing to type the resume command. */
+const RESTART_EXIT_TIMEOUT_MS = 5_000;
+/** How long restart then waits for the pane's shell to take the foreground
+ *  back (it does a moment after the agent exits). */
+const RESTART_SHELL_WAIT_MS = 1_000;
+
 const MAX_INVOKE_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** Prefix `ClaudeInvoker` uses for its detached tmux session name. */
@@ -779,25 +782,13 @@ export class DaemonServer {
   private getPaneCache: PaneCacheGetter;
   private getAgentByType: AgentLookup;
   private visibleSessions = new Set<string>();
-  /**
-   * Last NORMALIZED pane-title summary broadcast for each visible session, so
-   * `syncPaneSummaries` can tell a real change from the churn around it.
-   * Keyed by session id, cleared wherever `visibleSessions` is.
-   *
-   * The one invariant: the value recorded here equals what was last put ON
-   * THE WIRE for that session. Two writers keep it. `recordBroadcast` takes
-   * it from the projection every send ships (the session-event arms,
-   * `rebroadcastSession`, and `onBranchPRsChanged` when it sends), and
-   * `syncPaneSummaries` records the value it just compared.
-   *
-   * The per-client `init` snapshot is deliberately NOT recorded: it reaches
-   * one new client, and recording off it would suppress the broadcast the
-   * other clients still need.
-   */
-  private lastPaneSummary = new Map<string, string | null>();
+  private lastPaneMetadata = new Map<
+    string,
+    Pick<EnrichedSession, "summary" | "tmuxTarget"> | null
+  >();
   /**
    * The project last put on the wire for each visible session, recorded by
-   * `recordBroadcast` beside `lastPaneSummary` and cleared with it, and by
+   * `recordBroadcast`, cleared when the row leaves, and seeded by
    * `init` for a row nothing has been broadcast for yet. A row's
    * project can change with no event and no new git answer, when the walk
    * or another session's creation fills the shared project cache, so the
@@ -863,6 +854,9 @@ export class DaemonServer {
   /** Sessions with an interrupt request between its gates and its last key
    *  (see {@link handleInterruptSession}). */
   private interruptsInFlight = new Set<string>();
+  /** Sessions being restarted: two overlapping restarts would interleave
+   *  their resume commands on one prompt line. */
+  private restartsInFlight = new Set<string>();
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -1660,67 +1654,30 @@ export class DaemonServer {
       );
   }
 
-  /**
-   * Note that every SSE client is about to be told this session's CURRENT
-   * summary, so the next `syncPaneSummaries` does not say it again. Without
-   * this funnel a turn that ends by changing status and title together
-   * broadcast twice, once on the event and once on the next scan.
-   *
-   * Called with the projection every send ships: the three session-event
-   * arms, `rebroadcastSession`, and `onBranchPRsChanged` when it sends.
-   * Exact, because it records the very values on the wire. It records the
-   * project too (`lastProject`). See `lastPaneSummary` for the invariant
-   * and for the other writer.
-   */
   private recordBroadcast(projected: EnrichedSession): void {
-    this.lastPaneSummary.set(projected.id, projected.summary);
+    this.lastPaneMetadata.set(projected.id, {
+      summary: projected.summary,
+      tmuxTarget: projected.tmuxTarget,
+    });
     this.lastProject.set(projected.id, projected.project);
     this.projectUnsettled.delete(projected.id);
   }
 
-  /**
-   * Re-broadcast every visible session whose agent-written pane-title summary
-   * changed since the last scan.
-   *
-   * The summary is enrichment: it is read off the pane cache in
-   * `enrichSession` and never lands on `Session`, so no tracked-field
-   * comparison in `SessionManager` can see it move. Without this, a row that
-   * is otherwise idle would hold the summary it had when it was last
-   * broadcast for some other reason, and a long-lived sidebar would show the
-   * previous turn's title indefinitely. Exactly the shape `onBranchPRsChanged`
-   * already uses for PR enrichment: enrichment changed, so re-broadcast.
-   *
-   * Compares the NORMALIZED summary, not the raw title. codex and omp rewrite
-   * the title on every spinner frame, so the raw string differs on nearly
-   * every scan tick and this would broadcast the whole roster continuously.
-   *
-   * A session with no recorded value yet is recorded and NOT broadcast: the
-   * `init` that made it visible already carried its current title.
-   *
-   * Runs after the reconcile that may have broadcast the same session for its
-   * own reasons; `recordBroadcast` is what keeps this from saying it twice.
-   *
-   * With no SSE client connected (the daemon's usual state) the whole pass is
-   * skipped, `broadcastEvent`'s own gate one step earlier. Skipping the map
-   * bookkeeping along with it is deliberate and costs nothing: the first sync
-   * that has a client finds `had === true` against a stale recorded value and
-   * ships the accumulated change as ONE broadcast. Redundant, since that
-   * client already read the current summary out of its own `init`, but
-   * bounded at one event per session and self-correcting from there.
-   */
   syncPaneSummaries(): void {
     if (this.sseClients.size === 0) return;
     const paneCache = this.getPaneCache();
     for (const session of this.sessionManager.getSessions()) {
       if (!this.visibleSessions.has(session.id)) continue;
-      const summary = paneSummaryOf(
-        session,
-        session.tmuxPane ? paneCache.get(session.tmuxPane) : null,
-      );
-      const had = this.lastPaneSummary.has(session.id);
-      const previous = this.lastPaneSummary.get(session.id) ?? null;
-      this.lastPaneSummary.set(session.id, summary);
-      if (had && previous !== summary) {
+      const pane = session.tmuxPane ? paneCache.get(session.tmuxPane) : null;
+      const summary = paneSummaryOf(session, pane);
+      const tmuxTarget = pane?.target ?? null;
+      const previous = this.lastPaneMetadata.get(session.id);
+      if (previous === undefined) {
+        this.lastPaneMetadata.set(session.id, { summary, tmuxTarget });
+      } else if (
+        previous?.summary !== summary ||
+        previous?.tmuxTarget !== tmuxTarget
+      ) {
         this.rebroadcastSession(session.id);
       }
     }
@@ -2220,6 +2177,9 @@ export class DaemonServer {
     const allSessions = this.sessionManager.getSessions();
     const data = {
       status: "ok",
+      // Lets `ccmux daemon stop` confirm its pid file names the daemon on
+      // THIS port before signalling it (see `stopDaemon`).
+      pid: process.pid,
       sessions: allSessions.filter((s) => isVisibleSession(s)).length,
       trackedSessions: allSessions.length,
       clients: this.sseClients.size,
@@ -3405,8 +3365,7 @@ export class DaemonServer {
     }
 
     // Skip broadcasting if the focused pane belongs to ccmux (sidebar, picker, etc.)
-    const paneInfo = this.getPaneCache().get(paneId);
-    if (isCcmuxPane(paneInfo?.paneTitle ?? null)) {
+    if (this.getPaneCache().get(paneId)?.ccmuxRole) {
       return Response.json({ success: true, sessionId: null }, { headers });
     }
 
@@ -3760,7 +3719,14 @@ export class DaemonServer {
   }
 
   /**
-   * Restart a session: kill process (if alive), then resume in the same tmux pane
+   * Restart a session: kill the agent, then resume it in the same tmux pane.
+   *
+   * Every refusal that can be decided up front happens BEFORE the SIGTERM:
+   * killing a session nothing can resume ends it for good. So the resume
+   * command is built from the pre-kill row first, and reused after the wait
+   * (the reconciler can reset a pane-tracked row's identity mid-wait). The
+   * command is typed only once the old process is gone AND the pane is back
+   * at a shell; anything else would land in a still-live agent's composer.
    */
   private async handleRestartSession(
     sessionId: string,
@@ -3782,10 +3748,80 @@ export class DaemonServer {
       );
     }
 
-    // Kill the process if it's still alive
-    if (session.pid) {
+    const resume = await this.buildRestartCommand(session);
+    if (!resume.ok) {
+      return Response.json({ error: resume.error }, { status: 400, headers });
+    }
+
+    if (await this.exitClosesPane(session)) {
+      return Response.json(
+        {
+          error:
+            "The agent is its pane's own command, so stopping it closes the " +
+            "pane; restart refused and nothing was killed",
+        },
+        { status: 400, headers },
+      );
+    }
+
+    if (this.restartsInFlight.has(sessionId)) {
+      return Response.json(
+        { error: "Session is already being restarted" },
+        { status: 409, headers },
+      );
+    }
+    this.restartsInFlight.add(sessionId);
+    try {
+      return await this.killAndResume(session, resume.command, headers);
+    } finally {
+      this.restartsInFlight.delete(sessionId);
+    }
+  }
+
+  /**
+   * Whether the agent is what its pane was opened to run (`tmux new-window
+   * claude`), directly or through a launcher that exits with it (npm's `node`
+   * wrapper, a `sh -c`), so the pane closes when it stops. An interactive
+   * shell gives each job its own process group; an agent still in the pane's
+   * own group has no prompt to return to. False when `ps` can't say.
+   */
+  private async exitClosesPane(session: Readonly<Session>): Promise<boolean> {
+    const root = this.paneOf(session)?.panePid;
+    if (!session.pid || !root) return false;
+    if (session.pid === root) return true;
+    try {
+      const ps = Bun.spawn(["ps", "-o", "pgid=", "-p", String(session.pid)], {
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      return Number(await new Response(ps.stdout).text()) === root;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The half of {@link handleRestartSession} past its up-front refusals. */
+  private async killAndResume(
+    session: Readonly<Session>,
+    resumeCommand: string,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    // tmux, not the shell, takes keys sent to a pane in copy-mode, and
+    // `send-keys` still reports success.
+    const inCopyMode = this.paneSendDeps.isPaneInMode ?? isPaneInMode;
+    if (session.tmuxPane && (await inCopyMode(session.tmuxPane))) {
+      return Response.json(
+        {
+          error: "Pane is in copy-mode; restart refused and nothing was killed",
+        },
+        { status: 409, headers },
+      );
+    }
+
+    const pid = session.pid;
+    if (pid) {
       try {
-        process.kill(session.pid, "SIGTERM");
+        process.kill(pid, "SIGTERM");
       } catch (err: unknown) {
         if (!isErrnoException(err) || err.code !== "ESRCH") {
           return Response.json(
@@ -3795,9 +3831,16 @@ export class DaemonServer {
         }
       }
 
-      // Poll until process exits (up to 5s). The outcome is deliberately
-      // ignored: a restart re-sends the resume command either way.
-      await this.waitForExit(session.pid, 5000);
+      if (!(await this.waitForExit(pid, RESTART_EXIT_TIMEOUT_MS))) {
+        return Response.json(
+          {
+            error:
+              `Process ${pid} did not exit within ${RESTART_EXIT_TIMEOUT_MS / 1000}s ` +
+              `of SIGTERM; resume command not sent (run \`${resumeCommand}\` once it exits)`,
+          },
+          { status: 409, headers },
+        );
+      }
     }
 
     // Resume in the same pane via the stable `%N` id, not the cached
@@ -3810,52 +3853,130 @@ export class DaemonServer {
     const target = session.tmuxPane;
     if (!target) {
       return Response.json(
-        { error: "Session's tmux pane closed during restart" },
+        {
+          error:
+            "Session's tmux pane closed during restart; run " +
+            `\`${resumeCommand}\` to resume`,
+        },
         { status: 409, headers },
       );
     }
-    const agent = this.getAgentByType(session.agentType);
 
-    let restartCommand: string;
-    if (agent?.resumeCommand) {
-      if (session.agentType === "codex" && !session.nativeSessionId) {
-        return Response.json(
-          { error: "Session has no native Codex session ID for resume" },
-          { status: 400, headers },
-        );
-      }
-      const resumeId = getMarkerKey(session);
-      restartCommand = substitutePlaceholders(agent.resumeCommand, {
-        id: resumeId,
-      });
-    } else {
-      const { command = "claude" } = await getPreferences();
-      restartCommand = session.nativeSessionId
-        ? `${command} --resume ${session.nativeSessionId}`
-        : command;
+    // The pid is not the whole story: a row with no known pid skipped the
+    // kill entirely, and a wrapper's exit can leave its agent child in the
+    // foreground. The resume command is shell input, so the pane must be
+    // sitting at a shell before it is typed.
+    const foreground = await this.waitForShellForeground(target);
+    if (!isShellCommand(foreground)) {
+      const shown = foreground ?? "unknown";
+      // Past a kill the agent is gone, so the refusal hands over the command
+      // that would have resumed it; without one nothing was touched.
+      return Response.json(
+        {
+          error: pid
+            ? `Agent exited but the pane foreground is "${shown}", not a shell; ` +
+              `resume command not sent (run \`${resumeCommand}\` to resume)`
+            : `Pane foreground is "${shown}", not a shell, and the session has ` +
+              "no pid to stop; nothing was killed",
+        },
+        { status: 409, headers },
+      );
     }
 
-    try {
-      const proc = Bun.spawn(
-        tmuxArgv("send-keys", "-t", target, restartCommand, "Enter"),
-        { stdout: "pipe", stderr: "pipe" },
-      );
-      const exitCode = await proc.exited;
-      if (exitCode !== 0) {
-        const stderr = await new Response(proc.stderr).text();
-        return Response.json(
-          { error: `tmux send-keys failed: ${stderr.trim()}` },
-          { status: 500, headers },
-        );
-      }
-    } catch (err: unknown) {
+    // Asked again: the user can scroll the pane while the agent exits.
+    if (await inCopyMode(target)) {
       return Response.json(
-        { error: `Failed to restart session: ${errorMessage(err)}` },
+        {
+          error:
+            "Pane is in copy-mode; resume command not sent " +
+            `(run \`${resumeCommand}\` to resume)`,
+        },
+        { status: 409, headers },
+      );
+    }
+
+    const sent = await this.paneSendDeps.sendLiteralToPane(
+      target,
+      resumeCommand,
+      true,
+    );
+    if (!sent) {
+      return Response.json(
+        {
+          error:
+            "tmux send-keys failed; run " +
+            `\`${resumeCommand}\` in the pane to resume`,
+        },
         { status: 500, headers },
       );
     }
 
     return Response.json({ success: true }, { headers });
+  }
+
+  /**
+   * The command that resumes `session`, or why there is none. An agent's
+   * `resumeCommand` wins; only Claude has the `--resume <id>` fallback, since
+   * typing the claude binary into another agent's pane starts the wrong agent.
+   * A command that names the session (an `{id}` template, or that fallback)
+   * needs the native id: the synthetic `<agent>_pane<N>` id resumes nothing,
+   * and Claude without one would start a fresh session. Id-less templates
+   * (`opencode --continue`, `pi -c`) resume the cwd's latest session and
+   * need nothing.
+   */
+  private async buildRestartCommand(
+    session: Session,
+  ): Promise<{ ok: true; command: string } | { ok: false; error: string }> {
+    const template = this.getAgentByType(session.agentType)?.resumeCommand;
+    const noNativeId = {
+      ok: false as const,
+      error:
+        `Session has no native ${getAgentDisplayName(session.agentType)} ` +
+        "session ID to resume; restart refused and nothing was killed",
+    };
+
+    if (template) {
+      if (!template.includes("{id}")) return { ok: true, command: template };
+      if (!session.nativeSessionId) return noNativeId;
+      return {
+        ok: true,
+        command: substitutePlaceholders(template, {
+          id: session.nativeSessionId,
+        }),
+      };
+    }
+
+    if (session.agentType !== "claude") {
+      return {
+        ok: false,
+        error:
+          `Agent '${session.agentType}' has no resume command; set ` +
+          `'agents.${session.agentType}.resumeCommand' in ccmux.json to restart it`,
+      };
+    }
+    if (!session.nativeSessionId) return noNativeId;
+    const { command = "claude" } = await getPreferences();
+    return {
+      ok: true,
+      command: `${command} --resume ${session.nativeSessionId}`,
+    };
+  }
+
+  /**
+   * The pane's foreground command, polled briefly until it is a shell: the
+   * shell takes the terminal back a moment after the agent exits. Null when
+   * the probe fails (a closed pane), which the caller treats as not-a-shell.
+   */
+  private async waitForShellForeground(pane: string): Promise<string | null> {
+    const getPaneCommand =
+      this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand;
+    const deadline = Date.now() + RESTART_SHELL_WAIT_MS;
+    let foreground = await getPaneCommand(pane);
+    while (!isShellCommand(foreground) && Date.now() < deadline) {
+      await Bun.sleep(100);
+      foreground = await getPaneCommand(pane);
+    }
+    return foreground;
   }
 
   /**
@@ -3955,7 +4076,8 @@ export class DaemonServer {
         "Session is an invocation; cancel it instead of interrupting",
       );
     }
-    const pane = session.trackingMode === "background" ? null : session.tmuxPane;
+    const pane =
+      session.trackingMode === "background" ? null : session.tmuxPane;
     if (!pane) {
       return refuse(400, "no-pane", "Session has no associated tmux pane");
     }
@@ -5167,6 +5289,18 @@ export class DaemonServer {
         // last broadcast never get this `init`; if this `init` carried
         // something else, the clients now disagree until the next broadcast.
         for (const row of sessions) {
+          const pane = this.lastPaneMetadata.get(row.id);
+          if (pane === undefined) {
+            this.lastPaneMetadata.set(row.id, {
+              summary: row.summary,
+              tmuxTarget: row.tmuxTarget,
+            });
+          } else if (
+            pane?.summary !== row.summary ||
+            pane?.tmuxTarget !== row.tmuxTarget
+          ) {
+            this.lastPaneMetadata.set(row.id, null);
+          }
           const sent = this.lastProject.get(row.id);
           if (sent === undefined) this.lastProject.set(row.id, row.project);
           else if (sent !== row.project) this.projectUnsettled.add(row.id);
@@ -5273,7 +5407,7 @@ export class DaemonServer {
         if (!isVisibleNow && wasVisible) {
           // Pane lost — demote from visible
           this.visibleSessions.delete(session.id);
-          this.lastPaneSummary.delete(session.id);
+          this.lastPaneMetadata.delete(session.id);
           this.lastProject.delete(session.id);
           this.projectUnsettled.delete(session.id);
           return {
@@ -5290,7 +5424,7 @@ export class DaemonServer {
         const sessionId = event.sessionId!;
         if (this.visibleSessions.has(sessionId)) {
           this.visibleSessions.delete(sessionId);
-          this.lastPaneSummary.delete(sessionId);
+          this.lastPaneMetadata.delete(sessionId);
           this.lastProject.delete(sessionId);
           this.projectUnsettled.delete(sessionId);
           return {
@@ -6210,17 +6344,27 @@ export class DaemonServer {
       }
 
       // A `--pr` spawn checks out the PR's OWN head ref, so its branch is
-      // decided here rather than by the worktree's name. Two steps, in this
-      // order:
+      // decided here rather than by the worktree's name. Three steps, in
+      // this order:
       //
-      // 1. The branch already being checked out somewhere is opened rather
+      // 1. `checkPRBranch` refuses a fork PR whose head name is unsafe to
+      //    use (the user's `main`, a branch that does not track it). This
+      //    comes first because step 2 skips every identity check.
+      // 2. The branch already being checked out somewhere is opened rather
       //    than refused: Enter on a checked-out PR goes THERE. Confirmed
       //    again under the repo lock inside `createWorktree`.
-      // 2. The fetch and the branch decision, which `preparePRBranch` runs
-      //    under the repo lock and releases before returning — it must not
-      //    still hold it when `createWorktree` takes the same lock below.
+      // 3. Otherwise the fetch and the branch decision, which
+      //    `preparePRBranch` runs under the repo lock and releases before
+      //    returning — it must not still hold it when `createWorktree` takes
+      //    the same lock below.
       let prBranch: string | undefined;
       let prBranchExisted: boolean | undefined;
+      // Whether the existing branch this spawn lands on is proven to track
+      // this PR. `configurePRBranch` may write only such a branch or one the
+      // spawn creates. An occupied same-repo branch that proves nothing is
+      // still opened (its name is the PR's head in the PR's own repo), but
+      // its pull and push config is the user's and stays as it is.
+      let prBranchProven = false;
       // `undefined` until prepare looks the base up. Occupied skips prepare,
       // and `configurePRBranch` must not treat that as a decline (a `null`
       // would unset the `ccmux-base` the first spawn recorded).
@@ -6234,19 +6378,24 @@ export class DaemonServer {
         if (mismatch) {
           return Response.json({ error: mismatch }, { status: 400, headers });
         }
-        const occupied = await branchCheckedOutAt(
-          mainRepoRoot,
-          prSource.headRefName,
-        );
+        const checked = await checkPRBranch(mainRepoRoot, prSource);
+        if (!checked.ok) {
+          return Response.json(
+            { error: checked.error },
+            { status: 400, headers },
+          );
+        }
+        prBranch = prSource.headRefName;
+        const occupied = await branchCheckedOutAt(mainRepoRoot, prBranch);
         if (occupied) {
           // Open that checkout rather than refusing. `createWorktree` will
           // confirm under the repo lock and open it; skip the fetch — the
           // branch is already here. Leave `prBase` unset so the later
           // `configurePRBranch` does not wipe a still-correct `ccmux-base`.
-          prBranch = prSource.headRefName;
           // Occupied means the branch exists; carried, not re-derived
           // (see `branchExists` in `worktree-create.ts`).
           prBranchExisted = true;
+          prBranchProven = checked.value.proven;
         } else {
           const prepared = await preparePRBranch(mainRepoRoot, prSource);
           if (!prepared.ok) {
@@ -6255,7 +6404,8 @@ export class DaemonServer {
               { status: 400, headers },
             );
           }
-          prBranch = prSource.headRefName;
+          // Prepare refuses any existing branch that does not track the PR.
+          prBranchProven = prepared.value.branchExisted;
           // Only this answer came through the checks that prove the branch is
           // this PR's, and the prep released the repo lock before returning,
           // so the create must not re-derive it (issue #157).
@@ -6419,7 +6569,10 @@ export class DaemonServer {
         worktreeInfo = created.result;
         spawnCwd = created.result.path;
         // After creation, and on the reused-branch path too: every write is
-        // idempotent, so a branch an older ccmux left half-configured heals.
+        // idempotent, so a proven branch missing `pushRemote` heals.
+        //
+        // `branchCreated` rather than prepare's "no such branch": one the
+        // user checked out since then is opened, and it is theirs.
         //
         // A failure is CARRIED rather than returned here, because by now the
         // worktree exists: it is reported through `setupFailure` below, which
@@ -6427,7 +6580,11 @@ export class DaemonServer {
         // (the worktree is deliberately not rolled back, and the response has
         // to name what the user now owns). Declared above the block so this
         // survives it.
-        if (prSource) {
+        if (prSource && !prBranchProven && !created.result.branchCreated) {
+          warnings.push(
+            `left the tracking config of '${created.result.branch}' as it was: it is already checked out and does not track PR #${prSource.number}`,
+          );
+        } else if (prSource) {
           const configured = await configurePRBranch(
             mainRepoRoot,
             created.result.branch,

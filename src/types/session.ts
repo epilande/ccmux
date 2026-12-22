@@ -1,3 +1,4 @@
+import type { PaneRole } from "../lib/pane-role";
 import type { InvocationStatus } from "./invocation";
 
 /**
@@ -444,4 +445,6 @@ export interface TmuxPane {
   currentCommand: string | null;
   /** Current working directory of the pane */
   currentPath: string | null;
+  /** Set when the pane is ccmux's own surface, not somewhere work happens. */
+  ccmuxRole?: PaneRole | null;
 }

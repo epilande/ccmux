@@ -48,6 +48,7 @@ const HOOKS_JSON = "ccmux-copilot.json";
  */
 export class CopilotHookAdapter implements HookAdapter {
   readonly agentType = "copilot";
+  readonly requiresJq = true;
 
   constructor(private readonly copilotDir = COPILOT_DIR) {}
 

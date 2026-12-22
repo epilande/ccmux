@@ -12,7 +12,7 @@ import { mkdir } from "node:fs/promises";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { PICKER_PANE_TITLE, SIDEBAR_PANE_TITLE } from "../lib/config";
+import type { PaneRole } from "../lib/pane-role";
 import type { AgentStateFile } from "./agent-state";
 import {
   cleanStateEntries,
@@ -1125,7 +1125,7 @@ describe("end-idle gate", () => {
             paneId: "%9",
             currentPath: candidate.path,
             currentCommand: "claude",
-            paneTitle: null,
+            ccmuxRole: null,
           },
         ],
       });
@@ -1441,7 +1441,7 @@ describe("end-idle gate", () => {
             paneId: "%9",
             currentPath: candidate.path,
             currentCommand: "claude",
-            paneTitle: null,
+            ccmuxRole: null,
           },
         ],
       });
@@ -3649,8 +3649,8 @@ describe("paneOccupants", () => {
     paneId: string,
     currentPath: string | null,
     currentCommand: string | null,
-    paneTitle: string | null = null,
-  ) => ({ paneId, currentPath, currentCommand, paneTitle });
+    ccmuxRole: PaneRole | null = null,
+  ) => ({ paneId, currentPath, currentCommand, ccmuxRole });
 
   it("reports a pane running a command inside the worktree", () => {
     const found = paneOccupants(
@@ -3683,31 +3683,28 @@ describe("paneOccupants", () => {
 
   // A sidebar reports `bun`, not a shell and not `ccmux`, so the shell
   // exemption never covered it — and the popup picker, where TMUX_PANE is
-  // unset, sends no `callerPane` to cover it either. The title is what
+  // unset, sends no `callerPane` to cover it either. The role is what
   // identifies a surface.
-  it("exempts a ccmux surface by its pane title", () => {
+  it("exempts a ccmux surface by its role", () => {
     expect(
       paneOccupants(
         [
-          pane("%1", "/wt/feature", "bun", SIDEBAR_PANE_TITLE),
-          pane("%2", "/wt/feature", "bun", PICKER_PANE_TITLE),
+          pane("%1", "/wt/feature", "bun", "sidebar"),
+          pane("%2", "/wt/feature", "bun", "picker"),
         ],
         "/wt/feature",
       ),
     ).toEqual([]);
   });
 
-  // The exemption is the ccmux prefix, not the command: an agent that happens
-  // to run under `bun` is still somebody working.
+  // The exemption is the role, not the command: an agent that happens to run
+  // under `bun` is still somebody working.
   it("does NOT exempt a non-ccmux pane running the same command", () => {
     const found = paneOccupants(
-      [
-        pane("%1", "/wt/feature", "bun", "zsh"),
-        pane("%2", "/wt/feature", "bun"),
-      ],
+      [pane("%1", "/wt/feature", "bun")],
       "/wt/feature",
     );
-    expect(found.map((p) => p.paneId)).toEqual(["%1", "%2"]);
+    expect(found.map((p) => p.paneId)).toEqual(["%1"]);
   });
 
   // An editor is not an agent, but it IS somebody working — which is why this
@@ -3766,7 +3763,7 @@ describe("runPrune live-pane guard", () => {
           paneId: "%7",
           currentPath: candidate.path,
           currentCommand: "claude",
-          paneTitle: null,
+          ccmuxRole: null,
         },
       ],
     });
@@ -3790,7 +3787,7 @@ describe("runPrune live-pane guard", () => {
           paneId: "%7",
           currentPath: candidate.path,
           currentCommand: "zsh",
-          paneTitle: null,
+          ccmuxRole: null,
         },
       ],
     });
@@ -3811,7 +3808,7 @@ describe("runPrune live-pane guard", () => {
           paneId: "%7",
           currentPath: candidate.path,
           currentCommand: "bun",
-          paneTitle: SIDEBAR_PANE_TITLE,
+          ccmuxRole: "sidebar",
         },
       ],
     });
@@ -3849,7 +3846,7 @@ describe("runPrune live-pane guard", () => {
           paneId: "%7",
           currentPath: busy.path,
           currentCommand: "node",
-          paneTitle: null,
+          ccmuxRole: null,
         },
       ],
     });
@@ -3886,7 +3883,7 @@ describe("runPrune callerPane exemption", () => {
         paneId: "%9",
         currentPath: candidate.path,
         currentCommand: "ccmux",
-        paneTitle: null,
+        ccmuxRole: null,
       },
     ];
 
@@ -3913,13 +3910,13 @@ describe("runPrune callerPane exemption", () => {
           paneId: "%9",
           currentPath: candidate.path,
           currentCommand: "ccmux",
-          paneTitle: null,
+          ccmuxRole: null,
         },
         {
           paneId: "%3",
           currentPath: candidate.path,
           currentCommand: "claude",
-          paneTitle: null,
+          ccmuxRole: null,
         },
       ],
     });

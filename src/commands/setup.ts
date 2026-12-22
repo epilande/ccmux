@@ -1,6 +1,11 @@
 import { Command } from "commander";
 import { isDaemonRunningAsync } from "../daemon";
 import { createBuiltinHookAdapters } from "../daemon/adapters";
+import {
+  describeJqProblems,
+  findJqBlockedAgents,
+  jqBlockedInstallMessage,
+} from "../daemon/adapters/jq-requirement";
 import type { HookAdapter, HookAdapterOutcome } from "../daemon/hook-adapter";
 import { getAgentExecutable } from "../lib/agents";
 
@@ -36,6 +41,7 @@ async function printStatus(adapters: HookAdapter[]): Promise<void> {
     const anomalies = (await adapter.describeInstallAnomalies?.()) ?? [];
     for (const line of anomalies) console.log(`  ${line}`);
   }
+  for (const line of describeJqProblems(adapters)) console.log(`\n${line}`);
 }
 
 async function printDaemonRestartHint(): Promise<void> {
@@ -71,7 +77,14 @@ export function findMissingAgents(
 interface AdapterCommand {
   banner: string;
   run: (adapter: HookAdapter) => Promise<HookAdapterOutcome>;
-  summarize: (changed: number, skipped: number, total: number) => string;
+  summarize: (counts: AdapterCounts) => string;
+}
+
+interface AdapterCounts {
+  changed: number;
+  skipped: number;
+  failed: number;
+  total: number;
 }
 
 async function runAdapterCommand(
@@ -81,6 +94,7 @@ async function runAdapterCommand(
   console.log(`${command.banner}\n`);
   let changed = 0;
   let skipped = 0;
+  let failed = 0;
   for (const adapter of adapters) {
     console.log(`${adapter.agentType}:`);
     // One adapter's failure must not abort the rest: a combined run
@@ -95,14 +109,21 @@ async function runAdapterCommand(
         `  Failed: ${error instanceof Error ? error.message : String(error)}`,
       );
       process.exitCode = 1;
+      failed += 1;
     }
     console.log();
   }
-  console.log(command.summarize(changed, skipped, adapters.length));
+  console.log(
+    command.summarize({ changed, skipped, failed, total: adapters.length }),
+  );
   await printDaemonRestartHint();
 }
 
-function runInstall(adapters: HookAdapter[], skip: Set<string>): Promise<void> {
+function runInstall(
+  adapters: HookAdapter[],
+  skip: Set<string>,
+  jqBlocked: Set<string>,
+): Promise<void> {
   return runAdapterCommand(adapters, {
     banner: "Setting up ccmux hooks...",
     run: (adapter) => {
@@ -115,26 +136,39 @@ function runInstall(adapters: HookAdapter[], skip: Set<string>): Promise<void> {
           ],
         });
       }
+      // Refuse rather than warn: the hooks would write no markers, and for
+      // Claude installed hooks also turn off pane tracking, hiding sessions.
+      if (jqBlocked.has(adapter.agentType)) {
+        return Promise.reject(
+          new Error(jqBlockedInstallMessage(adapter.agentType)),
+        );
+      }
       return adapter.install();
     },
-    summarize: (changed, skipped, total) => {
+    summarize: ({ changed, skipped, failed, total }) => {
       const attempted = total - skipped;
       const skipNote =
         skipped > 0 ? ` (${skipped} skipped: not found on PATH)` : "";
       if (attempted === 0) {
         return "No agents set up: no supported agent executables found on PATH. Use --agent <name> to force install.";
       }
+      const failNote =
+        failed > 0
+          ? ` ${failed} ${plural("agent", failed)} failed (see messages above).`
+          : "";
+      const succeeded = attempted - failed;
       if (changed === 0) {
+        if (succeeded === 0) return `No agents set up.${failNote}`;
         const skipDetail =
           skipped > 0 ? `, ${skipped} skipped: not found on PATH` : "";
-        return `No changes (${attempted} ${plural("agent", attempted)} already set up${skipDetail}).`;
+        return `No changes (${succeeded} ${plural("agent", succeeded)} already set up${skipDetail}).${failNote}`;
       }
-      if (changed === attempted) {
-        return `Setup complete for ${changed} ${plural("agent", changed)}${skipNote}. Restart sessions to pick up hooks.`;
+      if (changed === succeeded) {
+        return `Setup complete for ${changed} ${plural("agent", changed)}${skipNote}. Restart sessions to pick up hooks.${failNote}`;
       }
-      return `Setup complete: ${changed} of ${attempted} ${plural("agent", attempted)} newly configured${
+      return `Setup complete: ${changed} of ${succeeded} ${plural("agent", succeeded)} newly configured${
         skipped > 0 ? skipNote : " (others already set up)"
-      }.`;
+      }.${failNote}`;
     },
   });
 }
@@ -143,7 +177,7 @@ function runUninstall(adapters: HookAdapter[]): Promise<void> {
   return runAdapterCommand(adapters, {
     banner: "Removing ccmux hooks...",
     run: (adapter) => adapter.uninstall(),
-    summarize: (changed, _skipped, total) => {
+    summarize: ({ changed, total }) => {
       if (changed === 0) return "No changes made (see messages above).";
       if (changed === total) return "Hooks fully removed.";
       return `Removed hooks for ${changed} of ${total} ${plural("agent", total)} (see messages above for skipped).`;
@@ -194,7 +228,11 @@ export function createSetupCommand(): Command {
         const missing = explicit
           ? new Set<string>()
           : findMissingAgents(selected);
-        await runInstall(selected, missing);
+        await runInstall(
+          selected,
+          missing,
+          findJqBlockedAgents(selected, missing),
+        );
       }
     });
 }

@@ -30,6 +30,7 @@ import { ClaudeBackgroundSource } from "./sources/claude-background";
 import { LogWatcher } from "./watcher";
 import { ClaudeLogAdapter } from "./adapters/claude/log-adapter";
 import { createBuiltinHookAdapters } from "./adapters";
+import { describeJqProblems } from "./adapters/jq-requirement";
 import { CodexLogAdapter } from "./adapters/codex/log-adapter";
 import { CopilotLogAdapter } from "./adapters/copilot/log-adapter";
 import type { LogAdapter, SessionMetadata } from "./log-adapter";
@@ -468,9 +469,10 @@ export class Daemon {
     // daemon run that exited mid-invocation (SIGKILL, OOM, crash).
     // Their agents would otherwise keep running and consume the user's
     // subscription quota. Best-effort: errors are swallowed. MUST run
-    // before the server starts serving /invoke: the sweep kills every
-    // ccmux-invoke-* session indiscriminately, so an invocation admitted
-    // in the boot window would be reaped as a false orphan.
+    // before the server starts serving /invoke, so no invocation of ours
+    // is admitted mid-sweep. It also runs before the port binds, so it must
+    // spare the sessions of a live daemon on another port, even when this
+    // start then fails.
     const reaped = await sweepOrphanInvokeSessions();
     if (reaped > 0) {
       console.log(
@@ -1299,13 +1301,16 @@ export class Daemon {
   /**
    * Print any one-shot install anomalies the registered adapters
    * know about (e.g., the Codex hooks feature flag enabled without
-   * ccmux hook scripts, or the inverse). Runs once at daemon start.
+   * ccmux hook scripts, or the inverse), plus jq missing for the hooks
+   * that need it. Runs once at daemon start.
    */
   private async reportHookInstallAnomalies(): Promise<void> {
     for (const adapter of this.hookManager.listAdapters()) {
       const warnings = (await adapter.describeInstallAnomalies?.()) ?? [];
       for (const warning of warnings) console.warn(warning);
     }
+    for (const warning of describeJqProblems(this.hookManager.listAdapters()))
+      console.warn(`Warning: ${warning}`);
   }
 
   /**

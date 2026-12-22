@@ -6,7 +6,7 @@ it.each([
   { sidebar: true, tmux: "test", early: true },
   { sidebar: false, tmux: "test", early: false },
   { sidebar: true, tmux: "", early: false },
-])("preserves focus and scopes truecolor to tmux sidebars (%j)", async (scenario) => {
+])("preserves focus, scopes truecolor to tmux sidebars and treats tmux as local (%j)", async (scenario) => {
   // Module mocks stay in a subprocess because other TUI tests share these modules.
   const proc = Bun.spawn(
     [
@@ -30,6 +30,7 @@ it.each([
           ...core,
           createCliRenderer: async (config) => {
             assert.deepEqual(config.environment, ${scenario.sidebar && scenario.tmux ? '{ COLORTERM: "truecolor" }' : 'undefined'});
+            assert.equal(config.remote, ${scenario.tmux ? 'false' : 'undefined'}, "tmux is local even over SSH");
             assert.equal(process.env.COLORTERM, undefined, "must not mutate the process environment");
             started.resolve();
             await ready.promise;

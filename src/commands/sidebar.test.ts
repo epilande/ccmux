@@ -9,20 +9,25 @@ import {
   ccmuxPortEnvPrefix,
   sidebarSpawnCmd,
 } from "./sidebar";
+import { SIDEBAR_PANE_CONDITION } from "../lib/pane-role";
 import { PANE_FIELD_SEP } from "../lib/tmux-format";
 
 // Joins fields with the same separator the production format strings use.
 const row = (...fields: string[]) => fields.join(PANE_FIELD_SEP);
 
+// PANE_ROLE_FIELDS values: option, pane pid, start command.
+const PLAIN = ["", "1", "/bin/zsh"];
+const SIDEBAR = [`sidebar:${process.pid}:1`, "1", "/bin/zsh"];
+
 describe("parseToggleState", () => {
   it("extracts sidebar panes, windows, and non-sidebar paths", () => {
-    // Format: "#{pane_id}<sep>#{session_name}:#{window_index}<sep>#{pane_title}<sep>#{pane_current_path}<sep>#{session_attached}<sep>#{window_active}"
+    // Format: "#{pane_id}<sep>#{session_name}:#{window_index}<sep>#{pane_current_path}<sep>#{session_attached}<sep>#{window_active}<sep>PANE_ROLE_FIELDS"
     const output = [
-      row("%0", "main:0", "zsh", "/home/user/project-a", "1", "1"),
-      row("%1", "main:0", "ccmux-sidebar", "/somewhere/else", "1", "1"),
-      row("%2", "main:1", "nvim", "/home/user/project-b", "1", "0"),
-      row("%3", "work:0", "ccmux-sidebar", "/somewhere/else", "0", "1"),
-      row("%4", "work:0", "zsh", "/home/user/work", "0", "1"),
+      row("%0", "main:0", "/home/user/project-a", "1", "1", ...PLAIN),
+      row("%1", "main:0", "/somewhere/else", "1", "1", ...SIDEBAR),
+      row("%2", "main:1", "/home/user/project-b", "1", "0", ...PLAIN),
+      row("%3", "work:0", "/somewhere/else", "0", "1", ...SIDEBAR),
+      row("%4", "work:0", "/home/user/work", "0", "1", ...PLAIN),
     ].join("\n");
     const result = parseToggleState(output);
     expect(result.sidebarPaneIds).toEqual(["%1", "%3"]);
@@ -39,18 +44,18 @@ describe("parseToggleState", () => {
   it("marks active windows of attached sessions only", () => {
     const output = [
       // attached session, active window -> priority
-      row("%0", "main:0", "zsh", "/a", "1", "1"),
+      row("%0", "main:0", "/a", "1", "1", ...PLAIN),
       // attached session, inactive window
-      row("%1", "main:1", "zsh", "/b", "1", "0"),
+      row("%1", "main:1", "/b", "1", "0", ...PLAIN),
       // detached session, active window -> not priority
-      row("%2", "work:0", "zsh", "/c", "0", "1"),
+      row("%2", "work:0", "/c", "0", "1", ...PLAIN),
     ].join("\n");
     const result = parseToggleState(output);
     expect(result.activeWindows).toEqual(new Set(["main:0"]));
   });
 
   it("leaves activeWindows empty when attachment fields are absent", () => {
-    const output = row("%0", "main:0", "zsh", "/home/user");
+    const output = row("%0", "main:0", "/home/user");
     const result = parseToggleState(output);
     expect(result.activeWindows).toEqual(new Set());
     expect(result.windows.get("main:0")).toBe("/home/user");
@@ -58,9 +63,9 @@ describe("parseToggleState", () => {
 
   it("uses first non-sidebar pane path per window", () => {
     const output = [
-      row("%0", "main:0", "ccmux-sidebar", "/wrong/path", "1", "1"),
-      row("%1", "main:0", "zsh", "/correct/path", "1", "1"),
-      row("%2", "main:0", "nvim", "/other/path", "1", "1"),
+      row("%0", "main:0", "/wrong/path", "1", "1", ...SIDEBAR),
+      row("%1", "main:0", "/correct/path", "1", "1", ...PLAIN),
+      row("%2", "main:0", "/other/path", "1", "1", ...PLAIN),
     ].join("\n");
     const result = parseToggleState(output);
     expect(result.windows.get("main:0")).toBe("/correct/path");
@@ -68,8 +73,8 @@ describe("parseToggleState", () => {
 
   it("returns empty results for no sidebars", () => {
     const output = [
-      row("%0", "main:0", "zsh", "/home/user", "1", "1"),
-      row("%1", "main:1", "nvim", "/home/user/code", "1", "0"),
+      row("%0", "main:0", "/home/user", "1", "1", ...PLAIN),
+      row("%1", "main:1", "/home/user/code", "1", "0", ...PLAIN),
     ].join("\n");
     const result = parseToggleState(output);
     expect(result.sidebarPaneIds).toEqual([]);
@@ -86,7 +91,7 @@ describe("parseToggleState", () => {
   });
 
   it("handles sidebar-only windows (no non-sidebar pane path)", () => {
-    const output = row("%0", "main:0", "ccmux-sidebar", "/some/path", "1", "1");
+    const output = row("%0", "main:0", "/some/path", "1", "1", ...SIDEBAR);
     const result = parseToggleState(output);
     expect(result.sidebarPaneIds).toEqual(["%0"]);
     expect(result.sidebarWindows).toEqual(new Set(["main:0"]));
@@ -148,43 +153,30 @@ describe("parseAutoOpenHook", () => {
 describe("parseSidebarPaneIds", () => {
   it("extracts sidebar pane IDs from mixed panes", () => {
     const output = [
-      row("%0", "zsh"),
-      row("%1", "ccmux-sidebar"),
-      row("%2", "nvim"),
-      row("%3", "ccmux-sidebar"),
+      row("%0", ...PLAIN),
+      row("%1", ...SIDEBAR),
+      row("%2", `picker:${process.pid}:1`, "1", "/bin/zsh"),
+      row("%3", "", "1", '"sleep 0.10 && exec ccmux sidebar"'),
     ].join("\n");
     expect(parseSidebarPaneIds(output)).toEqual(["%1", "%3"]);
   });
 
   it("returns empty array when no sidebars", () => {
-    const output = [row("%0", "zsh"), row("%1", "nvim")].join("\n");
+    const output = [row("%0", ...PLAIN), row("%1", ...PLAIN)].join("\n");
     expect(parseSidebarPaneIds(output)).toEqual([]);
   });
 
   it("returns empty array for empty output", () => {
     expect(parseSidebarPaneIds("")).toEqual([]);
   });
-
-  it("handles single sidebar pane", () => {
-    expect(parseSidebarPaneIds(row("%5", "ccmux-sidebar"))).toEqual(["%5"]);
-  });
-
-  it("ignores partial title matches", () => {
-    const output = [
-      row("%0", "ccmux-sidebar-old"),
-      row("%1", "ccmux-sidebar"),
-      row("%2", "my-ccmux-sidebar"),
-    ].join("\n");
-    expect(parseSidebarPaneIds(output)).toEqual(["%1"]);
-  });
 });
 
 describe("resizeHookCommand", () => {
-  // Verified live on tmux 3.6a: resizing one window re-pins only that window's
+  // Verified live on tmux 3.3a and 3.8: resizing one window re-pins only that window's
   // sidebar, a sidebar-less window is a no-op, and no ccmux process is started.
   it("emits the exact synchronous tmux command hook body", () => {
     expect(resizeHookCommand(30)).toBe(
-      `run-shell -C '#{P:#{?#{==:#{pane_title},ccmux-sidebar},resize-pane -t #{pane_id} -x 30 ; ,}}'`,
+      `run-shell -C '#{P:#{?${SIDEBAR_PANE_CONDITION},resize-pane -t #{pane_id} -x 30 ; ,}}'`,
     );
   });
 
@@ -192,7 +184,6 @@ describe("resizeHookCommand", () => {
     // The whole point of the rewrite: a client attach resizes every window, and
     // a ~120ms CLI boot per firing is what made that quadratic.
     expect(resizeHookCommand(42)).not.toContain("ccmux sidebar --resize");
-    expect(resizeHookCommand(42)).not.toContain("ccmux ");
   });
 
   it("scopes the work to the resized window synchronously in-process", () => {
@@ -206,10 +197,11 @@ describe("resizeHookCommand", () => {
     expect(cmd).not.toContain("list-panes -a");
   });
 
-  it("uses native tmux #{P:...} pane loop matching sidebar title", () => {
+  it("uses native tmux #{P:...} pane loop, never the pane title", () => {
     const cmd = resizeHookCommand(42);
     expect(cmd).toContain("#{P:");
-    expect(cmd).toContain("ccmux-sidebar");
+    expect(cmd).toContain("@ccmux_role");
+    expect(cmd).not.toContain("pane_title");
     expect(cmd).toContain("resize-pane -t #{pane_id} -x 42");
   });
 
@@ -235,6 +227,12 @@ describe("parseResizeHook", () => {
     // recognize (and so be able to replace) a body registered before it.
     const output =
       "window-resized[99] -> run-shell -b 'ccmux sidebar --resize --width 30 --socket /tmp/tmux-501/default'";
+    expect(parseResizeHook(output)).toBe(true);
+  });
+
+  it("still detects the hook body that filtered on the pane title", () => {
+    const output =
+      'window-resized[99] run-shell -C "#{P:#{?#{==:#{pane_title},ccmux-sidebar},resize-pane -t #{pane_id} -x 30 ; ,}}"';
     expect(parseResizeHook(output)).toBe(true);
   });
 

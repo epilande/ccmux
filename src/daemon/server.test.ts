@@ -110,7 +110,7 @@ type ServerInternals = {
   visibleSessions: Set<string>;
   /** Exposed so a test can read what was last put on the wire for a session,
    *  which is the invariant the three writers of this map all keep. */
-  lastPaneSummary: Map<string, string | null>;
+  lastPaneMetadata: Map<string, { summary: string | null; tmuxTarget: string | null } | null>;
   lastSidebarState: {
     selectedSessionId: string | null;
     selectedHeaderKey: string | null;
@@ -849,7 +849,7 @@ describe("DaemonServer", () => {
       };
       // Demoted before the PR lookup lands, the way a removal leaves it.
       internals.visibleSessions.delete("match");
-      internals.lastPaneSummary.delete("match");
+      internals.lastPaneMetadata.delete("match");
 
       await internals.onBranchPRsChanged("/Users/test/proj", "feat/x");
 
@@ -857,7 +857,7 @@ describe("DaemonServer", () => {
       // for it either: the sync iterates visible sessions only, so nothing
       // would ever reap it.
       expect(events).toEqual([]);
-      expect(internals.lastPaneSummary.has("match")).toBe(false);
+      expect(internals.lastPaneMetadata.has("match")).toBe(false);
     });
   });
 
@@ -1454,7 +1454,7 @@ describe("DaemonServer", () => {
 
       expect(response.status).toBe(400);
       expect(data.error).toBe(
-        "Session has no native Codex session ID for resume",
+        "Session has no native Codex session ID to resume; restart refused and nothing was killed",
       );
     });
 
@@ -2416,9 +2416,9 @@ describe("DaemonServer", () => {
     });
 
     it("should skip ccmux-owned panes (sidebar, picker)", async () => {
-      for (const title of ["ccmux-sidebar", "ccmux-picker"]) {
+      for (const ccmuxRole of ["sidebar", "picker"] as const) {
         const paneCache = new Map<string, TmuxPane>();
-        paneCache.set("%5", fakePane({ paneId: "%5", paneTitle: title }));
+        paneCache.set("%5", fakePane({ paneId: "%5", ccmuxRole }));
         const { internals } = createServer(undefined, paneCache);
 
         const response = await postActivePane(internals, "%5");
@@ -2429,7 +2429,21 @@ describe("DaemonServer", () => {
 
         expect(data.success).toBe(true);
         expect(data.sessionId).toBeNull();
+        expect(internals.lastActivePaneId).not.toBe("%5");
       }
+    });
+
+    it("should track a pane that only has a ccmux title", async () => {
+      const paneCache = new Map<string, TmuxPane>();
+      paneCache.set(
+        "%5",
+        fakePane({ paneId: "%5", paneTitle: "ccmux-notes", ccmuxRole: null }),
+      );
+      const { internals } = createServer(undefined, paneCache);
+
+      await postActivePane(internals, "%5");
+
+      expect(internals.lastActivePaneId).toBe("%5");
     });
 
     it("should dedup consecutive identical pane IDs", async () => {
@@ -8772,6 +8786,68 @@ describe("POST /spawn with --pr and --issue", () => {
     worktree?: { name: string; path: string; branch: string; created: boolean };
   }
 
+  /** A fork PR whose head branch is literally `main`. */
+  const FORK_URL = "https://github.com/LiadOz/ccmux.git";
+  const FORK_MAIN_PR = {
+    ...PR_JSON,
+    headRefName: "main",
+    isCrossRepository: true,
+    headRepository: { name: "ccmux" },
+    headRepositoryOwner: { login: "LiadOz" },
+  };
+
+  /** Make local `main` track `origin/main`, the way a clone leaves it. */
+  function trackOriginMain(repo: string): void {
+    runFixtureGit(repo, "config", "branch.main.remote", "origin");
+    runFixtureGit(repo, "config", "branch.main.merge", "refs/heads/main");
+  }
+
+  /** A branch's tip plus every `branch.<name>.*` key, for before/after. */
+  function branchState(repo: string, branch: string): string {
+    const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return [
+      gitOut(repo, "rev-parse", "--verify", `refs/heads/${branch}`),
+      gitOut(repo, "config", "--get-regexp", `^branch\\.${escaped}\\.`),
+    ].join("\n");
+  }
+
+  /**
+   * Spawn fork PR `pr`, expect a refusal giving `reason`, and prove that none
+   * of `branches` moved, HEAD stayed put, and no worktree was made.
+   */
+  async function expectForkRefused(
+    repo: string,
+    pr: object,
+    branches: string[],
+    reason: string,
+  ): Promise<void> {
+    const before = branches.map((branch) => branchState(repo, branch));
+    const head = gitOut(repo, "symbolic-ref", "HEAD");
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv(pr);
+    try {
+      const res = await spawnInto(internals, {
+        agent: "claude",
+        cwd: repo,
+        pr: 7,
+      });
+      const body = (await res.json()) as SpawnBody;
+
+      expect(res.status).toBe(400);
+      expect(body.error).toContain(reason);
+      expect(body.error).toContain("gh pr checkout 7 --branch <name>");
+      expect(branches.map((branch) => branchState(repo, branch))).toEqual(
+        before,
+      );
+      expect(gitOut(repo, "symbolic-ref", "HEAD")).toBe(head);
+      expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  }
+
   afterEach(() => {
     if (root) rmSync(root, { recursive: true, force: true });
   });
@@ -8915,6 +8991,12 @@ describe("POST /spawn with --pr and --issue", () => {
       expect(body.worktree?.branch).toBe("fix/flaky-binder");
       // No sibling under `.claude/worktrees`: the existing checkout is it.
       expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+      // Opened, but not repointed: nothing proves this branch is the PR's,
+      // so its pull and push config stays the user's, and the spawn says so.
+      expect(
+        gitOut(repo, "config", "--get", "branch.fix/flaky-binder.remote"),
+      ).toBe("");
+      expect(body.warnings?.join("\n")).toContain("does not track PR #7");
     } finally {
       restoreEnv();
       restoreTmux();
@@ -9008,15 +9090,176 @@ describe("POST /spawn with --pr and --issue", () => {
       "refs/heads/fix/flaky-binder",
     );
     runFixtureGit(repo, "config", "branch.fix/flaky-binder.remote", "origin");
-    const before = gitOut(repo, "rev-parse", "fix/flaky-binder");
+
+    // The ref did not move, and the tracking config was NOT rewritten to
+    // the fork. Both halves matter: either one alone would be the bug.
+    await expectForkRefused(
+      repo,
+      {
+        ...PR_JSON,
+        isCrossRepository: true,
+        headRepository: { name: "ccmux" },
+        headRepositoryOwner: { login: "attacker" },
+      },
+      ["fix/flaky-binder"],
+      "is already a local branch that does not track it",
+    );
+  });
+
+  /**
+   * A fork PR whose head is named like the default or base branch, in any
+   * case, is refused whether or not that branch exists, is checked out, or
+   * already points at the fork (as the old bug left it).
+   *
+   * The occupied arm used to run on the head NAME before any identity
+   * check, so a head called `main` opened the MAIN checkout and
+   * `configurePRBranch` pointed `branch.main.remote` and `pushRemote` at the
+   * fork: the user's next `git pull` on main fetched the fork, and
+   * `git push` went there too.
+   */
+  it.each<[string, (repo: string) => void, object]>([
+    ["main, checked out", trackOriginMain, {}],
+    [
+      "main, not checked out",
+      (repo) => {
+        trackOriginMain(repo);
+        runFixtureGit(repo, "checkout", "-b", "elsewhere");
+      },
+      {},
+    ],
+    [
+      "main, already pointing at the fork",
+      (repo) => {
+        runFixtureGit(repo, "config", "branch.main.remote", FORK_URL);
+        runFixtureGit(repo, "config", "branch.main.merge", "refs/heads/main");
+      },
+      {},
+    ],
+    // On a case-insensitive disk a loose `Main` ref shadows a packed `main`.
+    [
+      "Main, over a packed main",
+      (repo) => runFixtureGit(repo, "pack-refs", "--all"),
+      { headRefName: "Main" },
+    ],
+    // `origin/HEAD` is not recorded in this repo, so only the PR's own base
+    // says that `develop` is a branch the repository lives on.
+    [
+      "develop, the branch it targets",
+      () => {},
+      { headRefName: "develop", baseRefName: "develop" },
+    ],
+  ])("refuses a fork head named %s", async (_case, setup, pr) => {
+    const repo = makeRepo();
+    setup(repo);
+    await expectForkRefused(
+      repo,
+      { ...FORK_MAIN_PR, ...pr },
+      ["main"],
+      "is named like this repo's default or base branch",
+    );
+    expect(gitOut(repo, "branch", "--list", "develop")).toBe("");
+  });
+
+  // The same bypass with any branch, not only the default one: a fork head
+  // named after a branch the user has open in a linked worktree.
+  it("does not open or repoint a linked worktree's branch a fork head collides with", async () => {
+    const repo = makeRepo();
+    const elsewhere = join(root, "elsewhere");
+    runFixtureGit(repo, "worktree", "add", "-b", "fix/flaky-binder", elsewhere);
+    runFixtureGit(
+      repo,
+      "config",
+      "branch.fix/flaky-binder.merge",
+      "refs/heads/fix/flaky-binder",
+    );
+    runFixtureGit(repo, "config", "branch.fix/flaky-binder.remote", "origin");
+
+    await expectForkRefused(
+      repo,
+      { ...FORK_MAIN_PR, headRefName: "fix/flaky-binder" },
+      ["fix/flaky-binder"],
+      "is already a local branch that does not track it",
+    );
+  });
+
+  // Creating `Fix/Mine` over a packed `fix/mine` would move the user's branch
+  // on a case-insensitive disk.
+  it("refuses a fork head that differs from a local branch only by case", async () => {
+    const repo = makeRepo();
+    runFixtureGit(repo, "branch", "fix/mine");
+    runFixtureGit(repo, "pack-refs", "--all");
+
+    await expectForkRefused(
+      repo,
+      { ...FORK_MAIN_PR, headRefName: "Fix/Mine" },
+      ["fix/mine"],
+      "collides with the local branch 'fix/mine'",
+    );
+  });
+
+  // A local `origin/main` would win over the remote ref of that name, in
+  // every worktree.
+  it("refuses a fork head named like a remote ref", async () => {
+    const repo = makeRepo();
+    const before = gitOut(repo, "rev-parse", "origin/main");
+
+    await expectForkRefused(
+      repo,
+      { ...FORK_MAIN_PR, headRefName: "origin/main" },
+      ["main"],
+      "would shadow the remote-tracking branches of 'origin'",
+    );
+    expect(gitOut(repo, "rev-parse", "origin/main")).toBe(before);
+  });
+
+  // git reads an unqualified `heads/main` destination as `refs/heads/main`.
+  it("fast-forwards a reused branch named heads/main, not main", async () => {
+    const repo = makeRepo();
+    runFixtureGit(repo, "checkout", "-b", "elsewhere");
+    runFixtureGit(repo, "update-ref", "refs/heads/heads/main", "main");
+    runFixtureGit(repo, "config", "branch.heads/main.remote", FORK_URL);
+    runFixtureGit(
+      repo,
+      "config",
+      "branch.heads/main.merge",
+      "refs/heads/heads/main",
+    );
+    const before = branchState(repo, "main");
 
     const { internals } = createServer();
     const restoreTmux = withTmuxOnlyStub();
     const restoreEnv = withStubbedEnv({
-      ...PR_JSON,
-      isCrossRepository: true,
-      headRepository: { name: "ccmux" },
-      headRepositoryOwner: { login: "attacker" },
+      ...FORK_MAIN_PR,
+      headRefName: "heads/main",
+    });
+    try {
+      await spawnInto(internals, { agent: "claude", cwd: repo, pr: 7 });
+
+      expect(branchState(repo, "main")).toBe(before);
+      expect(gitOut(repo, "rev-parse", "refs/heads/heads/main")).toBe(
+        gitOut(repo, "ls-remote", "origin", "refs/pull/7/head").split("\t")[0],
+      );
+    } finally {
+      restoreEnv();
+      restoreTmux();
+    }
+  });
+
+  // `gh pr checkout` on a fork that does not allow maintainer edits tracks
+  // the pull ref on the base repo instead of the fork's branch.
+  it("reopens a checkout gh made for a fork without maintainer edits", async () => {
+    const repo = makeRepo();
+    const elsewhere = join(root, "elsewhere");
+    runFixtureGit(repo, "worktree", "add", "-b", "fix/flaky-binder", elsewhere);
+    const key = "branch.fix/flaky-binder";
+    runFixtureGit(repo, "config", `${key}.remote`, "origin");
+    runFixtureGit(repo, "config", `${key}.merge`, "refs/pull/7/head");
+
+    const { internals } = createServer();
+    const restoreTmux = withTmuxOnlyStub();
+    const restoreEnv = withStubbedEnv({
+      ...FORK_MAIN_PR,
+      headRefName: "fix/flaky-binder",
     });
     try {
       const res = await spawnInto(internals, {
@@ -9026,21 +9269,10 @@ describe("POST /spawn with --pr and --issue", () => {
       });
       const body = (await res.json()) as SpawnBody;
 
-      expect(res.status).toBe(400);
-      expect(body.error).toContain("is not set up to track PR #7");
-      // The expected remote is named, so the refusal is actionable.
-      expect(body.error).toContain("https://github.com/attacker/ccmux.git");
-
-      // The ref did not move, and the tracking config was NOT rewritten to
-      // the fork. Both halves matter: either one alone would be the bug.
-      expect(gitOut(repo, "rev-parse", "fix/flaky-binder")).toBe(before);
-      expect(
-        gitOut(repo, "config", "--get", "branch.fix/flaky-binder.remote"),
-      ).toBe("origin");
-      expect(
-        gitOut(repo, "config", "--get", "branch.fix/flaky-binder.pushRemote"),
-      ).toBe("");
-      expect(existsSync(join(repo, ".claude", "worktrees"))).toBe(false);
+      expect(res.status).toBe(200);
+      expect(body.worktree?.created).toBe(false);
+      expect(body.worktree?.path).toBe(realpathSync(elsewhere));
+      expect(body.warnings).toBeUndefined();
     } finally {
       restoreEnv();
       restoreTmux();
@@ -10336,17 +10568,19 @@ describe("syncPaneSummaries", () => {
     internals.broadcastEvent = (event: SSEEvent) => {
       events.push(event);
     };
-    const setTitle = (next: string | null) => {
+    const setPane = (overrides: Partial<TmuxPane>) => {
       cache.set(
         "%1",
         fakePane({
           paneId: "%1",
-          paneTitle: next,
+          paneTitle,
           currentPath: "/Users/test/proj",
+          ...overrides,
         }),
       );
     };
-    return { server, events, setTitle, manager, internals };
+    const setTitle = (next: string | null) => setPane({ paneTitle: next });
+    return { server, events, setTitle, setPane, manager, internals };
   }
 
   const drain = () => new Promise((r) => setTimeout(r, 50));
@@ -10428,6 +10662,35 @@ describe("syncPaneSummaries", () => {
 
     expect(events).toHaveLength(1);
     expect(events[0].type).toBe("session_updated");
+  });
+
+  it("broadcasts a moved window even before the first scan after init", async () => {
+    const { server, events, setPane, internals } = await setup("✳ One");
+    internals.sseClients.clear();
+    const res = internals.handleSSE();
+    const reader = (res.body as unknown as ReadableStream<string>).getReader();
+    try {
+      const { value = "" } = await reader.read();
+      expect(JSON.parse(value.slice("data: ".length))).toMatchObject({
+        type: "init",
+        sessions: [{ tmuxTarget: "main:0.0" }],
+      });
+      events.length = 0;
+      setPane({ windowIndex: 10, target: "main:10.0" });
+      server.syncPaneSummaries();
+      server.syncPaneSummaries();
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: "session_updated",
+          session: expect.objectContaining({
+            tmuxTarget: "main:10.0",
+            summary: "One",
+          }),
+        }),
+      ]);
+    } finally {
+      await reader.cancel();
+    }
   });
 
   it("stays quiet while only the spinner frame turns", async () => {
@@ -10534,7 +10797,7 @@ describe("syncPaneSummaries", () => {
     // Skipping the bookkeeping is the point, not a compromise: the recorded
     // value still says "✳ One", so the next sync that HAS someone to tell
     // ships the whole accumulated change in one broadcast.
-    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("One");
+    expect(internals.lastPaneMetadata.get("claude_pane1")?.summary).toBe("One");
 
     internals.sseClients.set("client-0", {
       id: "client-0",
@@ -10543,6 +10806,6 @@ describe("syncPaneSummaries", () => {
     server.syncPaneSummaries();
     await settle(events, 1);
     expect(events).toHaveLength(1);
-    expect(internals.lastPaneSummary.get("claude_pane1")).toBe("Three");
+    expect(internals.lastPaneMetadata.get("claude_pane1")?.summary).toBe("Three");
   });
 });

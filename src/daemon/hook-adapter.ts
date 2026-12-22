@@ -72,6 +72,13 @@ export interface HookAdapter {
   readonly agentType: string;
 
   /**
+   * True when the installed hook scripts need `jq` at runtime. `ccmux setup`
+   * refuses to install these without jq on PATH, and `--status` plus the
+   * daemon's startup warnings report it (see `adapters/jq-requirement.ts`).
+   */
+  readonly requiresJq?: boolean;
+
+  /**
    * Write hook scripts, register them in the agent's config, and enable
    * any required feature flags. Idempotent.
    */
