@@ -88,12 +88,12 @@ import {
 } from "./worktree-create";
 import {
   branchCheckedOutAt,
+  checkPRBranch,
   configurePRBranch,
   prRepoMismatch,
   lookupIssue,
   lookupPR,
   preparePRBranch,
-  resolvePRBranch,
   runGh,
   seedPrompt,
   type GhRun,
@@ -6177,11 +6177,10 @@ export class DaemonServer {
       // decided here rather than by the worktree's name. Three steps, in
       // this order:
       //
-      // 1. `resolvePRBranch` picks the local NAME. A fork PR whose head name
-      //    is taken by a branch that is not this PR's (the user's `main`)
-      //    gets `<owner>/<head>` instead. This comes first because step 2
-      //    skips every identity check.
-      // 2. That branch already being checked out somewhere is opened rather
+      // 1. `checkPRBranch` refuses a fork PR whose head name is unsafe to
+      //    use (the user's `main`, a branch that does not track it). This
+      //    comes first because step 2 skips every identity check.
+      // 2. The branch already being checked out somewhere is opened rather
       //    than refused: Enter on a checked-out PR goes THERE. Confirmed
       //    again under the repo lock inside `createWorktree`.
       // 3. Otherwise the fetch and the branch decision, which
@@ -6209,14 +6208,14 @@ export class DaemonServer {
         if (mismatch) {
           return Response.json({ error: mismatch }, { status: 400, headers });
         }
-        const local = await resolvePRBranch(mainRepoRoot, prSource);
-        if (!local.ok) {
+        const checked = await checkPRBranch(mainRepoRoot, prSource);
+        if (!checked.ok) {
           return Response.json(
-            { error: local.error },
+            { error: checked.error },
             { status: 400, headers },
           );
         }
-        prBranch = local.value.branch;
+        prBranch = prSource.headRefName;
         const occupied = await branchCheckedOutAt(mainRepoRoot, prBranch);
         if (occupied) {
           // Open that checkout rather than refusing. `createWorktree` will
@@ -6226,13 +6225,9 @@ export class DaemonServer {
           // Occupied means the branch exists; carried, not re-derived
           // (see `branchExists` in `worktree-create.ts`).
           prBranchExisted = true;
-          prBranchProven = local.value.proven;
+          prBranchProven = checked.value.proven;
         } else {
-          const prepared = await preparePRBranch(
-            mainRepoRoot,
-            prSource,
-            prBranch,
-          );
+          const prepared = await preparePRBranch(mainRepoRoot, prSource);
           if (!prepared.ok) {
             return Response.json(
               { error: prepared.error },
@@ -6431,17 +6426,6 @@ export class DaemonServer {
           // goes. Reported, never fatal; see `configurePRBranch`.
           else if (configured.value.baseNote) {
             warnings.push(configured.value.baseNote);
-          }
-          if (
-            prSource.headRemoteUrl &&
-            created.result.branch !== prSource.headRefName
-          ) {
-            // Quoted because the fork's author chose the name and the user
-            // pastes this into a shell.
-            const refspec = `'HEAD:refs/heads/${prSource.headRefName.replace(/'/g, `'\\''`)}'`;
-            warnings.push(
-              `plain 'git push' may not update PR #${prSource.number} from '${created.result.branch}', because the PR's branch has another name; use: git push ${prSource.headRemoteUrl} ${refspec}`,
-            );
           }
         }
       }

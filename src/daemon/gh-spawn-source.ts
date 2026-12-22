@@ -109,11 +109,6 @@ export interface PRSource {
   isCrossRepository: boolean;
   /** The fork's clone URL, absent for a same-repo PR. */
   headRemoteUrl?: string;
-  /**
-   * The fork owner's login, absent for a same-repo PR. Names the fallback
-   * local branch when the head name is taken; see {@link resolvePRBranch}.
-   */
-  headOwner?: string;
 }
 
 /** The issue fields a spawn needs. */
@@ -221,7 +216,6 @@ export async function lookupPR(
   }
   const isCrossRepository = row.isCrossRepository;
   let headRemoteUrl: string | undefined;
-  let headOwner: string | undefined;
   if (isCrossRepository) {
     // Only a fork needs these, and only a fork can be refused for missing
     // them: without an owner and a repo name there is no URL to push the
@@ -236,7 +230,6 @@ export async function lookupPR(
       };
     }
     headRemoteUrl = `https://github.com/${owner}/${repo}.git`;
-    headOwner = owner;
   }
 
   return {
@@ -250,7 +243,6 @@ export async function lookupPR(
       baseRefName,
       isCrossRepository,
       ...(headRemoteUrl ? { headRemoteUrl } : {}),
-      ...(headOwner ? { headOwner } : {}),
     },
   };
 }
@@ -507,10 +499,6 @@ export async function branchCheckedOutAt(
  * refs/heads/foo` for every ordinary origin-tracking branch, so `merge`
  * alone says nothing about WHICH repository the branch follows.
  *
- * `merge` is compared against the PR's HEAD name, not the local name: a
- * fork PR checked out under {@link resolvePRBranch}'s fallback name still
- * tracks `refs/heads/<headRefName>` on the fork.
- *
  * `refs/pull/<n>/head` on the base repository is this PR too: it is what
  * `gh pr checkout` writes when the fork does not allow maintainer edits.
  *
@@ -566,86 +554,76 @@ async function isDefaultBranch(
   return head.stdout.trim().toLowerCase() === `origin/${name}`;
 }
 
-/** The local branch a `--pr` spawn will check out, as {@link resolvePRBranch} settled it. */
-export interface PRLocalBranch {
-  branch: string;
-  /** Whether a local branch of that name already exists. */
-  exists: boolean;
-  /** Whether that existing branch already tracks this PR (merge AND remote). */
-  proven: boolean;
-}
-
 /**
- * Pick the local branch a `--pr` spawn checks out, BEFORE anything asks
- * whether that branch is checked out somewhere.
+ * Decide whether a `--pr` spawn may use the PR's head name as its local
+ * branch, BEFORE anything asks whether that branch is checked out somewhere.
  *
- * The order matters. Checking occupancy on the PR's head NAME first lets a
- * fork PR whose head is called `main` (or any branch the user has checked
- * out) skip every identity check: the checkout that holds the user's own
- * branch gets opened, and {@link configurePRBranch} then points that
- * branch's pull and push at the fork.
+ * The order matters. Checking occupancy first lets a fork PR whose head is
+ * called `main` (or any branch the user has checked out) skip every identity
+ * check: the checkout that holds the user's own branch gets opened, and
+ * {@link configurePRBranch} then points that branch's pull and push at the
+ * fork.
  *
- * The rule, per candidate name:
- * - absent: use it; the spawn creates it. For a fork PR, a branch that
- *   differs only by case counts as present and unproven.
- * - present and {@link branchTracksPR}: use it; it is this PR's branch.
- * - present and unproven: for a FORK PR, try the next candidate. A same-repo
- *   PR keeps its head name and the caller decides (an unoccupied one is
- *   refused by {@link preparePRBranch}; an occupied one is opened without
- *   having its tracking config rewritten).
+ * A fork PR is refused, and nothing is touched, when its head:
+ * - is named like `main`/`master`, the branch the PR targets, or origin's
+ *   default, in any case. Even a branch that tracks the fork: an older ccmux
+ *   repointed the user's `main` that way.
+ * - starts with a remote's name (`origin/main`), since a local branch of that
+ *   name shadows the remote-tracking one.
+ * - exists locally and does not pass {@link branchTracksPR}, checked out or
+ *   not.
+ * - is absent but a branch differing only by case exists: on a
+ *   case-insensitive disk, creating `Main` over a packed `main` moves `main`.
  *
- * A fork head named after the default branch, or after the branch the PR
- * targets, skips its own name outright, as `gh pr checkout` does for the
- * default. Absent, it would become a local `main` that pulls from and pushes
- * to the fork; and a `main` an older ccmux already repointed at the fork
- * passes {@link branchTracksPR}.
- *
- * A fork's fallback is `<owner>/<head>`, the name `gh pr checkout` gives a
- * head that is the default branch's. It is never reused on its name alone
- * either: it passes the same check, and the spawn is refused when that name is
- * also taken by a branch that is not this PR's.
+ * A same-repo PR is never refused here. An existing branch that does not
+ * track it comes back unproven and the caller decides (an unoccupied one is
+ * refused by {@link preparePRBranch}; an occupied one is opened without
+ * having its tracking config rewritten).
  *
  * Read-only and outside the repo lock. {@link preparePRBranch} re-checks
  * under the lock, so an unoccupied branch that appears in between is refused
  * there.
  */
-export async function resolvePRBranch(
+export async function checkPRBranch(
   mainRepoRoot: string,
   pr: PRSource,
   git: GitRun = runGit,
-): Promise<SourceResult<PRLocalBranch>> {
-  let candidates = [pr.headRefName];
-  if (pr.isCrossRepository && pr.headOwner) {
-    const fallback = `${pr.headOwner}/${pr.headRefName}`;
-    candidates = (await isDefaultBranch(mainRepoRoot, pr, git))
-      ? [fallback]
-      : [pr.headRefName, fallback];
-  }
-  for (const branch of candidates) {
-    if (!(await localBranchExists(mainRepoRoot, branch, git))) {
-      // On a case-insensitive disk, creating `Main` over a packed `main`
-      // moves `main`, so a fork's name is free only if no case of it exists.
-      if (pr.isCrossRepository) {
-        const variant = await git(mainRepoRoot, [
-          "for-each-ref",
-          "--ignore-case",
-          `refs/heads/${branch}`,
-        ]);
-        if (variant.stdout.trim()) continue;
-      }
-      return { ok: true, value: { branch, exists: false, proven: false } };
-    }
-    if (await branchTracksPR(mainRepoRoot, branch, pr, git)) {
-      return { ok: true, value: { branch, exists: true, proven: true } };
-    }
-    if (!pr.isCrossRepository) {
-      return { ok: true, value: { branch, exists: true, proven: false } };
-    }
-  }
-  return {
+): Promise<SourceResult<{ proven: boolean }>> {
+  const branch = pr.headRefName;
+  const refuse = (reason: string): SourceResult<{ proven: boolean }> => ({
     ok: false,
-    error: `PR #${pr.number} comes from a fork, and ccmux will not reuse or repoint a local branch that does not track it (taken: ${candidates.map((b) => `'${b}'`).join(", ")}). Rename one, or check the PR out by hand with 'gh pr checkout ${pr.number} --branch <name>'.`,
-  };
+    error: `PR #${pr.number} comes from a fork, and its branch '${branch}' ${reason}. Check it out by hand under another name with 'gh pr checkout ${pr.number} --branch <name>'.`,
+  });
+  if (pr.isCrossRepository) {
+    if (await isDefaultBranch(mainRepoRoot, pr, git)) {
+      return refuse("is named like this repo's default or base branch");
+    }
+    const remotes = await git(mainRepoRoot, ["remote"]);
+    const remote = remotes.stdout
+      .split("\n")
+      .find((name) => name && branch.startsWith(`${name}/`));
+    if (remote) {
+      return refuse(`would shadow the remote-tracking branches of '${remote}'`);
+    }
+  }
+  if (await localBranchExists(mainRepoRoot, branch, git)) {
+    const proven = await branchTracksPR(mainRepoRoot, branch, pr, git);
+    if (!proven && pr.isCrossRepository) {
+      return refuse("is already a local branch that does not track it");
+    }
+    return { ok: true, value: { proven } };
+  }
+  if (pr.isCrossRepository) {
+    const variant = await git(mainRepoRoot, [
+      "for-each-ref",
+      "--ignore-case",
+      "--format=%(refname:short)",
+      `refs/heads/${branch}`,
+    ]);
+    const taken = variant.stdout.trim().split("\n")[0];
+    if (taken) return refuse(`collides with the local branch '${taken}'`);
+  }
+  return { ok: true, value: { proven: false } };
 }
 
 /** What {@link configurePRBranch} could not finish, though the spawn is fine. */
@@ -687,11 +665,10 @@ export interface PRBranchPrep {
 export async function preparePRBranch(
   mainRepoRoot: string,
   pr: PRSource,
-  /** The local branch {@link resolvePRBranch} picked. */
-  branch: string,
   git: GitRun = runGit,
 ): Promise<SourceResult<PRBranchPrep>> {
   return withRepoLock(mainRepoRoot, async () => {
+    const branch = pr.headRefName;
     const fetched = await git(mainRepoRoot, [
       "fetch",
       "origin",
@@ -730,7 +707,7 @@ export async function preparePRBranch(
 
     const branchExisted = await localBranchExists(mainRepoRoot, branch, git);
     if (branchExisted) {
-      // Re-checked here, under the lock, even though `resolvePRBranch`
+      // Re-checked here, under the lock, even though `checkPRBranch`
       // already looked: a branch that appeared since then has proven
       // nothing. Without this, a fork PR would be fast-forwarded onto an
       // ordinary origin-tracking branch of the same name (the non-forced
@@ -740,7 +717,7 @@ export async function preparePRBranch(
         const expectedRemote = pr.headRemoteUrl ?? "origin";
         return {
           ok: false as const,
-          error: `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${pr.headRefName} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`,
+          error: `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${branch} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`,
         };
       }
       // No leading '+': git refuses a non-fast-forward, which is exactly the
@@ -776,11 +753,7 @@ export async function preparePRBranch(
  * Same-repo PRs track `origin` and carry NO `pushRemote`; a fork's branch
  * tracks the fork's clone URL as both `remote` and `pushRemote` (gh does not
  * add a named remote for it). Either way `git push` from the new worktree
- * updates the PR instead of failing or, worse, opening a second one, as long
- * as the local branch has the PR head's name. Under {@link resolvePRBranch}'s
- * `<owner>/<head>` it does not: git's default `push.default` refuses, and
- * `current` pushes to a new branch on the fork. git has no per-branch setting
- * for that, so the spawn warns with the full push command instead.
+ * updates the PR instead of failing or, worse, opening a second one.
  *
  * `ccmux-base` is ccmux's own key: it is what the picker's `D` branch review diffs
  * against, and for a PR the useful base is the branch the PR targets rather
