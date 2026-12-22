@@ -197,14 +197,16 @@ export class LogWatcher {
   }
 
   /**
-   * Whether a pane-tracked session has moved to another log since this read
-   * was queued. A Codex thread keeps writing after `/new`, and one late read
-   * of it would put the old thread's status on the new one's row.
+   * Whether a pane-tracked session has moved to another thread since this read
+   * was queued. A Codex thread keeps writing after the pane leaves it, and one
+   * late read would put the old thread's status on the new one's row. Compares
+   * ids, like `handleChange`: a marker can spell the same log's path another way.
    */
   private isRelinked(path: string, sessionId: string): boolean {
     if (this.adapter.agentType === "claude") return false;
-    const linked = this.sessionManager.getSession(sessionId)?.logPath;
-    return !!linked && linked !== path;
+    const threadId = this.adapter.resolveSessionIdFromPath(path);
+    const linked = this.sessionManager.getSession(sessionId)?.nativeSessionId;
+    return !!threadId && !!linked && threadId !== linked;
   }
 
   /**

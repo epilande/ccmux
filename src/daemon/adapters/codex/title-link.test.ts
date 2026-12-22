@@ -247,6 +247,15 @@ describe("Daemon Codex title link pass", () => {
     expect(row("%7").nativeSessionId).toBe(A);
   });
 
+  it("links from the titled thread's own marker, not a fresher one", async () => {
+    addRow("%7");
+    writeMarker(A, 1);
+    writeMarker("019a3c2e-7b41-7d10-9f3e-2c5b8a6d4e1f", 5);
+    panes = [pane("%7", titled(A))];
+    await scan();
+    expect(row("%7").nativeSessionId).toBe(A);
+  });
+
   it("still falls back to the rollout guess when the titled one is missing", async () => {
     addRow("%7");
     writeRollout(A);
@@ -276,6 +285,21 @@ describe("Daemon Codex title link pass", () => {
     await scan();
     expect(row("%7").nativeSessionId).toBe(B);
     expect(row("%8").nativeSessionId).toBe(A);
+  });
+
+  it("doesn't trade a thread back and forth with a pane that left it", async () => {
+    // %7 ran A, then `/new` with no message yet. %8 resumed A.
+    addRow("%7", A);
+    addRow("%8");
+    writeRollout(A);
+    writeMarker(A, 1);
+    panes = [pane("%7", titled(B)), pane("%8", titled(A), "/dev/ttys043")];
+
+    for (let i = 0; i < 3; i++) {
+      await scan();
+      expect(row("%8").nativeSessionId).toBe(A);
+      expect(row("%7").nativeSessionId).toBeUndefined();
+    }
   });
 
   it("doesn't follow the title to a subagent's thread", async () => {

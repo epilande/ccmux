@@ -170,6 +170,22 @@ async function activateHostTerminal(): Promise<void> {
   }
 }
 
+/** The thread each Codex session's pane title names, for those that name one. */
+function codexTitlesBySession(
+  sessions: readonly Session[],
+  panes: readonly TmuxPane[],
+): Map<string, string> {
+  const titleByPane = new Map(
+    panes.map((p) => [p.paneId, codexTitleThreadId(p.paneTitle)]),
+  );
+  const titles = new Map<string, string>();
+  for (const session of sessions) {
+    const threadId = session.tmuxPane && titleByPane.get(session.tmuxPane);
+    if (threadId) titles.set(session.id, threadId);
+  }
+  return titles;
+}
+
 /**
  * Main daemon class
  */
@@ -1127,7 +1143,8 @@ export class Daemon {
 
     // The pane's title outranks both passes below: it names the thread on
     // screen, where markers only list the threads this pane has run.
-    const titled = await this.linkCodexTitles(codexSessions, panes);
+    const titleBySession = codexTitlesBySession(codexSessions, panes);
+    await this.linkCodexTitles(codexSessions, titleBySession);
 
     // Marker-backed ownership re-derivation: verifies every
     // codex session's native id against its own pane's markers and
@@ -1137,9 +1154,10 @@ export class Daemon {
     // written before the first process scan created the session). The
     // adapter's enrichment path is idempotent, so re-running it is cheap.
     await this.reconcileCodexMarkerLinks(
-      codexSessions.filter((s) => !titled.has(s.id)),
+      codexSessions,
       panes,
       processStartTimeByPid,
+      titleBySession,
     );
 
     // Heuristic fallback only for sessions still unlinked after marker
@@ -1176,22 +1194,17 @@ export class Daemon {
    * and `/resume`. Under Codex's shared app-server no marker can do this: the
    * hooks run outside the pane.
    *
-   * Returns the sessions the title has settled, for the marker pass to leave
-   * alone. That includes a linked session whose titled thread has no rollout
-   * yet (`/new` before its first message): it waits on its old thread, and a
-   * marker from another of the pane's threads must not move it meanwhile.
+   * A titled thread may have no rollout yet (`/new` before its first message).
+   * The session then stays where it is until a later scan finds one.
    */
   private async linkCodexTitles(
     sessions: readonly Session[],
-    panes: readonly TmuxPane[],
-  ): Promise<Set<string>> {
-    const titleByPane = new Map(
-      panes.map((p) => [p.paneId, codexTitleThreadId(p.paneTitle)]),
-    );
+    titleBySession: ReadonlyMap<string, string>,
+  ): Promise<void> {
     const slices = sessions.map((s) => ({
       sessionId: s.id,
       nativeSessionId: s.nativeSessionId ?? null,
-      titleThreadId: (s.tmuxPane && titleByPane.get(s.tmuxPane)) || null,
+      titleThreadId: titleBySession.get(s.id) ?? null,
     }));
     for (const { sessionId, threadId } of decideTitleLinks(slices)) {
       const rollout = await this.findCodexRollout(threadId);
@@ -1199,15 +1212,6 @@ export class Daemon {
         await this.linkCodexRollout(sessionId, rollout, { reclaim: true });
       }
     }
-    return new Set(
-      slices
-        .filter(
-          (s) =>
-            s.titleThreadId !== null &&
-            this.sessionManager.getSession(s.sessionId)?.nativeSessionId,
-        )
-        .map((s) => s.sessionId),
-    );
   }
 
   /**
@@ -1472,6 +1476,7 @@ export class Daemon {
     sessions: readonly Session[],
     panes: readonly TmuxPane[],
     processStartTimeByPid: ReadonlyMap<number, number | null>,
+    titleBySession: ReadonlyMap<string, string> = new Map(),
   ): Promise<void> {
     const adapter = this.hookManager.getAdapter("codex");
     if (!adapter?.onMarkerAdded) return;
@@ -1497,6 +1502,7 @@ export class Daemon {
         sessionId: s.id,
         tmuxPane: s.tmuxPane,
         nativeSessionId: s.nativeSessionId ?? null,
+        titleThreadId: titleBySession.get(s.id) ?? null,
       })),
       codexMarkers,
       paneByPid,

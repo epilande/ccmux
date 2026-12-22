@@ -61,7 +61,7 @@ A session (a discovered agent process, or a hook marker) has to be pinned to the
 
 Marker claims settle first, across all panes, and are authoritative — re-asserted every scan, so a mis-bind heals. Only then do the heuristic arms run over the post-marker state. `scan.ts` drives the per-scan ladder (marker → pane-holder → live-pid arms) on working copies that simulate the `SessionManager` setter semantics.
 
-Codex is the one exception. When its pane's title carries a thread id (`ccmux setup` adds one), `linkCodexTitles` in `src/daemon/index.ts` settles that row before the marker pass and keeps it out of it. The title names the thread on screen, while a pane's markers list every thread it has run. See [`agent-adapters.md`](agent-adapters.md#codex-specific-caveats).
+Codex is the one exception. When its pane's title carries a thread id (`ccmux setup` adds one), `linkCodexTitles` in `src/daemon/index.ts` settles that row before the marker pass, which then only considers the titled thread's marker. The title names the thread on screen, while a pane's markers list every thread it has run. See [`agent-adapters.md`](agent-adapters.md#codex-specific-caveats).
 
 For panes no marker claims, each same-cwd group of sessions and candidate panes is solved as one small optimal assignment (`assign.ts`), gated by three guards:
 

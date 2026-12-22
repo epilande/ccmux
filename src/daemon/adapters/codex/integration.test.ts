@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   appendFileSync,
 } from "fs";
@@ -174,8 +175,8 @@ describe("Codex LogWatcher integration", () => {
   });
 
   it("drops a queued read of a rollout its session has moved off", async () => {
-    // A thread left by `/new` can still be running, so its last append is
-    // often queued when the row moves to the new thread.
+    // A thread left through Codex's agents view can still be running, so an
+    // append is often queued when the row moves to the new thread.
     const manager = new SessionManager();
     const watcher = new LogWatcher(new CodexLogAdapter(), manager);
     const internals = watcher as unknown as WatcherInternals;
@@ -209,6 +210,43 @@ describe("Codex LogWatcher integration", () => {
     }
     await Bun.sleep(50);
     expect(manager.getSession(session.id)?.status).toBe("idle");
+  });
+
+  it("reads a change when the linked path is spelled another way", async () => {
+    // A marker can report a symlinked home the watcher doesn't use.
+    const manager = new SessionManager();
+    const watcher = new LogWatcher(new CodexLogAdapter(), manager);
+    const internals = watcher as unknown as WatcherInternals;
+    const session = manager.createPaneTrackedSession({
+      agentType: "codex",
+      paneId: "%6",
+      cwd: "/Users/test/proj",
+      pid: 8888,
+    });
+    const dir = newTempDir();
+    const link = `${dir}-link`;
+    symlinkSync(dir, link);
+    tempDirs.push(link);
+    writeFileSync(
+      rolloutPath(dir),
+      jsonl(
+        sessionMeta(),
+        eventMsg("2026-04-17T12:00:05Z", { type: "task_started" }),
+      ),
+    );
+    manager.setNativeSessionId(session.id, NATIVE_ID);
+    manager.setLogPath(session.id, rolloutPath(link));
+
+    internals.handleChange(rolloutPath(dir));
+
+    const deadline = Date.now() + 2000;
+    while (
+      manager.getSession(session.id)?.status !== "working" &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(10);
+    }
+    expect(manager.getSession(session.id)?.status).toBe("working");
   });
 
   it("settles to idle on the one-shot link read when the turn already completed", async () => {

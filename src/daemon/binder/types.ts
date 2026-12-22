@@ -310,6 +310,11 @@ export interface MarkerLinkSessionSlice {
   tmuxPane: string | null;
   /** Current claim, re-verified against the pane's own markers each scan. */
   nativeSessionId: string | null;
+  /**
+   * Prefix of the thread id the pane's title shows (Codex only). When set, only
+   * that thread's marker may link the session.
+   */
+  titleThreadId?: string | null;
 }
 
 /** Session slice used by the Codex title link pass (see `decideTitleLinks`). */

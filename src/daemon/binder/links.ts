@@ -126,6 +126,10 @@ function isRecycledPid(
  *   carry — a heuristic mis-link) → emit the pane's freshest marker so the
  *   caller re-dispatches `onMarkerAdded`, whose reclaim re-routes the id.
  *
+ * A session whose pane title names its thread only considers that thread's
+ * marker. The others list threads the pane has left, which another pane may
+ * have resumed since.
+ *
  * Markers tripped by the pid-recycling check are excluded up front: they
  * neither anchor a "verified owner" nor win freshest-marker.
  *
@@ -155,7 +159,10 @@ export function decideMarkerLinks<M extends MarkerSlice>(
   const links: { sessionId: string; marker: M }[] = [];
   for (const session of sessions) {
     if (!session.tmuxPane) continue;
-    const paneMarkers = markersByPane.get(session.tmuxPane);
+    const { titleThreadId } = session;
+    const paneMarkers = markersByPane
+      .get(session.tmuxPane)
+      ?.filter((m) => !titleThreadId || m.session_id.startsWith(titleThreadId));
     if (!paneMarkers || paneMarkers.length === 0) continue;
     if (
       session.nativeSessionId !== null &&
