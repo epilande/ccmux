@@ -244,6 +244,8 @@ ccmux sidebar --resize --width 30       # Snap every existing sidebar pane to <w
 
 The smart toggle fills gaps when some windows are missing sidebars, and kills all sidebars when every window already has one. New windows, including the first window in a new tmux session, automatically get a sidebar. Sidebars snap back to their configured width when a window is resized.
 
+The toggle only closes panes running a ccmux sidebar, whatever they are titled: renaming a sidebar does not hide it, and a pane of yours titled `ccmux-sidebar` is left alone. On tmux 3.0a or later that includes a sidebar you started by typing `ccmux sidebar` into a shell, and closing it closes that pane.
+
 Sidebars start without changing the active pane, so you can keep typing while a new window's sidebar initializes.
 Inside tmux, the sidebar renderer assumes truecolor to avoid legacy palette queries whose replies could otherwise reach the working pane.
 

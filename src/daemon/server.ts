@@ -7,7 +7,6 @@ import {
   HEARTBEAT_INTERVAL_MS,
   MAX_SEND_PASTE_CHARS,
   MAX_SEND_TEXT_CHARS,
-  isCcmuxPane,
   PREFS_FILE,
   resolvedHomeDir,
 } from "../lib/config";
@@ -30,7 +29,7 @@ import {
   sendLiteralToPane,
   sendPromptToPane,
 } from "./pane-io";
-import { showsIdleClaudeComposer } from "./pane-classify";
+import { isShellCommand, showsIdleClaudeComposer } from "./pane-classify";
 import { resolveSessionRef } from "./session-ref";
 import type { SessionRefResolution } from "./session-ref";
 import { MAX_TURNS, parseTurnsField, renderTurns } from "./transcript-read";
@@ -99,15 +98,11 @@ import {
   type GhRun,
   type PRSource,
 } from "./gh-spawn-source";
-import { getAgents, type AgentDef } from "../lib/agents";
+import { getAgentDisplayName, getAgents, type AgentDef } from "../lib/agents";
 import { summaryFromPaneTitle } from "../lib/pane-summary";
-import {
-  ownPublishedBuild,
-  type PublishedBuild,
-} from "../lib/build-identity";
+import { ownPublishedBuild, type PublishedBuild } from "../lib/build-identity";
 import { listSpawnableAgents, spawnBinaryFor } from "../lib/spawnable-agents";
 import {
-  getMarkerKey,
   isBackgroundSession,
   isVisibleSession,
   type SessionManager,
@@ -611,6 +606,13 @@ const SOURCE_REPO_CONCURRENCY = 3;
  *  normalize an unbounded list. */
 const MAX_PRUNE_PATHS = 500;
 
+/** How long `POST /sessions/:id/restart` waits for the SIGTERMed agent to
+ *  exit before refusing to type the resume command. */
+const RESTART_EXIT_TIMEOUT_MS = 5_000;
+/** How long restart then waits for the pane's shell to take the foreground
+ *  back (it does a moment after the agent exits). */
+const RESTART_SHELL_WAIT_MS = 1_000;
+
 const MAX_INVOKE_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** Prefix `ClaudeInvoker` uses for its detached tmux session name. */
@@ -852,6 +854,9 @@ export class DaemonServer {
   /** Sessions with an interrupt request between its gates and its last key
    *  (see {@link handleInterruptSession}). */
   private interruptsInFlight = new Set<string>();
+  /** Sessions being restarted: two overlapping restarts would interleave
+   *  their resume commands on one prompt line. */
+  private restartsInFlight = new Set<string>();
   private runNotificationAction: NotificationActionRunner | null;
   private retractNotification: NotificationRetractFn | null;
   /** Reads the daemon's live scan-health snapshot. Follows the getPaneCache /
@@ -2172,6 +2177,9 @@ export class DaemonServer {
     const allSessions = this.sessionManager.getSessions();
     const data = {
       status: "ok",
+      // Lets `ccmux daemon stop` confirm its pid file names the daemon on
+      // THIS port before signalling it (see `stopDaemon`).
+      pid: process.pid,
       sessions: allSessions.filter((s) => isVisibleSession(s)).length,
       trackedSessions: allSessions.length,
       clients: this.sseClients.size,
@@ -3357,8 +3365,7 @@ export class DaemonServer {
     }
 
     // Skip broadcasting if the focused pane belongs to ccmux (sidebar, picker, etc.)
-    const paneInfo = this.getPaneCache().get(paneId);
-    if (isCcmuxPane(paneInfo?.paneTitle ?? null)) {
+    if (this.getPaneCache().get(paneId)?.ccmuxRole) {
       return Response.json({ success: true, sessionId: null }, { headers });
     }
 
@@ -3712,7 +3719,14 @@ export class DaemonServer {
   }
 
   /**
-   * Restart a session: kill process (if alive), then resume in the same tmux pane
+   * Restart a session: kill the agent, then resume it in the same tmux pane.
+   *
+   * Every refusal that can be decided up front happens BEFORE the SIGTERM:
+   * killing a session nothing can resume ends it for good. So the resume
+   * command is built from the pre-kill row first, and reused after the wait
+   * (the reconciler can reset a pane-tracked row's identity mid-wait). The
+   * command is typed only once the old process is gone AND the pane is back
+   * at a shell; anything else would land in a still-live agent's composer.
    */
   private async handleRestartSession(
     sessionId: string,
@@ -3734,10 +3748,80 @@ export class DaemonServer {
       );
     }
 
-    // Kill the process if it's still alive
-    if (session.pid) {
+    const resume = await this.buildRestartCommand(session);
+    if (!resume.ok) {
+      return Response.json({ error: resume.error }, { status: 400, headers });
+    }
+
+    if (await this.exitClosesPane(session)) {
+      return Response.json(
+        {
+          error:
+            "The agent is its pane's own command, so stopping it closes the " +
+            "pane; restart refused and nothing was killed",
+        },
+        { status: 400, headers },
+      );
+    }
+
+    if (this.restartsInFlight.has(sessionId)) {
+      return Response.json(
+        { error: "Session is already being restarted" },
+        { status: 409, headers },
+      );
+    }
+    this.restartsInFlight.add(sessionId);
+    try {
+      return await this.killAndResume(session, resume.command, headers);
+    } finally {
+      this.restartsInFlight.delete(sessionId);
+    }
+  }
+
+  /**
+   * Whether the agent is what its pane was opened to run (`tmux new-window
+   * claude`), directly or through a launcher that exits with it (npm's `node`
+   * wrapper, a `sh -c`), so the pane closes when it stops. An interactive
+   * shell gives each job its own process group; an agent still in the pane's
+   * own group has no prompt to return to. False when `ps` can't say.
+   */
+  private async exitClosesPane(session: Readonly<Session>): Promise<boolean> {
+    const root = this.paneOf(session)?.panePid;
+    if (!session.pid || !root) return false;
+    if (session.pid === root) return true;
+    try {
+      const ps = Bun.spawn(["ps", "-o", "pgid=", "-p", String(session.pid)], {
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      return Number(await new Response(ps.stdout).text()) === root;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The half of {@link handleRestartSession} past its up-front refusals. */
+  private async killAndResume(
+    session: Readonly<Session>,
+    resumeCommand: string,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    // tmux, not the shell, takes keys sent to a pane in copy-mode, and
+    // `send-keys` still reports success.
+    const inCopyMode = this.paneSendDeps.isPaneInMode ?? isPaneInMode;
+    if (session.tmuxPane && (await inCopyMode(session.tmuxPane))) {
+      return Response.json(
+        {
+          error: "Pane is in copy-mode; restart refused and nothing was killed",
+        },
+        { status: 409, headers },
+      );
+    }
+
+    const pid = session.pid;
+    if (pid) {
       try {
-        process.kill(session.pid, "SIGTERM");
+        process.kill(pid, "SIGTERM");
       } catch (err: unknown) {
         if (!isErrnoException(err) || err.code !== "ESRCH") {
           return Response.json(
@@ -3747,9 +3831,16 @@ export class DaemonServer {
         }
       }
 
-      // Poll until process exits (up to 5s). The outcome is deliberately
-      // ignored: a restart re-sends the resume command either way.
-      await this.waitForExit(session.pid, 5000);
+      if (!(await this.waitForExit(pid, RESTART_EXIT_TIMEOUT_MS))) {
+        return Response.json(
+          {
+            error:
+              `Process ${pid} did not exit within ${RESTART_EXIT_TIMEOUT_MS / 1000}s ` +
+              `of SIGTERM; resume command not sent (run \`${resumeCommand}\` once it exits)`,
+          },
+          { status: 409, headers },
+        );
+      }
     }
 
     // Resume in the same pane via the stable `%N` id, not the cached
@@ -3762,52 +3853,130 @@ export class DaemonServer {
     const target = session.tmuxPane;
     if (!target) {
       return Response.json(
-        { error: "Session's tmux pane closed during restart" },
+        {
+          error:
+            "Session's tmux pane closed during restart; run " +
+            `\`${resumeCommand}\` to resume`,
+        },
         { status: 409, headers },
       );
     }
-    const agent = this.getAgentByType(session.agentType);
 
-    let restartCommand: string;
-    if (agent?.resumeCommand) {
-      if (session.agentType === "codex" && !session.nativeSessionId) {
-        return Response.json(
-          { error: "Session has no native Codex session ID for resume" },
-          { status: 400, headers },
-        );
-      }
-      const resumeId = getMarkerKey(session);
-      restartCommand = substitutePlaceholders(agent.resumeCommand, {
-        id: resumeId,
-      });
-    } else {
-      const { command = "claude" } = await getPreferences();
-      restartCommand = session.nativeSessionId
-        ? `${command} --resume ${session.nativeSessionId}`
-        : command;
+    // The pid is not the whole story: a row with no known pid skipped the
+    // kill entirely, and a wrapper's exit can leave its agent child in the
+    // foreground. The resume command is shell input, so the pane must be
+    // sitting at a shell before it is typed.
+    const foreground = await this.waitForShellForeground(target);
+    if (!isShellCommand(foreground)) {
+      const shown = foreground ?? "unknown";
+      // Past a kill the agent is gone, so the refusal hands over the command
+      // that would have resumed it; without one nothing was touched.
+      return Response.json(
+        {
+          error: pid
+            ? `Agent exited but the pane foreground is "${shown}", not a shell; ` +
+              `resume command not sent (run \`${resumeCommand}\` to resume)`
+            : `Pane foreground is "${shown}", not a shell, and the session has ` +
+              "no pid to stop; nothing was killed",
+        },
+        { status: 409, headers },
+      );
     }
 
-    try {
-      const proc = Bun.spawn(
-        tmuxArgv("send-keys", "-t", target, restartCommand, "Enter"),
-        { stdout: "pipe", stderr: "pipe" },
-      );
-      const exitCode = await proc.exited;
-      if (exitCode !== 0) {
-        const stderr = await new Response(proc.stderr).text();
-        return Response.json(
-          { error: `tmux send-keys failed: ${stderr.trim()}` },
-          { status: 500, headers },
-        );
-      }
-    } catch (err: unknown) {
+    // Asked again: the user can scroll the pane while the agent exits.
+    if (await inCopyMode(target)) {
       return Response.json(
-        { error: `Failed to restart session: ${errorMessage(err)}` },
+        {
+          error:
+            "Pane is in copy-mode; resume command not sent " +
+            `(run \`${resumeCommand}\` to resume)`,
+        },
+        { status: 409, headers },
+      );
+    }
+
+    const sent = await this.paneSendDeps.sendLiteralToPane(
+      target,
+      resumeCommand,
+      true,
+    );
+    if (!sent) {
+      return Response.json(
+        {
+          error:
+            "tmux send-keys failed; run " +
+            `\`${resumeCommand}\` in the pane to resume`,
+        },
         { status: 500, headers },
       );
     }
 
     return Response.json({ success: true }, { headers });
+  }
+
+  /**
+   * The command that resumes `session`, or why there is none. An agent's
+   * `resumeCommand` wins; only Claude has the `--resume <id>` fallback, since
+   * typing the claude binary into another agent's pane starts the wrong agent.
+   * A command that names the session (an `{id}` template, or that fallback)
+   * needs the native id: the synthetic `<agent>_pane<N>` id resumes nothing,
+   * and Claude without one would start a fresh session. Id-less templates
+   * (`opencode --continue`, `pi -c`) resume the cwd's latest session and
+   * need nothing.
+   */
+  private async buildRestartCommand(
+    session: Session,
+  ): Promise<{ ok: true; command: string } | { ok: false; error: string }> {
+    const template = this.getAgentByType(session.agentType)?.resumeCommand;
+    const noNativeId = {
+      ok: false as const,
+      error:
+        `Session has no native ${getAgentDisplayName(session.agentType)} ` +
+        "session ID to resume; restart refused and nothing was killed",
+    };
+
+    if (template) {
+      if (!template.includes("{id}")) return { ok: true, command: template };
+      if (!session.nativeSessionId) return noNativeId;
+      return {
+        ok: true,
+        command: substitutePlaceholders(template, {
+          id: session.nativeSessionId,
+        }),
+      };
+    }
+
+    if (session.agentType !== "claude") {
+      return {
+        ok: false,
+        error:
+          `Agent '${session.agentType}' has no resume command; set ` +
+          `'agents.${session.agentType}.resumeCommand' in ccmux.json to restart it`,
+      };
+    }
+    if (!session.nativeSessionId) return noNativeId;
+    const { command = "claude" } = await getPreferences();
+    return {
+      ok: true,
+      command: `${command} --resume ${session.nativeSessionId}`,
+    };
+  }
+
+  /**
+   * The pane's foreground command, polled briefly until it is a shell: the
+   * shell takes the terminal back a moment after the agent exits. Null when
+   * the probe fails (a closed pane), which the caller treats as not-a-shell.
+   */
+  private async waitForShellForeground(pane: string): Promise<string | null> {
+    const getPaneCommand =
+      this.paneSendDeps.getPaneCommand ?? getPaneCurrentCommand;
+    const deadline = Date.now() + RESTART_SHELL_WAIT_MS;
+    let foreground = await getPaneCommand(pane);
+    while (!isShellCommand(foreground) && Date.now() < deadline) {
+      await Bun.sleep(100);
+      foreground = await getPaneCommand(pane);
+    }
+    return foreground;
   }
 
   /**
@@ -3907,7 +4076,8 @@ export class DaemonServer {
         "Session is an invocation; cancel it instead of interrupting",
       );
     }
-    const pane = session.trackingMode === "background" ? null : session.tmuxPane;
+    const pane =
+      session.trackingMode === "background" ? null : session.tmuxPane;
     if (!pane) {
       return refuse(400, "no-pane", "Session has no associated tmux pane");
     }
