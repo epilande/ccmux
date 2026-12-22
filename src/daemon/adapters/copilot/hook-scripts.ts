@@ -22,14 +22,6 @@
  *   the pane's tty in an interactive session (verified on v1.0.71).
  */
 
-import { renderJqGuard } from "../jq-requirement";
-
-/**
- * No jq means no marker. Exit 0 with no output, per the contract above, and
- * leave the breadcrumb that `ccmux setup --status` and the daemon report.
- */
-const JQ_GUARD = renderJqGuard("copilot", "exit 0");
-
 const SENTINEL = "# ccmux-copilot-hook v1";
 
 /**
@@ -47,7 +39,7 @@ ${SENTINEL}
 EVENT="$1"
 MARKERS_DIR="\${CCMUX_HOME:-$HOME/.config/ccmux}/session-pids"
 INPUT=$(cat 2>/dev/null) || INPUT=""
-${JQ_GUARD}
+command -v jq >/dev/null 2>&1 || exit 0
 
 # One jq spawn extracts every payload field we care about, shell-quoted via
 # @sh so eval is injection-safe even on hostile values.

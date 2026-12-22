@@ -7,19 +7,16 @@
  * e2e recorder) with no reinstall. The scripts take no other parameters.
  */
 
-import { renderJqGuard } from "../jq-requirement";
-
 /**
  * Without jq no marker gets written, and with hooks installed the daemon does
  * not pane-track Claude, so the session would vanish from ccmux. Exit 1 with
  * stderr: Claude treats that as a non-blocking hook error and shows it (only
  * exit 2 blocks), so the user sees why instead of an empty picker.
  */
-const CLAUDE_JQ_GUARD = renderJqGuard(
-  "claude",
-  `echo "ccmux: jq not found on PATH, so this hook cannot record Claude session state and ccmux will not track this session. Install jq to fix this." >&2
-  exit 1`,
-);
+const CLAUDE_JQ_GUARD = `if ! command -v jq >/dev/null 2>&1; then
+  echo "ccmux: jq not found on PATH, so this hook cannot record Claude session state and ccmux will not track this session. Install jq to fix this." >&2
+  exit 1
+fi`;
 
 /**
  * Shared bash snippet: resolves the real claude PID and TTY by walking process

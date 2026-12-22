@@ -2,10 +2,8 @@ import { Command } from "commander";
 import { isDaemonRunningAsync } from "../daemon";
 import { createBuiltinHookAdapters } from "../daemon/adapters";
 import {
-  clearJqMissingReport,
   describeJqProblems,
   findJqBlockedAgents,
-  isJqOnPath,
   jqBlockedInstallMessage,
 } from "../daemon/adapters/jq-requirement";
 import type { HookAdapter, HookAdapterOutcome } from "../daemon/hook-adapter";
@@ -121,12 +119,12 @@ async function runAdapterCommand(
   await printDaemonRestartHint();
 }
 
-async function runInstall(
+function runInstall(
   adapters: HookAdapter[],
   skip: Set<string>,
   jqBlocked: Set<string>,
 ): Promise<void> {
-  await runAdapterCommand(adapters, {
+  return runAdapterCommand(adapters, {
     banner: "Setting up ccmux hooks...",
     run: (adapter) => {
       if (skip.has(adapter.agentType)) {
@@ -173,12 +171,6 @@ async function runInstall(
       }.${failNote}`;
     },
   });
-  // jq is on this PATH, so a breadcrumb a hook left earlier is presumed
-  // stale. A hook whose own PATH still lacks jq writes it again next run.
-  const installedJqHooks = adapters.some(
-    (a) => a.requiresJq && (!skip.has(a.agentType) || a.isInstalled()),
-  );
-  if (installedJqHooks && isJqOnPath()) clearJqMissingReport();
 }
 
 function runUninstall(adapters: HookAdapter[]): Promise<void> {

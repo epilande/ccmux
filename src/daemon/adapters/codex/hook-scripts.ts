@@ -22,14 +22,6 @@
  *   `.transcript_path`, `.tool_name`, `.tool_input.command`.
  */
 
-import { renderJqGuard } from "../jq-requirement";
-
-/**
- * No jq means no marker. Exit 0 with no output, per the contract above, and
- * leave the breadcrumb that `ccmux setup --status` and the daemon report.
- */
-const JQ_GUARD = renderJqGuard("codex", "exit 0");
-
 /** SessionStart: writes the PID marker. */
 export function renderSessionStartScript(markersDir: string): string {
   return `#!/bin/bash
@@ -40,7 +32,6 @@ MARKERS_DIR="${markersDir}"
 mkdir -p "$MARKERS_DIR" 2>/dev/null || exit 0
 
 INPUT=$(cat)
-${JQ_GUARD}
 # One jq spawn extracts every payload field we care about, shell-quoted via
 # @sh so eval is injection-safe even on hostile values.
 eval "$(printf '%s' "$INPUT" | jq -r '
@@ -74,7 +65,6 @@ export function renderStopScript(markersDir: string): string {
 MARKERS_DIR="${markersDir}"
 
 INPUT=$(cat)
-${JQ_GUARD}
 SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 [ -n "$SESSION_ID" ] || exit 0
 
@@ -106,7 +96,6 @@ export function renderPermissionRequestScript(markersDir: string): string {
 MARKERS_DIR="${markersDir}"
 
 INPUT=$(cat)
-${JQ_GUARD}
 # One jq spawn extracts every payload field, shell-quoted via @sh so eval
 # is injection-safe. Keeps us well under Codex's 1s hook budget on the
 # user-approval path.
