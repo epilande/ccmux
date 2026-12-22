@@ -2176,6 +2176,9 @@ export class DaemonServer {
     const allSessions = this.sessionManager.getSessions();
     const data = {
       status: "ok",
+      // Lets `ccmux daemon stop` confirm its pid file names the daemon on
+      // THIS port before signalling it (see `stopDaemon`).
+      pid: process.pid,
       sessions: allSessions.filter((s) => isVisibleSession(s)).length,
       trackedSessions: allSessions.length,
       clients: this.sseClients.size,
