@@ -133,6 +133,27 @@ describe("summaryFromPaneTitle", () => {
       expect(codex("[ ! ] Action Required | probe-codex-x7")).toBeNull();
     });
 
+    it("gives the same summary with setup's thread id after the project", () => {
+      const ID = "019a3c2e-7b41-7d10-9f3e-2c5b8...";
+      for (const [title, summary] of [
+        ["lab-tests | probe-codex-x7", "lab-tests"],
+        ["⠋ lab-tests | probe-codex-x7", "lab-tests"],
+        ["lab-tests ⠋ | probe-codex-x7", "lab-tests"],
+        ["[ ! ] Action Required | lab-tests | probe-codex-x7", "lab-tests"],
+        ["[ . ] Action Required | lab-tests | probe-codex-x7", "lab-tests"],
+        // Unnamed threads: the project must not become the summary.
+        ["probe-codex-x7", null],
+        ["⠋ probe-codex-x7", null],
+        ["[ ! ] Action Required | probe-codex-x7", null],
+        ["a | b | probe-codex-x7", null],
+      ] as const) {
+        for (const id of [ID, UUID]) {
+          expect([title, codex(`${title} | ${id}`)]).toEqual([title, summary]);
+        }
+        expect([title, codex(title)]).toEqual([title, summary]);
+      }
+    });
+
     it("reads a title with an extra separator as no summary", () => {
       // An unfamiliar layout falls back to the prompt rather than showing
       // part of it; a thread name holding `|` falls back the same way.

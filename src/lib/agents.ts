@@ -627,6 +627,14 @@ export const CODEX_SESSION_FILE_PATTERN =
   /rollout-[^/]+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 /**
+ * Regex source for the `thread-id` item of Codex's `[tui].terminal_title`: a
+ * session UUID, cut to 29 characters plus `...` since a title item holds 32
+ * (checked in the 0.179.0 source). Shared by the codex `summaryTitle` rule and
+ * `codexTitleThreadId`, which reads the id back out.
+ */
+export const CODEX_TITLE_THREAD_ID = String.raw`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{5,12}(?:\.{3})?`;
+
+/**
  * Copilot keeps `session-state/<uuid>/session.db` open (lsof-discoverable),
  * unlike its append-and-close `events.jsonl`. The daemon's `resolveNativeSessionId`
  * matches this against the open `.db` fd to recover the session UUID for a
@@ -1067,9 +1075,14 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // start on a character the leading class cannot take: otherwise a long
     // pipe-less run of spaces and frames backtracks quadratically. The `codex`
     // and UUID patterns cover the `app-name` and `thread-title` items.
+    //
+    // `ccmux setup` appends `thread-id`, so an id may follow the project. It
+    // must not stand in for the project: an unnamed thread's title is then
+    // `<project> | <id>`, and the project would read as the summary.
     summaryTitle: {
-      match:
-        /^[\u25CF\u2800-\u28FF\s]*(?:\[ [!.] \] Action Required \| )?([^|\s\u25CF\u2800-\u28FF][^|]*?)(?: [\u2800-\u28FF])? \| [^|]+$/,
+      match: new RegExp(
+        String.raw`^[\u25CF\u2800-\u28FF\s]*(?:\[ [!.] \] Action Required \| )?([^|\s\u25CF\u2800-\u28FF][^|]*?)(?: [\u2800-\u28FF])? \| (?!${CODEX_TITLE_THREAD_ID}$)[^|]+?(?: \| ${CODEX_TITLE_THREAD_ID})?$`,
+      ),
       empty: [
         /^\[ [!.] \] Action Required$/,
         /^codex$/,

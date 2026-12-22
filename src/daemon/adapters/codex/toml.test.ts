@@ -1,5 +1,10 @@
 import { describe, it, expect } from "bun:test";
-import { isCodexHooksEnabled, ensureCodexHooksEnabled } from "./toml";
+import {
+  addCodexThreadIdTitle,
+  isCodexHooksEnabled,
+  ensureCodexHooksEnabled,
+  removeCodexThreadIdTitle,
+} from "./toml";
 
 describe("isCodexHooksEnabled", () => {
   it("returns false for empty content", () => {
@@ -213,5 +218,83 @@ describe("ensureCodexHooksEnabled", () => {
       expect(output).toContain("hooks = true");
       expect(output).not.toContain("codex_hooks");
     }
+  });
+});
+
+describe("addCodexThreadIdTitle", () => {
+  const LINE = `terminal_title = ["activity", "thread-name", "project-name", "thread-id"] # added by ccmux`;
+  const added = (content: string) => ({ kind: "added" as const, content });
+
+  it("adds Codex's default title plus the thread id", () => {
+    expect(addCodexThreadIdTitle("")).toEqual(added(`[tui]\n${LINE}\n`));
+    expect(addCodexThreadIdTitle(`model = "o3"\n`)).toEqual(
+      added(`model = "o3"\n\n[tui]\n${LINE}\n`),
+    );
+  });
+
+  it("adds it to an existing [tui] table, keeping the rest as is", () => {
+    expect(
+      addCodexThreadIdTitle(
+        `# mine\n[tui] # look\ntheme = "x"\n\n[features]\nhooks = true\n`,
+      ),
+    ).toEqual(
+      added(
+        `# mine\n[tui] # look\n${LINE}\ntheme = "x"\n\n[features]\nhooks = true\n`,
+      ),
+    );
+  });
+
+  it("adds a [tui] table when only a nested one exists", () => {
+    const input = `[tui.model_availability_nux]\na = 1\n`;
+    expect(addCodexThreadIdTitle(input)).toEqual(
+      added(`${input}\n[tui]\n${LINE}\n`),
+    );
+  });
+
+  it("changes nothing on a second run", () => {
+    const first = addCodexThreadIdTitle(`model = "o3"\n`);
+    if (first.kind !== "added") throw new Error(first.kind);
+    expect(addCodexThreadIdTitle(first.content)).toEqual({ kind: "present" });
+  });
+
+  it.each([
+    ["a list", `[tui]\nterminal_title = ["project-name"]\n`],
+    ["a multi-line list", `[tui]\nterminal_title = [\n  "model", # m\n]\n`],
+    ["a title turned off", `[tui]\nterminal_title = []\n`],
+    ["a dotted key", `tui.terminal_title = ["model"]\n`],
+    ["an inline table", `tui = { terminal_title = ["model"] }\n`],
+    ["quoted keys", `["tui"]\n"terminal_title" = ["model"]\n`],
+  ])("leaves a custom title alone: %s", (_name, input) => {
+    expect(addCodexThreadIdTitle(input)).toEqual({ kind: "custom" });
+  });
+
+  it("recognizes a custom title that already shows the id", () => {
+    for (const item of ["thread-id", "session-id"]) {
+      expect(
+        addCodexThreadIdTitle(`[tui]\nterminal_title = ["model", "${item}"]\n`),
+      ).toEqual({ kind: "present" });
+    }
+  });
+
+  it.each([
+    ["dotted tui keys", `tui.theme = "x"\n`],
+    ["an inline tui table", `tui = { theme = "x" }\n`],
+    ["invalid TOML", `[tui\n`],
+  ])("gives up rather than break the config: %s", (_name, input) => {
+    expect(addCodexThreadIdTitle(input)).toEqual({ kind: "unsupported" });
+  });
+});
+
+describe("removeCodexThreadIdTitle", () => {
+  it("undoes the added line only", () => {
+    const input = `[tui]\ntheme = "x"\n`;
+    const edit = addCodexThreadIdTitle(input);
+    if (edit.kind !== "added") throw new Error(edit.kind);
+    expect(removeCodexThreadIdTitle(edit.content)).toBe(input);
+  });
+
+  it("keeps a title the user wrote, even with the same items", () => {
+    const input = `[tui]\nterminal_title = ["activity", "thread-name", "project-name", "thread-id"]\n`;
+    expect(removeCodexThreadIdTitle(input)).toBe(input);
   });
 });

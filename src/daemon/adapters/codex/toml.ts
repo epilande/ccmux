@@ -1,6 +1,7 @@
 /**
- * Narrow TOML helpers for toggling the codex hooks feature flag inside
- * `~/.codex/config.toml` without pulling in a general-purpose TOML parser.
+ * Narrow TOML helpers for `~/.codex/config.toml`: the codex hooks feature
+ * flag, and the `thread-id` item in the terminal title (at the end of the
+ * file, with its own rules).
  *
  * Codex renamed the flag from `codex_hooks` to `hooks` (under `[features]`)
  * around release 0.124, and made it stable/default-on by 0.130. The read
@@ -141,4 +142,80 @@ export function ensureCodexHooksEnabled(content: string): string {
 
 function ensureTrailingNewline(s: string): string {
   return s.endsWith("\n") ? s : s + "\n";
+}
+
+const TUI_HEADER = /^\[\s*tui\s*\](?:\s*#.*)?$/;
+
+/** Codex's own default title items, plus the `thread-id` ccmux reads back. */
+const TITLE_ITEMS = ["activity", "thread-name", "project-name", "thread-id"];
+
+/**
+ * The exact line setup writes. The comment is what lets uninstall tell it from
+ * a title the user picked.
+ */
+const TITLE_LINE = `terminal_title = [${TITLE_ITEMS.map((item) => `"${item}"`).join(", ")}] # added by ccmux`;
+
+export type CodexTitleEdit =
+  /** `content` now has the title; write it. */
+  | { kind: "added"; content: string }
+  /** The configured title already shows the thread id. */
+  | { kind: "present" }
+  /** The user chose their own title, without the id. */
+  | { kind: "custom" }
+  /** The config doesn't parse, or its shape has no safe place for the key. */
+  | { kind: "unsupported" };
+
+/**
+ * Add `thread-id` to Codex's terminal title, unless a title is configured
+ * already (an empty list, which turns the title off, counts as one).
+ *
+ * Unlike the feature flag, a wrong "absent" here would overwrite a choice the
+ * user made, so a real parser decides, and it checks the edit too: TOML
+ * rejects a second `tui` table, which is what appending one to a config that
+ * uses `tui.x = ...` or `tui = {...}` would create.
+ */
+export function addCodexThreadIdTitle(content: string): CodexTitleEdit {
+  const before = readTerminalTitle(content);
+  if (before === null) return { kind: "unsupported" };
+  if (before !== undefined) {
+    // `session-id` is Codex's older name for the same item.
+    const shown =
+      Array.isArray(before) &&
+      (before.includes("thread-id") || before.includes("session-id"));
+    return { kind: shown ? "present" : "custom" };
+  }
+
+  const lines = content.split("\n");
+  const header = lines.findIndex((line) => TUI_HEADER.test(line.trim()));
+  let next: string;
+  if (header !== -1) {
+    lines.splice(header + 1, 0, TITLE_LINE);
+    next = ensureTrailingNewline(lines.join("\n"));
+  } else {
+    const body = content.trimEnd();
+    next = `${body}${body && "\n\n"}[tui]\n${TITLE_LINE}\n`;
+  }
+  return Bun.deepEquals(readTerminalTitle(next), TITLE_ITEMS)
+    ? { kind: "added", content: next }
+    : { kind: "unsupported" };
+}
+
+/** Drop the title line setup added. A title the user edited since stays. */
+export function removeCodexThreadIdTitle(content: string): string {
+  return content
+    .split("\n")
+    .filter((line) => line !== TITLE_LINE)
+    .join("\n");
+}
+
+/** `undefined` when no title is configured, null when the config won't parse. */
+function readTerminalTitle(content: string): unknown {
+  try {
+    const config = Bun.TOML.parse(content) as {
+      tui?: { terminal_title?: unknown };
+    };
+    return config.tui?.terminal_title;
+  } catch {
+    return null;
+  }
 }

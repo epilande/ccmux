@@ -42,5 +42,6 @@ export { decideMigrationBindings } from "./migrate";
 export {
   decideCodexRolloutLinks,
   decideMarkerLinks,
+  decideTitleLinks,
   type CodexLinkCandidate,
 } from "./links";

@@ -3,7 +3,11 @@ import {
   type CodexRolloutCandidate,
 } from "../adapters/codex/link";
 import { assignGroup } from "./assign";
-import type { MarkerLinkSessionSlice, MarkerSlice } from "./types";
+import type {
+  MarkerLinkSessionSlice,
+  MarkerSlice,
+  TitleLinkSessionSlice,
+} from "./types";
 
 /** A pane-tracked codex session eligible for heuristic rollout linking. */
 export interface CodexLinkCandidate {
@@ -60,6 +64,32 @@ export function decideCodexRolloutLinks(
   return links;
 }
 
+/**
+ * Codex title → pane session. The title is the only signal that names the
+ * thread a pane is showing right now, so a session whose title disagrees with
+ * the id it holds moves to the titled thread.
+ *
+ * Two panes can show one thread (both resumed it). Only one row can hold the
+ * id, so the row that already has it keeps it; handing it to the other would
+ * swap the two on every scan.
+ */
+export function decideTitleLinks(
+  sessions: readonly TitleLinkSessionSlice[],
+): { sessionId: string; threadId: string }[] {
+  const taken = new Set<string>();
+  const moved: { sessionId: string; threadId: string }[] = [];
+  for (const { sessionId, nativeSessionId, titleThreadId } of sessions) {
+    if (titleThreadId === null) continue;
+    if (nativeSessionId?.startsWith(titleThreadId)) taken.add(titleThreadId);
+    else moved.push({ sessionId, threadId: titleThreadId });
+  }
+  return moved.filter(({ threadId }) => {
+    if (taken.has(threadId)) return false;
+    taken.add(threadId);
+    return true;
+  });
+}
+
 /** Freshness key for picking a pane's representative marker. */
 function markerFreshness(marker: MarkerSlice): number {
   return marker.state_timestamp ?? marker.timestamp ?? 0;
@@ -96,6 +126,10 @@ function isRecycledPid(
  *   carry — a heuristic mis-link) → emit the pane's freshest marker so the
  *   caller re-dispatches `onMarkerAdded`, whose reclaim re-routes the id.
  *
+ * A session whose pane title names its thread only considers that thread's
+ * marker. The others list threads the pane has left, which another pane may
+ * have resumed since.
+ *
  * Markers tripped by the pid-recycling check are excluded up front: they
  * neither anchor a "verified owner" nor win freshest-marker.
  *
@@ -125,7 +159,10 @@ export function decideMarkerLinks<M extends MarkerSlice>(
   const links: { sessionId: string; marker: M }[] = [];
   for (const session of sessions) {
     if (!session.tmuxPane) continue;
-    const paneMarkers = markersByPane.get(session.tmuxPane);
+    const { titleThreadId } = session;
+    const paneMarkers = markersByPane
+      .get(session.tmuxPane)
+      ?.filter((m) => !titleThreadId || m.session_id.startsWith(titleThreadId));
     if (!paneMarkers || paneMarkers.length === 0) continue;
     if (
       session.nativeSessionId !== null &&

@@ -1091,6 +1091,15 @@ Uses Codex's native hooks (`~/.codex/hooks.json` plus the codex hooks feature fl
 
 Tool-approval detection (`PermissionRequest`) needs Codex >= 0.122.
 
+Setup also adds `thread-id` to Codex's terminal title, which is how a row follows `/new`, `/fork` and `/resume`:
+
+```toml
+[tui]
+terminal_title = ["activity", "thread-name", "project-name", "thread-id"] # added by ccmux
+```
+
+If you already set your own `terminal_title`, setup leaves it alone. Add `"thread-id"` to it yourself to get the same behavior. Restart open Codex sessions to pick up the change. The `thread-name` item needs Codex >= 0.154; older versions warn about it and skip it.
+
 ### Cursor CLI
 
 Uses Cursor's native hooks (`~/.cursor/hooks.json`) with four scripts under `~/.cursor/hooks/`:

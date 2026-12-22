@@ -975,7 +975,8 @@ export class SessionManager extends EventEmitter {
    * silent overwrite here would leave the resolver unable to route
    * marker events to either session.
    *
-   * `reclaim: true` is for marker-backed (authoritative) callers only:
+   * `reclaim: true` is for authoritative callers only (a marker, or the
+   * thread id in a Codex pane's title):
    * when the current owner is a pane-tracked session that
    * merely *holds* the id (its own `id` differs — a heuristic grab, e.g.
    * the codex rollout fallback picking the wrong same-cwd rollout), the id
@@ -1024,7 +1025,7 @@ export class SessionManager extends EventEmitter {
         // evidence on subsequent scans.
         console.warn(
           `setNativeSessionId: reclaiming "${nativeSessionId}" from session ` +
-            `${other.id} for ${sessionId} (marker-backed re-derivation)`,
+            `${other.id} for ${sessionId} (authoritative re-derivation)`,
         );
         if (
           this.resetPaneTrackedSessionState(other, {
