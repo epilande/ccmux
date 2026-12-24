@@ -1499,7 +1499,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         narrowed={scope() !== null}
         width={width()}
         sidebar={props.compact}
-        removable={rows().some((r) => r.candidate)}
+        removable={phase() === "list" && rows().some((r) => r.candidate)}
         note={footerNote()}
         noteColor={note() || scanError() ? theme.yellow : theme.subtext}
       />

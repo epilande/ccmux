@@ -2542,6 +2542,22 @@ describe("removable group", () => {
     expect(folded).not.toContain("a mark removable");
   });
 
+  it("drops a from the footer while a removal runs, when it does nothing", async () => {
+    const h = await held({
+      cursor: at("alpha"),
+      width: 130,
+      embedded: true,
+      run: () => new Promise<Response>(() => {}),
+    });
+    expect(await h.answer()).toContain("a mark removable");
+    h.keys.pressKey("x");
+    await h.frame();
+    h.keys.pressKey("y");
+    const frame = await h.frame();
+    expect(frame).toContain("Removing worktrees…");
+    expect(frame).not.toContain("a mark removable");
+  });
+
   it("counts what a search leaves, and goes when it leaves none", async () => {
     const h = await held();
     await h.answer();
