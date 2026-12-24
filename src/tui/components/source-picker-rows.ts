@@ -34,6 +34,7 @@ import {
   prRowLabel,
 } from "./pr-rows";
 import type { SourceSectionStatus } from "../utils/source-lists";
+import { matchesFilter, noMatchText } from "./ListFilter";
 
 /**
  * The issue rows' marker, in the same one-column slot the PR rows use.
@@ -365,16 +366,8 @@ export function rowHaystack(row: SourceRow): string {
   return parts.join(" ").toLowerCase();
 }
 
-/**
- * Case-insensitive substring, over the whole haystack.
- *
- * The same simple matcher the session search uses. No fuzzy scoring: a picker
- * whose ranking a user cannot predict is a picker they read all of anyway.
- */
 export function matchesQuery(row: SourceRow, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return rowHaystack(row).includes(needle);
+  return matchesFilter(rowHaystack(row), query);
 }
 
 /**
@@ -466,9 +459,7 @@ export function hasRows(repos: SourceRepo[]): boolean {
  *
  * The order is deliberate. A filter that matched nothing is the user's own
  * doing and is the most likely reason, so it is answered first, before any
- * report about GitHub — the query is what they would change. It names the
- * narrowed repo (`scopeName`), because at 40 columns nothing else does while
- * the filter is open, and the match may be in another repo.
+ * report about GitHub — the query is what they would change.
  */
 export function emptyStateText(
   repos: SourceRepo[],
@@ -476,11 +467,7 @@ export function emptyStateText(
   scopeName: string | null = null,
 ): { text: string; fg: string } {
   if (query.trim()) {
-    const where = scopeName ? ` in ${scopeName}` : "";
-    return {
-      text: `Nothing matches "${query.trim()}"${where}`,
-      fg: theme.subtext,
-    };
+    return { text: noMatchText(query, scopeName), fg: theme.subtext };
   }
   const sections = repos.flatMap((repo) => [repo.prSection, repo.issueSection]);
   if (sections.length === 0) {

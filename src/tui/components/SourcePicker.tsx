@@ -18,7 +18,7 @@ import {
   onCleanup,
 } from "solid-js";
 import { useKeyboard } from "@opentui/solid";
-import type { KeyEvent, MouseEvent, ScrollBoxRenderable } from "@opentui/core";
+import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core";
 import type { IssueListResponse } from "../../daemon/issue-list";
 import type { PRListResponse } from "../../daemon/pr-list";
 import type { WorktreeListResponse } from "../../daemon/worktree-list";
@@ -31,6 +31,7 @@ import { padStartWidth, truncateText } from "../utils/format";
 import { fetchOpenIssues, fetchOpenPRs } from "../utils/source-lists";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { FOOTER_BAR_ROWS, FooterBar, HintLine, SEARCH_HINTS } from "./Footer";
+import { FilterInput, handleFilterKey } from "./ListFilter";
 import { isPRRowKey } from "./pr-rows";
 import { oneLine, scrollTargetFor, type VisualLayout } from "./row-segments";
 import {
@@ -206,14 +207,6 @@ export function sourcePickerLayout(
 /** Even a single repository retains its group header. */
 export function showsRepoHeaders(repos: SourceRepo[]): boolean {
   return repos.length > 0;
-}
-
-/** The preview keys that carry no text, so the filter can pass them on. */
-function isPreviewKey(event: KeyEvent): boolean {
-  const key = event.name;
-  if (event.ctrl) return key === "d" || key === "u";
-  if (event.meta) return key === "h" || key === "l";
-  return key === "tab";
 }
 
 export const SourcePicker: Component<SourcePickerProps> = (props) => {
@@ -655,48 +648,22 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     pendingZ = false;
     if (key !== "g") pendingG = false;
 
-    // FILTER mode. The input owns every text key, so only the keys handled
-    // here may be preventDefault'd — a handler that defaults everything, the
-    // way the Worktrees panel's does, kills typing dead.
+    // FILTER mode. The input owns every text key.
     if (filtering()) {
-      if (key === "down" || (key === "n" && event.ctrl)) {
-        moveCursor(1);
-        event.preventDefault();
-        return;
-      }
-      if (key === "up" || (key === "p" && event.ctrl)) {
-        moveCursor(-1);
-        event.preventDefault();
-        return;
-      }
-      if (key === "escape") {
-        // Drops the filter and the row with it, exactly as `exitSearchMode`
-        // does for the session picker's search. The query cannot outlive the
-        // row that shows it, or the list is narrowed for no visible reason.
-        setFilter("");
-        setFiltering(false);
-        // The edit goes with it: what remains is fresh nav, which holds.
-        setFilterEdited(false);
-        event.preventDefault();
-        return;
-      }
-      if (key === "return" || key === "enter") {
-        // Enter PICKS rather than merely blurring the input: the filter
-        // exists to reach a row, so the keystroke that ends typing is the
-        // one that acts on what typing found.
-        const row = cursorRow();
-        if (row) activate(row);
-        event.preventDefault();
-        return;
-      }
-      // The preview keys that are not text: `Tab` focuses the preview and
-      // `Ctrl+D/U` and `Alt+H/L` scroll and size it, so a filtered result can
-      // be read without leaving the filter. The query stays, and typing
-      // resumes where it was once focus comes back. `P` is a letter here,
-      // and so is every other key App's view keys would take.
-      if (isPreviewKey(event) && props.onNavigate?.(event, currentRepo()))
-        return;
-      // Everything else falls through to the input, untouched.
+      handleFilterKey(event, {
+        move: moveCursor,
+        clear: () => {
+          setFilter("");
+          setFiltering(false);
+          // The edit goes with it: what remains is fresh nav, which holds.
+          setFilterEdited(false);
+        },
+        pick: () => {
+          const row = cursorRow();
+          if (row) activate(row);
+        },
+        preview: (event) => props.onNavigate?.(event, currentRepo()),
+      });
       return;
     }
 
@@ -1104,43 +1071,18 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
           The footer's `/ filter` hint is what teaches the key, which is how
           the session picker teaches it too. */}
         <Show when={filtering()}>
-          <box
-            width="100%"
-            height={1}
-            flexDirection="row"
-            paddingRight={props.embedded ? 1 : 0}
-          >
-            <Text fg={theme.overlay} width={2}>
-              {"/ "}
-            </Text>
-            <input
-              value={filter()}
-              onInput={(value: string) => {
-                // 0.1.97 emits `input` for programmatic assignments too, the
-                // seed at mount included, so only a changed value is the user.
-                if (value !== filter()) setFilterEdited(true);
-                setFilter(value);
-              }}
-              // Not while a dialog owns the keys: Enter in the filter opens one
-              // with the filter still up, and two focused inputs would both
-              // take the keystrokes.
-              focused={props.enabled !== false}
-              // `focused` only applies on change, and OpenTUI focuses what a
-              // left click lands on: behind a dialog, a click here would move
-              // the dialog's typing into this hidden filter.
-              onMouseDown={(event: MouseEvent) => {
-                if (props.enabled === false) event.preventDefault();
-              }}
-              placeholder="Filter pull requests and issues..."
-              placeholderColor={theme.overlay}
-              textColor={theme.text}
-              focusedTextColor={theme.text}
-              cursorColor={theme.blue}
-              backgroundColor="transparent"
-              focusedBackgroundColor="transparent"
-              width="100%"
-            />
-          </box>
+          <FilterInput
+            value={filter()}
+            onInput={(value) => {
+              // 0.1.97 emits `input` for programmatic assignments too, the
+              // seed at mount included, so only a changed value is the user.
+              if (value !== filter()) setFilterEdited(true);
+              setFilter(value);
+            }}
+            enabled={props.enabled !== false}
+            embedded={props.embedded}
+            placeholder="Filter pull requests and issues..."
+          />
         </Show>
 
         <box
