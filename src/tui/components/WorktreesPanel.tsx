@@ -1613,6 +1613,17 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           <Show when={phase() === "loading"}>
             <Text fg={theme.overlay}>Reading worktrees…</Text>
           </Show>
+          {/* The cause is the footer's note, which at 40 columns leaves no
+              room there for the filter; the strip has none either. A row
+              down, because App's "Daemon offline" line can paint over the
+              first one. */}
+          <Show when={phase() === "error" && scope()}>
+            <box paddingTop={1}>
+              <Text fg={theme.subtext} width={listWidth()}>
+                {`Couldn't read worktrees in ${basename(scope()!)}`}
+              </Text>
+            </box>
+          </Show>
           <Show when={phase() === "running"}>
             <Text fg={theme.yellow}>Removing worktrees…</Text>
           </Show>

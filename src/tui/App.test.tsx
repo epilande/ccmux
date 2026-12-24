@@ -12085,6 +12085,31 @@ describe("repo scope across views", () => {
     });
   }
 
+  it("names the repo at 40 columns when a text filter matches nothing", async () => {
+    route({ "/worktrees": listed });
+    await renderApp(40, 24, { groupBy: "none" });
+    sseCallbacks!.onInit(sessions(), null);
+    await strip("G");
+    await strip("N");
+    await strip("/");
+    expect(await strip("z")).not.toContain("myapp");
+    expect(await frame()).toContain('Nothing matches "z" in myapp');
+  });
+
+  for (const key of ["W", "N"]) {
+    it(`names the repo at 40 columns when the worktree read fails after ${key}`, async () => {
+      route({ "/worktrees": () => new Response("", { status: 500 }) });
+      await renderApp(40, 24, { groupBy: "none" });
+      sseCallbacks!.onInit(sessions(), null);
+      await strip("G");
+      expect(await strip(key)).not.toContain("myapp");
+      // The daemon is usually what is down, and its line paints over the view.
+      sseCallbacks!.onConnectionStateChange("reconnecting");
+      sseCallbacks!.onError("SSE connection failed");
+      expect(await frame()).toContain("Couldn't read worktrees in myapp");
+    });
+  }
+
   it("opens every repo, saying why, from a row outside any repo", async () => {
     await renderApp(120, 24, { groupBy: "none" });
     sseCallbacks!.onInit(

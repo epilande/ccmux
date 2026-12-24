@@ -5,6 +5,7 @@ import { narrowedTotal } from "../utils/repo-facts";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import type { PanelEffects } from "./WorktreesPanel";
 import { useRenderer } from "@opentui/solid";
+import { basename } from "node:path";
 import type { Component } from "solid-js";
 import {
   For,
@@ -887,6 +888,8 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     }
   });
 
+  /** The narrowed repo's name, or null for all repos. */
+  const scopeName = () => (scope() === null ? null : basename(scope()!));
   /** The first GitHub failure known so far. */
   const sourceError = () =>
     prError() ??
@@ -908,7 +911,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       return { text: `Unavailable: ${oneLine(failure)}`, fg: theme.red };
     return worktrees() === null
       ? { text: "Loading...", fg: theme.subtext }
-      : emptyStateText(visible(), filter());
+      : emptyStateText(visible(), filter(), scopeName());
   });
 
   /** Embedded and not the key owner: App's footer shows through instead. */
@@ -1150,6 +1153,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
               <Text fg={theme.red}>
                 {truncateText(error() ?? "", listArea())}
               </Text>
+              <Show when={scopeName()}>
+                <Text fg={theme.subtext} width={listArea()}>
+                  {`Couldn't read worktrees in ${scopeName()}`}
+                </Text>
+              </Show>
               <Text fg={theme.subtext}>R retry · q back</Text>
             </box>
           </Show>

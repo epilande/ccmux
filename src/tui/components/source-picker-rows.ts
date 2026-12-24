@@ -466,14 +466,21 @@ export function hasRows(repos: SourceRepo[]): boolean {
  *
  * The order is deliberate. A filter that matched nothing is the user's own
  * doing and is the most likely reason, so it is answered first, before any
- * report about GitHub — the query is what they would change.
+ * report about GitHub — the query is what they would change. It names the
+ * narrowed repo (`scopeName`), because at 40 columns nothing else does while
+ * the filter is open, and the match may be in another repo.
  */
 export function emptyStateText(
   repos: SourceRepo[],
   query: string,
+  scopeName: string | null = null,
 ): { text: string; fg: string } {
   if (query.trim()) {
-    return { text: `Nothing matches "${query.trim()}"`, fg: theme.subtext };
+    const where = scopeName ? ` in ${scopeName}` : "";
+    return {
+      text: `Nothing matches "${query.trim()}"${where}`,
+      fg: theme.subtext,
+    };
   }
   const sections = repos.flatMap((repo) => [repo.prSection, repo.issueSection]);
   if (sections.length === 0) {
