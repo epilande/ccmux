@@ -2055,6 +2055,24 @@ describe("Worktrees search", () => {
     expect(h.memory()?.cursor).toBe(paths[1]);
   });
 
+  it("shows why a removal failed while the input is open, and picks nothing there", async () => {
+    const h = await open({
+      cursor: paths[0],
+      run: async () =>
+        Response.json({ error: "recheck refused" }, { status: 409 }),
+    });
+    h.keys.pressKey("x");
+    await h.frame();
+    h.keys.pressKey("y");
+    await h.frame();
+    const frame = await search(h, "login");
+    expect(frame).toContain("Removal failed");
+    expect(frame).toContain("recheck refused");
+    h.keys.pressEnter();
+    expect(h.jumps).toEqual([]);
+    expect(h.newDirs).toEqual([]);
+  });
+
   it("moves with the arrows and ctrl-n/ctrl-p while typing", async () => {
     const h = await open({ cursor: paths[0] });
     await search(h, "orbit-web");

@@ -1205,7 +1205,8 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         clear: clearFilter,
         pick: () => {
           const item = current();
-          if (item?.kind === "worktree") activate(item);
+          // Not from the error screen, which draws no rows to pick from.
+          if (phase() === "list" && item?.kind === "worktree") activate(item);
         },
         preview: (event) => props.onNavigate?.(event, currentRepo()),
       });
@@ -1723,12 +1724,18 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           {/* The cause is the footer's note, which at 40 columns leaves no
               room there for the filter; the strip has none either. A row
               down, because App's "Daemon offline" line can paint over the
-              first one. */}
-          <Show when={phase() === "error" && scope()}>
-            <box paddingTop={1}>
+              first one. While the search is open its keys take the footer,
+              so the cause is here too. */}
+          <Show when={phase() === "error" && (scope() || filtering())}>
+            <box paddingTop={1} flexDirection="column">
               <Text fg={theme.subtext} width={listWidth()}>
-                {`${removal() === "error" ? "Removal failed" : "Couldn't read worktrees"} in ${basename(scope()!)}`}
+                {`${removal() === "error" ? "Removal failed" : "Couldn't read worktrees"}${scope() ? ` in ${basename(scope()!)}` : ""}`}
               </Text>
+              <Show when={filtering()}>
+                <Text fg={theme.yellow} width={listWidth()}>
+                  {note()}
+                </Text>
+              </Show>
             </box>
           </Show>
           <Show when={phase() === "running"}>
