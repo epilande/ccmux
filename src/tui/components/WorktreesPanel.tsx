@@ -1039,10 +1039,10 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   createEffect(on(() => props.repo, rescope));
   function move(delta: number) {
     const live = items();
+    // An empty search result has no row to go to, and keeps the one it left.
+    if (!live.length) return;
     const index = live.findIndex((r) => r.key === cursor());
-    setCursor(
-      live[Math.max(0, Math.min(live.length - 1, index + delta))]?.key ?? null,
-    );
+    setCursor(live[Math.max(0, Math.min(live.length - 1, index + delta))]!.key);
   }
   function mark(paths: string[]) {
     setMarks((prev) => {

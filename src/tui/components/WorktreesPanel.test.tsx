@@ -2046,6 +2046,15 @@ describe("Worktrees search", () => {
     expect(h.memory()?.cursor).toBe("repo:/orbit-web");
   });
 
+  it("keeps its place when an arrow is pressed on an empty result", async () => {
+    const h = await open();
+    await search(h, "zzz");
+    h.keys.pressArrow("down");
+    escape();
+    await h.frame();
+    expect(h.memory()?.cursor).toBe(paths[1]);
+  });
+
   it("moves with the arrows and ctrl-n/ctrl-p while typing", async () => {
     const h = await open({ cursor: paths[0] });
     await search(h, "orbit-web");
