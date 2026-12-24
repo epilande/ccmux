@@ -2041,11 +2041,45 @@ describe("Worktrees search", () => {
     h.keys.pressEnter();
     expect(h.jumps).toEqual(["s1"]);
 
-    // Folded again, with the cursor on the repo it was found in.
+  });
+
+  it("opens the folded repo of the row it was on when Esc closes it", async () => {
+    const h = await open();
+    h.keys.pressKey("-");
+    // It starts on api-server's match, and moves past the next header: only
+    // the row the cursor ends on decides what opens.
+    await search(h, "feat/");
+    h.keys.pressKey("n", { ctrl: true });
+    h.keys.pressKey("n", { ctrl: true });
+    const found = h.memory()?.cursor;
     escape();
     const frame = await h.frame();
-    expect(listed(frame)).toEqual([]);
+    expect(found).toBe(paths[0]);
+    expect(h.memory()?.cursor).toBe(found);
+    expect(listed(frame)).toEqual([
+      "main checkout",
+      "login-form",
+      "xray-nav",
+      "cache",
+    ]);
+    expect(h.memory()?.collapsed).toEqual(["/api-server"]);
+  });
+
+  it("leaves folded repos closed when Esc finds no row under the cursor", async () => {
+    const h = await open();
+    h.keys.pressKey("-");
+    // Up from the only match is its repo's header.
+    await search(h, "login");
+    h.keys.pressArrow("up");
     expect(h.memory()?.cursor).toBe("repo:/orbit-web");
+    escape();
+    expect(listed(await h.frame())).toEqual([]);
+    expect(h.memory()?.cursor).toBe("repo:/orbit-web");
+
+    await search(h, "zzz");
+    escape();
+    expect(listed(await h.frame())).toEqual([]);
+    expect(h.memory()?.collapsed).toHaveLength(2);
   });
 
   it("keeps its place when an arrow is pressed on an empty result", async () => {

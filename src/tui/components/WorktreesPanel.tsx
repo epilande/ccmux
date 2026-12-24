@@ -1188,10 +1188,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     if (current()?.kind === "header") setCursor(null);
   }
   function clearFilter() {
-    // The group a match was found in may be folded: come out on its header.
+    // The row a match was found on may be in a folded group: open it, before
+    // the query goes, so the cursor stays on the row.
     const item = current();
-    if (item && collapsed().has(currentRepo() ?? ""))
-      setCursor(`repo:${currentRepo()}`);
+    if (item?.kind === "worktree" && collapsed().has(item.row.repoRoot))
+      toggleGroup(item.row.repoRoot);
     setFilter("");
     setFiltering(false);
   }
