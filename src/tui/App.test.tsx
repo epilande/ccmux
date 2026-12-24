@@ -12041,6 +12041,50 @@ describe("repo scope across views", () => {
     expect(drawn).toContain("s all repos");
   });
 
+  /** Answers the paths in `routes` and leaves the rest to the default. */
+  const route = (
+    routes: Record<string, () => Response | Promise<Response>>,
+  ) => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return routes[url.pathname]?.() ?? answer(input);
+    }) as typeof fetch;
+  };
+  const listed = () =>
+    Response.json({
+      repos: [{ repoRoot: "/code/myapp", repoName: "myapp", worktrees: [] }],
+    });
+  const words = (drawn: string) => drawn.replace(/[\s│]+/g, " ");
+
+  // The last entry is what still says the view is narrowed.
+  for (const [surface, width, props, narrowed] of [
+    ["a 100-column preview", 100, { initialPreview: true }, "s all repos"],
+    ["a 40-column picker", 40, {}, "s all repos"],
+    ["the sidebar", 32, { sidebar: true }, "PRs & issues · myapp"],
+  ] as const) {
+    it(`shows a GitHub error whole in ${surface} while the other read runs`, async () => {
+      const error = "daemon is out of date (restart it: ccmux daemon restart)";
+      route({
+        "/worktrees": listed,
+        "/prs": () =>
+          Response.json({
+            repos: [],
+            errors: [{ repoRoot: "/code/myapp", error }],
+          }),
+        "/issues": () => new Promise<Response>(() => {}),
+      });
+      await renderApp(width, 24, { groupBy: "none", ...props });
+      sseCallbacks!.onInit(sessions(), null);
+      await strip("G");
+      await strip("N");
+      const drawn = await frame();
+      expect(words(drawn)).toContain("Unavailable: daemon is out of date");
+      expect(words(drawn)).toContain("ccmux daemon restart)");
+      expect(drawn).toContain(narrowed);
+    });
+  }
+
   it("opens every repo, saying why, from a row outside any repo", async () => {
     await renderApp(120, 24, { groupBy: "none" });
     sseCallbacks!.onInit(

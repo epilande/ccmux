@@ -887,15 +887,29 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     }
   });
 
+  /** The first GitHub failure known so far. */
+  const sourceError = () =>
+    prError() ??
+    issueError() ??
+    prs()?.errors[0]?.error ??
+    issues()?.errors[0]?.error ??
+    null;
   /**
    * What the rowless surface says. The gate above is a loading state, not an
    * absence: `emptyStateText` over it would read "No repository here".
+   *
+   * Narrowed, this is the only place a GitHub failure shows (`sourceNotice`
+   * leaves the footer to the filter), so it does not wait for the reads that
+   * are still running.
    */
-  const emptyState = createMemo(() =>
-    worktrees() === null
+  const emptyState = createMemo(() => {
+    const failure = sourceError();
+    if (scope() !== null && failure && !filter().trim())
+      return { text: `Unavailable: ${oneLine(failure)}`, fg: theme.red };
+    return worktrees() === null
       ? { text: "Loading...", fg: theme.subtext }
-      : emptyStateText(visible(), filter()),
-  );
+      : emptyStateText(visible(), filter());
+  });
 
   /** Embedded and not the key owner: App's footer shows through instead. */
   const footerYielded = () => !!props.embedded && props.enabled === false;
@@ -963,10 +977,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     // footer's `s all repos` is the only thing left naming the filter.
     if (scope() !== null && !hasRows(visible())) return null;
     return (
-      prError() ??
-      issueError() ??
-      prs()?.errors[0]?.error ??
-      issues()?.errors[0]?.error ??
+      sourceError() ??
       (prs() === null || issues() === null ? "Checking GitHub…" : null)
     );
   };
@@ -1153,8 +1164,9 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
                   when={hasRows(visible())}
                   fallback={
                     <box paddingTop={1}>
-                      <Text fg={emptyState().fg}>
-                        {truncateText(emptyState().text, listArea())}
+                      {/* Wrapped, not cut: a failure ends in its remedy. */}
+                      <Text fg={emptyState().fg} width={listArea()}>
+                        {emptyState().text}
                       </Text>
                     </box>
                   }
