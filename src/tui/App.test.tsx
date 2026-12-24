@@ -12015,6 +12015,32 @@ describe("repo scope across views", () => {
     }
   });
 
+  it("names the filter at 40 columns when GitHub gives the repo no rows", async () => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/prs" || url.pathname === "/issues")
+        return Response.json({
+          repos: [],
+          errors: [
+            {
+              repoRoot: "/code/myapp",
+              error: "This repository has no GitHub remote",
+            },
+          ],
+        });
+      return answer(input);
+    }) as typeof fetch;
+    await renderApp(40, 24, { groupBy: "none" });
+    sseCallbacks!.onInit(sessions(), null);
+    await strip("G");
+    // The strip has no room for the repo and there is no header to carry it.
+    expect(await strip("N")).not.toContain("myapp");
+    const drawn = await frame();
+    expect(drawn).toContain("Unavailable: This repository");
+    expect(drawn).toContain("s all repos");
+  });
+
   it("opens every repo, saying why, from a row outside any repo", async () => {
     await renderApp(120, 24, { groupBy: "none" });
     sseCallbacks!.onInit(

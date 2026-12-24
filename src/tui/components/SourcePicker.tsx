@@ -958,12 +958,18 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       { width: age, text: cells.age, fg: theme.overlay },
     ].filter((cell) => cell.width > 0);
   };
-  const sourceNotice = () =>
-    prError() ??
-    issueError() ??
-    prs()?.errors[0]?.error ??
-    issues()?.errors[0]?.error ??
-    (prs() === null || issues() === null ? "Checking GitHub…" : null);
+  const sourceNotice = () => {
+    // With no row to draw, the body already says this, and at 40 columns the
+    // footer's `s all repos` is the only thing left naming the filter.
+    if (scope() !== null && !hasRows(visible())) return null;
+    return (
+      prError() ??
+      issueError() ??
+      prs()?.errors[0]?.error ??
+      issues()?.errors[0]?.error ??
+      (prs() === null || issues() === null ? "Checking GitHub…" : null)
+    );
+  };
   const renderRow = (row: SourceRow) => {
     const isCursor = () => cursorKey() === row.key;
     const index = () => rows().findIndex((r) => r.key === row.key) + 1;
