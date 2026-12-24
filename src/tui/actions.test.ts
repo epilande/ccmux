@@ -27,6 +27,21 @@ describe("paletteCommands", () => {
     expect(label("worktrees")).toBe("Remove worktree");
   });
 
+  it("says what a marks in each view, in the palette and in help", () => {
+    const said = (view: "sessions" | "worktrees" | "start") => [
+      paletteCommands(view).find((c) => c.keys === "a")?.label,
+      helpGroups(false, true, view)
+        .flatMap((g) => g.items)
+        .find((item) => item.key === "a / A")?.desc,
+    ];
+    expect(said("worktrees")).toEqual([
+      "Mark removable",
+      "Mark removable / clear",
+    ]);
+    for (const view of ["sessions", "start"] as const)
+      expect(said(view)).toEqual(["Mark all", "Mark all / clear marks"]);
+  });
+
   it("offers only what the view handles", () => {
     const worktrees = paletteCommands("worktrees").map((c) => c.label);
     expect(worktrees).not.toContain("Fork session");

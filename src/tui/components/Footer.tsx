@@ -112,7 +112,13 @@ export function fitHints(segments: HintSegment[], width: number): string {
  */
 export function footerHints(
   view: View,
-  opts: { groupBy?: GroupBy; sidebar?: boolean; narrowed?: boolean } = {},
+  opts: {
+    groupBy?: GroupBy;
+    sidebar?: boolean;
+    narrowed?: boolean;
+    /** The list shows a removable row, so `a` has something to mark. */
+    removable?: boolean;
+  } = {},
 ): HintSegment[] {
   const segments: HintSegment[] = [];
   for (const action of ACTIONS) {
@@ -124,6 +130,7 @@ export function footerHints(
     // palette.
     if (opts.sidebar && view === "sessions" && action.id === "views") continue;
     if (opts.sidebar && action.id === "palette") continue;
+    if (action.id === "markAll" && !opts.removable) continue;
     const { key } = hint;
     const rank = hint.rankIn?.[view] ?? hint.rank;
     const verb = typeof hint.verb === "string" ? hint.verb : hint.verb[view];
@@ -200,6 +207,7 @@ export function hintLine(
     sidebar?: boolean;
     /** The view shows one repo, so `s` goes back to all of them. */
     narrowed?: boolean;
+    removable?: boolean;
     note?: string;
   } = {},
 ): { note: string; hints: string } {
@@ -251,6 +259,7 @@ export const HintLine: Component<{
   groupBy?: GroupBy;
   sidebar?: boolean;
   narrowed?: boolean;
+  removable?: boolean;
   note?: string;
   noteColor?: string;
 }> = (props) => {

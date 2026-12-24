@@ -1,5 +1,5 @@
 import { wrapText } from "../utils/format";
-import { GroupHeader } from "./GroupHeader";
+import { GroupHeader, RULE_LENGTH } from "./GroupHeader";
 import {
   badgeText,
   branchPRs,
@@ -355,6 +355,8 @@ export function rowBranch(entry: PanelRow): string {
 /** Columns a row spends before its name: active bar, index, glyph, and a
  *  margin. */
 const ROW_PREFIX = 6;
+/** The removable label's indent: its `─ ` ends where the names start. */
+const LABEL_INDENT = 3;
 /** Widest the name and branch columns grow; longer cells truncate. */
 const NAME_COLUMN_MAX = 28;
 const BRANCH_COLUMN_MAX = 32;
@@ -917,17 +919,41 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         rows: WorktreePanelRow[];
       }
     | WorktreePanelRow;
-  const items = createMemo<Item[]>(() =>
-    visible().flatMap((repo) => [
-      {
-        kind: "header" as const,
+  /** The line over a repo's removable rows. Drawn and scrolled past, but not
+   *  an `Item`: the cursor, the marks and the keys never see it. */
+  type Label = { kind: "label"; key: string; count: number };
+  /**
+   * Every line the list draws. A repo's removable rows, exactly the ones `a`
+   * marks, sit together below the rest. Until the scan answers, and when it
+   * fails, no row has a candidate, so the repo is one plain list.
+   */
+  const lines = createMemo<(Item | Label)[]>(() =>
+    visible().flatMap((repo): (Item | Label)[] => {
+      const header: Item = {
+        kind: "header",
         key: `repo:${repo.repoRoot}`,
         repoRoot: repo.repoRoot,
         repoName: repo.repoName,
         rows: repo.rows,
-      },
-      ...(folded(repo.repoRoot) ? [] : repo.rows),
-    ]),
+      };
+      if (folded(repo.repoRoot)) return [header];
+      const removable = repo.rows.filter((r) => r.candidate);
+      if (!removable.length) return [header, ...repo.rows];
+      return [
+        header,
+        ...repo.rows.filter((r) => !r.candidate),
+        {
+          kind: "label",
+          key: `removable:${repo.repoRoot}`,
+          count: removable.length,
+        },
+        ...removable,
+      ];
+    }),
+  );
+  /** What the cursor walks. */
+  const items = createMemo(() =>
+    lines().filter((line): line is Item => line.kind !== "label"),
   );
   const rows = createMemo(() =>
     items().filter((r): r is WorktreePanelRow => r.kind === "worktree"),
@@ -950,9 +976,8 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   createEffect(() => {
     void measured();
     const key = cursor();
-    const live = items();
     const plan: VisualLayout = new Map(
-      live.map((r, line) => [r.key, { line, height: 1 }]),
+      lines().map((r, line) => [r.key, { line, height: 1 }]),
     );
     if (!listBox) return;
     const target = scrollTargetFor(
@@ -991,11 +1016,13 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         if (!response.ok) throw new Error(describeHttpFailure(response.status));
         const data = (await response.json()) as WorktreeListResponse;
         if (gen !== generation) return;
-        setRepos(data.repos);
-        setListStatus("list");
+        // Read before it is stored: an answer that is not a list throws here,
+        // into the catch, instead of in every memo built on it.
         const live = new Set(
           data.repos.flatMap((r) => r.worktrees.map((w) => w.path)),
         );
+        setRepos(data.repos);
+        setListStatus("list");
         setMarks((prev) => new Set([...prev].filter((p) => live.has(p))));
       })
       .catch((error: unknown) => {
@@ -1472,6 +1499,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         narrowed={scope() !== null}
         width={width()}
         sidebar={props.compact}
+        removable={rows().some((r) => r.candidate)}
         note={footerNote()}
         noteColor={note() || scanError() ? theme.yellow : theme.subtext}
       />
@@ -1675,6 +1703,28 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       </box>
     );
   };
+  /** The group headers' rule, set in to the name column. */
+  const renderLabel = (label: Label) => (
+    <box
+      width="100%"
+      height={1}
+      flexDirection="row"
+      paddingLeft={LABEL_INDENT}
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      <Text wrapMode="none" flexShrink={0}>
+        <span style={{ fg: theme.border }}>{"─ "}</span>
+        <span
+          style={{ fg: theme.subtext }}
+        >{`removable (${label.count}) `}</span>
+      </Text>
+      <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
+        <Text fg={theme.border} wrapMode="none">
+          {"─".repeat(RULE_LENGTH)}
+        </Text>
+      </box>
+    </box>
+  );
   return (
     <box
       position="absolute"
@@ -1811,9 +1861,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                     r.content.on("resize", bump);
                   }}
                 >
-                  <For each={items()}>
+                  <For each={lines()}>
                     {(item) =>
-                      item.kind === "header" ? (
+                      item.kind === "label" ? (
+                        renderLabel(item)
+                      ) : item.kind === "header" ? (
                         <GroupHeader
                           label={item.repoName}
                           count={item.rows.length}

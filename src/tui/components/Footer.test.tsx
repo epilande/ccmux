@@ -389,6 +389,29 @@ describe("footerHints", () => {
     expect(fitHints(footerHints("start"), 98)).not.toContain("n new");
   });
 
+  it("offers a in Worktrees only while something is removable, without costing x or /", () => {
+    const line = (width: number, narrowed = false) =>
+      fitHints(
+        footerHints("worktrees", { removable: true, narrowed }),
+        width - 2,
+      );
+    for (const narrowed of [false, true])
+      for (const hint of ["a mark removable", "x remove", "/ search"])
+        expect(line(120, narrowed)).toContain(hint);
+    // Narrower, it goes before the two it must not push off.
+    expect(line(110)).toBe(
+      "j/k nav · h/l views · enter go · s this repo · / search · x remove · : more · ? help · q back",
+    );
+    for (let width = 40; width <= 200; width++)
+      if (line(width).includes("a mark removable"))
+        expect(line(width)).toContain("/ search");
+    const keys = (view: (typeof VIEWS)[number], removable?: boolean) =>
+      footerHints(view, { removable }).map((s) => keyOf(s.text));
+    expect(keys("worktrees")).not.toContain("a");
+    expect(keys("sessions", true)).not.toContain("a");
+    expect(keys("start", true)).not.toContain("a");
+  });
+
   it("says what the next s does", () => {
     const scope = (narrowed: boolean) =>
       footerHints("start", { narrowed }).find((s) => s.short === "s")?.text;
