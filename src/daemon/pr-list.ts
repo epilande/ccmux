@@ -245,15 +245,19 @@ export interface PRRepo {
 /**
  * A repo whose PRs could not be read.
  *
- * Per repo rather than per response, so one broken checkout (no GitHub
- * remote, a repo `gh` is not authenticated for) costs its own section and
- * nothing else. A single top-level error would take every other repo's list
+ * Per repo rather than per response, so one broken checkout (a repo
+ * `gh` is not authenticated for, a host it does not know) costs its own
+ * section and nothing else. A single top-level error would take every other repo's list
  * down with it, which on the multi-repo view is most of the panel.
  */
 export interface PRListError {
   repoRoot: string;
   repoName: string;
   error: string;
+  /** This repo has no remote, so it has no PRs: an answer, not a failure.
+   *  It stays in `errors` because a client older than the field shows the
+   *  `error`. Absent from an older daemon. */
+  noRemote?: true;
 }
 
 /** Body of `GET /prs`. */

@@ -176,8 +176,8 @@ export interface IssueRepo {
  * A repo whose issues could not be read.
  *
  * Per repo rather than per response, exactly as `PRListError` is: one broken
- * checkout (no GitHub remote, issues disabled on the repo, a repo `gh` is not
- * authenticated for) costs its own section and nothing else. Spelled out here
+ * checkout (issues disabled on the repo, a repo `gh` is not authenticated
+ * for) costs its own section and nothing else. Spelled out here
  * rather than shared with `pr-list.ts` because the two lists are deliberately
  * independent on the wire — a repo with issues turned off must be able to
  * fail this list while its PR list still answers.
@@ -186,6 +186,10 @@ export interface IssueListError {
   repoRoot: string;
   repoName: string;
   error: string;
+  /** This repo has no remote, so it has no issues: an answer, not a failure.
+   *  It stays in `errors` because a client older than the field shows the
+   *  `error`. Absent from an older daemon. */
+  noRemote?: true;
 }
 
 /** Body of `GET /issues`. */

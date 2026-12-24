@@ -15,7 +15,9 @@
  *    argument for the bypass is that success goes stale on its own (a PR
  *    merged a moment ago still reads open); a failed lookup has no equivalent,
  *    and the failure TTL is what stops key-repeat on a refresh key from
- *    serial-spawning one doomed `gh` per press.
+ *    serial-spawning one doomed `gh` per press. A repo with no remote is an
+ *    answer rather than a failure, so a refresh does ask again: that is how
+ *    a remote added a moment ago is seen.
  * 4. Failures are held for their own, shorter window than successes.
  * 5. An unforeseen rejection DROPS the entry, so a repo cannot wedge
  *    permanently "in flight" for the daemon's whole life.
@@ -83,10 +85,9 @@ export class RepoAnswerCache<T> {
       // Still running. Join it rather than starting a second call: the TTL
       // cannot help here, because it is only written when a call COMPLETES.
       if (!entry.done) return entry.answer;
-      const bypass = refresh && entry.done.result.ok;
-      const ttl = entry.done.result.ok
-        ? this.options.ttlMs
-        : this.options.failureTtlMs;
+      const { result } = entry.done;
+      const bypass = refresh && (result.ok || result.noRemote === true);
+      const ttl = result.ok ? this.options.ttlMs : this.options.failureTtlMs;
       if (!bypass && Date.now() - entry.done.at < ttl) return entry.answer;
     }
 

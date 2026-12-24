@@ -24,6 +24,9 @@ export interface RepoFacts {
   prs?: RepoFact<OpenPR[]>;
   issues?: RepoFact<OpenIssue[]>;
   counts?: RepoFact<RepoSourceCounts>;
+  /** The repo has no remote, so there is nothing to count: the settled
+   *  alternative to `counts`, never beside it. */
+  noRemote?: RepoFact<true>;
   branchPRs?: Record<string, RepoFact<BranchPR[]>>;
 }
 /** What `/repo-facts` sends. The source lists stay daemon-side for branch
@@ -126,7 +129,7 @@ export class RepoFactsCache {
         repoName: basename(root),
       };
       this.facts.set(root, facts);
-      const update = <K extends "worktrees" | "prs" | "issues" | "counts">(
+      const update = <K extends "worktrees" | "prs" | "issues">(
         key: K,
         read: () => Promise<
           RepoFacts[K] extends RepoFact<infer T> | undefined ? T | null : never
@@ -146,26 +149,43 @@ export class RepoFactsCache {
               Object.assign(facts, { [key]: { ...previous, stale: true } });
           }
         });
+      /** The totals, or that the repo has no remote to count on. The two
+       *  replace each other, and any other failure leaves whichever is there
+       *  marked stale. */
+      const updateCounts = (
+        read: () => Promise<SourceResult<RepoSourceCounts>>,
+      ) =>
+        this.run(`${root}\ncounts`, force, async () => {
+          const result = await read().catch(() => null);
+          const fresh = { updatedAt: this.now(), stale: false };
+          if (result?.ok) {
+            facts.counts = { value: result.value, ...fresh };
+            delete facts.noRemote;
+          } else if (result?.noRemote) {
+            facts.noRemote = { value: true, ...fresh };
+            delete facts.counts;
+          } else {
+            if (facts.counts) facts.counts = { ...facts.counts, stale: true };
+            if (facts.noRemote)
+              facts.noRemote = { ...facts.noRemote, stale: true };
+          }
+        });
+      /** A source list, empty for a repo with no remote. */
+      const listed = <T>(result: SourceResult<T[]>): T[] | null =>
+        result.ok ? result.value : result.noRemote ? [] : null;
       await Promise.all([
         update("worktrees", () => this.deps.local(root)),
         ...(headerPR || (this.requestedSources.get(root) ?? 0) > this.now()
           ? [
               ...(this.deps.counts
-                ? [
-                    update("counts", async () => {
-                      const result = await this.deps.counts!(root);
-                      return result.ok ? result.value : null;
-                    }),
-                  ]
+                ? [updateCounts(() => this.deps.counts!(root))]
                 : []),
-              update("prs", async () => {
-                const result = await this.deps.prs(root, force);
-                return result.ok ? result.value : null;
-              }),
-              update("issues", async () => {
-                const result = await this.deps.issues(root, force);
-                return result.ok ? result.value : null;
-              }),
+              update("prs", async () =>
+                listed(await this.deps.prs(root, force)),
+              ),
+              update("issues", async () =>
+                listed(await this.deps.issues(root, force)),
+              ),
             ]
           : []),
       ]);

@@ -43,6 +43,7 @@ import {
 } from "./worktree-prune";
 import {
   classifyRemoteHosting,
+  hasNoRemote,
   isGitHubRemoteUrl,
   isMergedInto,
   normalizePath,
@@ -2233,6 +2234,35 @@ describe("classifyRemoteHosting", () => {
   ])("reports unknown for %s", async (_label, url) => {
     const repo = await repoWithRemote(`host-${url.replace(/\W/g, "-")}`, url);
     expect(await classifyRemoteHosting(repo)).toBe("unknown");
+  });
+
+  describe("hasNoRemote", () => {
+    it("is true only for a repo with no remote at all", async () => {
+      const { repo } = await makeRepo("no-remote");
+      expect(await hasNoRemote(repo, undefined, {})).toBe(false);
+      await git(repo, ["remote", "remove", "origin"]);
+      expect(await hasNoRemote(repo, undefined, {})).toBe(true);
+    });
+
+    // gh resolves a repository in both, so neither is certain.
+    it("is false for a pushurl-only remote and under GH_REPO", async () => {
+      const { repo } = await makeRepo("no-remote-pushurl");
+      await git(repo, ["remote", "remove", "origin"]);
+      expect(await hasNoRemote(repo, undefined, { GH_REPO: "o/r" })).toBe(
+        false,
+      );
+      const url = "https://github.com/o/r.git";
+      await git(repo, ["config", "remote.origin.pushurl", url]);
+      expect(await hasNoRemote(repo, undefined, {})).toBe(false);
+    });
+
+    it("is false for a host gh may not know, or when git cannot answer", async () => {
+      const repo = await repoWithRemote("no-remote-ghe", "git@ghe.example:o/r");
+      expect(await hasNoRemote(repo, undefined, {})).toBe(false);
+      expect(await hasNoRemote(join(root, "nowhere"), undefined, {})).toBe(
+        false,
+      );
+    });
   });
 
   it("reports unknown when git itself cannot answer", async () => {

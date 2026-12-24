@@ -1091,6 +1091,32 @@ export async function classifyRemoteHosting(
 }
 
 /**
+ * Whether this repo certainly has no remote, so it can have no pull requests
+ * and no issues. Anything short of proof is `false`.
+ *
+ * Read from git rather than from `gh`'s wording: a logged-out or missing `gh`
+ * fails before it looks at the remotes. Stricter than
+ * {@link classifyRemoteHosting}'s `none` in two ways, because `gh` can still
+ * resolve a repository in both: a remote with only a `pushurl`, and a
+ * `GH_REPO` that names the repository outright.
+ */
+export async function hasNoRemote(
+  cwd: string,
+  git: GitRun = runMetadataGit,
+  env: Record<string, string | undefined> = process.env,
+): Promise<boolean> {
+  if (env.GH_REPO) return false;
+  if ((await classifyRemoteHosting(cwd, git)) !== "none") return false;
+  const push = await git(cwd, [
+    "config",
+    "--get-regexp",
+    "^remote\\..*\\.pushurl",
+  ]);
+  // Exit 1 is "no key matched", as in `classifyRemoteHosting`.
+  return push.exitCode === 1;
+}
+
+/**
  * `git fetch --prune`, the call that turns a branch deleted on GitHub into a
  * locally visible `[gone]`. Slow (network) and therefore run once per repo
  * per prune surface, never per worktree. Failure is not fatal: without it the

@@ -255,11 +255,14 @@ export const ViewStrip: Component<
     const shown = factsCount(props.facts, view, props.scope);
     return shown === undefined ? undefined : `${shown}/${total ?? shown}`;
   };
-  // Over every repo: a narrowed count shows their total too.
+  // Over every repo: a narrowed count shows their total too. A repo with no
+  // GitHub remote has settled that it has nothing to count, so it is as
+  // confirmed as one that sent its counts.
   const stale = (view: View) =>
     view !== "sessions" &&
     props.facts.some((r) => {
-      const fact = view === "worktrees" ? r.worktrees : r.counts;
+      const fact =
+        view === "worktrees" ? r.worktrees : (r.counts ?? r.noRemote);
       return !fact || fact.stale;
     });
   // The name and its count are separate runs so the count can go quieter.

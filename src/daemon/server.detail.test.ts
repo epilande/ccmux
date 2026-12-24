@@ -1,6 +1,7 @@
 /**
  * Route tests for the preview detail reads: `GET /worktrees/detail`,
- * `GET /prs/detail` and `GET /issues/detail`.
+ * `GET /prs/detail` and `GET /issues/detail`, and for what `GET /prs`,
+ * `GET /issues` and `GET /repo-facts` say about a repo with no remote.
  *
  * The repo is a real one in a temp dir, because what the worktree route
  * guards is git's own list of registered worktrees; `gh` is a stub through
@@ -94,6 +95,48 @@ afterAll(() => {
 
 const get = (server: Internals, path: string) =>
   server.handleRequest(new Request(`http://localhost${path}`));
+
+// `gh` is the machine's own here, on purpose: git settles that a repo has no
+// remote, so the answer is the same with gh missing, logged out or working.
+describe("a repo with no remote", () => {
+  type List = { repos: unknown[]; errors: { noRemote?: boolean }[] };
+  const list = async (server: Internals, path: string) =>
+    (await (await get(server, path)).json()) as List;
+
+  it("is a settled answer on every route, until a remote is added", async () => {
+    const local = join(dir, "local-only");
+    mkdirSync(local);
+    git(local, "init", "-q", "-b", "main");
+    const server = createServer();
+    const repoParam = `repo=${encodeURIComponent(local)}`;
+
+    for (const path of ["/prs", "/issues"]) {
+      const answer = await list(server, `${path}?${repoParam}`);
+      expect(answer.repos).toEqual([]);
+      expect(answer.errors).toMatchObject([
+        { repoRoot: local, repoName: "local-only", noRemote: true },
+      ]);
+    }
+    const facts = async () => {
+      const body = (await (
+        await get(server, `/repo-facts?sources=1&${repoParam}`)
+      ).json()) as { repos: { noRemote?: { stale: boolean } }[] };
+      return body.repos[0]?.noRemote;
+    };
+    const deadline = Date.now() + 4_000;
+    while (!(await facts()) && Date.now() < deadline) await Bun.sleep(20);
+    expect(await facts()).toMatchObject({ value: true, stale: false });
+
+    // A host gh does not know: a failure, not a missing remote. The refresh
+    // asks again rather than serving the held answer.
+    git(local, "remote", "add", "origin", "git@ghe.example.test:o/r.git");
+    for (const path of ["/prs", "/issues"]) {
+      const answer = await list(server, `${path}?refresh=1&${repoParam}`);
+      expect(answer.errors).toHaveLength(1);
+      expect(answer.errors[0]).not.toHaveProperty("noRemote");
+    }
+  });
+});
 
 describe("GET /worktrees/detail", () => {
   it("reads a registered worktree's changes and commits", async () => {

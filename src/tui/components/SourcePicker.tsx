@@ -857,12 +857,13 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
 
   /** The narrowed repo's name, or null for all repos. */
   const scopeName = () => (scope() === null ? null : basename(scope()!));
-  /** The first GitHub failure known so far. */
+  /** The first GitHub failure known so far. A repo with no GitHub remote is
+   *  not one, so it neither shows here nor hides a failure listed after it. */
   const sourceError = () =>
     prError() ??
     issueError() ??
-    prs()?.errors[0]?.error ??
-    issues()?.errors[0]?.error ??
+    prs()?.errors.find((e) => !e.noRemote)?.error ??
+    issues()?.errors.find((e) => !e.noRemote)?.error ??
     null;
   /**
    * What the rowless surface says. The gate above is a loading state, not an
@@ -878,7 +879,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       return { text: `Unavailable: ${oneLine(failure)}`, fg: theme.red };
     return worktrees() === null
       ? { text: "Loading...", fg: theme.subtext }
-      : emptyStateText(visible(), filter(), scopeName());
+      : emptyStateText(visible(), filter(), scopeName(), listArea());
   });
 
   /** Embedded and not the key owner: App's footer shows through instead. */

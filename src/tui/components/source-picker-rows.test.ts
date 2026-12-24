@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { theme } from "../theme";
 import type { OpenIssue } from "../../daemon/issue-list";
 import type { OpenPR } from "../../daemon/pr-list";
 import type { WorktreeRow } from "../../daemon/worktree-list";
@@ -668,6 +669,56 @@ describe("the empty state", () => {
 
   it("says nothing is open when both sources answered zero", () => {
     expect(emptyStateText(build(), "").text).toBe("Nothing open here");
+  });
+
+  describe("with repos that have no GitHub remote", () => {
+    /** `noRemote` repos plus `failing` ones, in the order given. */
+    const state = (names: string[], width?: number) => {
+      const errors = names.map((name) => ({
+        repoRoot: `/${name}`,
+        repoName: name,
+        ...(name.startsWith("bad")
+          ? { error: "gh: rate limited" }
+          : { error: "no git remotes found", noRemote: true as const }),
+      }));
+      const repos = buildSourceRepos({
+        prs: { repos: [], errors },
+        prError: null,
+        issues: { repos: [], errors },
+        issueError: null,
+        worktrees: { repos: [] },
+        home: null,
+      });
+      return emptyStateText(repos, "", null, width);
+    };
+
+    it("names the only repo, on two lines where one is too long", () => {
+      expect(state(["field-notes"])).toEqual({
+        text: "field-notes has no GitHub remote",
+        fg: theme.subtext,
+      });
+      expect(state(["field-notes"], 26).text).toBe(
+        "field-notes\nhas no GitHub remote",
+      );
+      expect(state(["a-repository-with-a-long-name"], 20).text).toBe(
+        "a-repository-with-a…\nhas no GitHub remote",
+      );
+    });
+
+    it("says so once for several", () => {
+      expect(state(["one", "two"]).text).toBe("No GitHub remotes here");
+    });
+
+    it("still names a real failure, whichever is listed first", () => {
+      for (const names of [
+        ["local", "bad"],
+        ["bad", "local"],
+      ])
+        expect(state(names)).toEqual({
+          text: "Unavailable: gh: rate limited",
+          fg: theme.red,
+        });
+    });
   });
 
   it("says there is no repository when nothing answered at all", () => {
