@@ -42,11 +42,6 @@ describe("ConfirmationDialog", () => {
     expect(frame).toContain("Kill Session?");
   });
 
-  it("shows Kill All Sessions title for kill-all", async () => {
-    const frame = await renderDialog({ action: "kill-all" });
-    expect(frame).toContain("Kill All Sessions?");
-  });
-
   it("shows a neutral title for kill-group, which also covers marked sets", async () => {
     const frame = await renderDialog({ action: "kill-group" });
     expect(frame).toContain("Kill Sessions?");
@@ -138,30 +133,17 @@ describe("ConfirmationDialog", () => {
     expect(frame).toContain("20 sessions · repo:0.1");
   });
 
-  it("shows count for kill-all", async () => {
-    const frame = await renderDialog({
-      action: "kill-all",
-      sessionCount: 3,
-    });
-    expect(frame).toContain("3 sessions");
-  });
-
-  it("handles singular session count", async () => {
-    const frame = await renderDialog({
-      action: "kill-all",
-      sessionCount: 1,
-    });
-    expect(frame).toContain("1 session)");
-    expect(frame).not.toContain("1 sessions");
-  });
-
-  it("handles zero session count", async () => {
-    const frame = await renderDialog({
-      action: "kill-all",
-      sessionCount: 0,
-    });
-    expect(frame).toContain("0 sessions");
-  });
+  it.each([
+    [1, "Kill 1 session?"],
+    [15, "Kill 15 sessions?"],
+  ])(
+    "puts kill-all's count of %i in the title",
+    async (sessionCount, title) => {
+      const frame = await renderDialog({ action: "kill-all", sessionCount });
+      expect(frame).toContain(title);
+      expect(frame).toContain("Every session listed, in all repos");
+    },
+  );
 
   it("shows Y/N confirmation keys", async () => {
     const frame = await renderDialog({

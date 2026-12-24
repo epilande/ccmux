@@ -3468,26 +3468,6 @@ describe("store", () => {
       expect(store.selectedIndex()).toBe(0);
     });
 
-    it("stays on a band with nobody in it, since the next row is a header", () => {
-      const store = createTUIStore({ groupBy: "project" });
-      store.actions.setSessions([
-        createMockSession({ id: "a", project: "alpha", mainRepoRoot: "/a" }),
-        createMockSession({
-          id: "b",
-          project: "beta",
-          mainRepoRoot: "/b",
-          status: "waiting",
-        }),
-      ]);
-      store.actions.setScope("/a");
-
-      expect(store.flatItems()[0]).toMatchObject({
-        groupKey: NEEDS_YOU_GROUP_KEY,
-      });
-      expect(store.flatItems()[1]?.type).toBe("header");
-      expect(store.selectedIndex()).toBe(0);
-    });
-
     it("should return session on initial load when groupBy is none", () => {
       const store = createTUIStore({ groupBy: "none" });
       store.actions.setSessions([
@@ -5042,7 +5022,6 @@ describe("worktrees panel state", () => {
       initialCursor: "/repo/wt/alpha",
     });
     expect(store.state.worktrees).toEqual({
-      repo: "/repo",
       initialCursor: "/repo/wt/alpha",
       isReturn: false,
     });
@@ -5053,7 +5032,6 @@ describe("worktrees panel state", () => {
       isReturn: true,
     });
     expect(store.state.worktrees).toEqual({
-      repo: "/repo",
       initialCursor: "/repo/wt/alpha",
       isReturn: true,
     });
@@ -5066,7 +5044,6 @@ describe("worktrees panel state", () => {
       isReturn: true,
     });
     expect(store.state.worktrees).toEqual({
-      repo: null,
       initialCursor: "/repo/wt/alpha",
       isReturn: true,
     });
@@ -5075,7 +5052,6 @@ describe("worktrees panel state", () => {
     // The plain open (the W key) carries none.
     store.actions.showWorktrees(null);
     expect(store.state.worktrees).toEqual({
-      repo: null,
       initialCursor: null,
       isReturn: false,
     });
@@ -5430,25 +5406,90 @@ describe("search over the agent's summary", () => {
   });
 });
 
-describe("scope selection and mark lifetime", () => {
+describe("the repo filter", () => {
+  const twoRepos = () => {
+    const store = createTUIStore({ groupBy: "none" });
+    store.actions.setSessions([
+      createMockSession({ id: "a", mainRepoRoot: "/a" }),
+      createMockSession({ id: "b", mainRepoRoot: "/b" }),
+    ]);
+    store.actions.setSelectedSessionId("a");
+    return store;
+  };
+  const listed = (store: ReturnType<typeof createTUIStore>) =>
+    store.filteredSessions().map((s) => s.session.id);
+
+  for (const via of ["worktrees", "start"] as const) {
+    it(`narrows ${via} and ends when it closes, never touching Sessions`, () => {
+      const store = twoRepos();
+      if (via === "worktrees") store.actions.showWorktrees("/b");
+      else store.actions.showSourcePicker("/b");
+      expect(store.state.scope).toBe("/b");
+      expect(listed(store)).toEqual(["a", "b"]);
+      expect(store.state.selectedSessionId).toBe("a");
+      // `s` moves the same filter, in place.
+      store.actions.setScope(null);
+      expect(store.state.scope).toBeNull();
+      store.actions.setScope("/a");
+      expect(store.state.scope).toBe("/a");
+      expect(listed(store)).toEqual(["a", "b"]);
+      if (via === "worktrees") store.actions.hideWorktrees();
+      else store.actions.hideSourcePicker();
+      expect(store.state.scope).toBeNull();
+      expect(store.selectedSession()?.id).toBe("a");
+    });
+  }
+
+  it("lives through a switch between the two views", () => {
+    const store = twoRepos();
+    store.actions.showWorktrees("/b");
+    store.actions.showSourcePicker(store.state.scope);
+    expect(store.state.scope).toBe("/b");
+    // Closing the view that is not open leaves the open one's filter alone.
+    store.actions.hideWorktrees();
+    expect(store.state.scope).toBe("/b");
+    store.actions.showWorktrees(store.state.scope);
+    expect(store.state.scope).toBe("/b");
+    store.actions.hideWorktrees();
+    expect(store.state.scope).toBeNull();
+  });
+
+  it("cannot be set on Sessions", () => {
+    const store = twoRepos();
+    store.actions.setScope("/b");
+    expect(store.state.scope).toBeNull();
+    expect(listed(store)).toEqual(["a", "b"]);
+  });
+
+  it("comes back with a return that carried it out", () => {
+    const store = twoRepos();
+    store.actions.showWorktrees("/b");
+    // A review closes the panel (Sessions, no filter) and reopens it.
+    store.actions.hideWorktrees();
+    store.actions.showWorktrees("/b", { isReturn: true });
+    expect(store.state.scope).toBe("/b");
+  });
+});
+
+describe("reveal and mark lifetime", () => {
   it("reveals a session only onto a row the list draws", () => {
     const store = createTUIStore({
       groupBy: "project",
       collapsedGroups: ["beta"],
+      hideIdle: true,
     });
     store.actions.setSessions([
-      createMockSession({ id: "a", project: "alpha", mainRepoRoot: "/a" }),
-      createMockSession({ id: "b", project: "beta", mainRepoRoot: "/a" }),
-      createMockSession({ id: "c", project: "gamma", mainRepoRoot: "/c" }),
+      createMockSession({ id: "a", project: "alpha", status: "working" }),
+      createMockSession({ id: "b", project: "beta", status: "working" }),
+      createMockSession({ id: "c", project: "gamma", status: "idle" }),
     ]);
-    store.actions.setScope("/a");
     store.actions.setSelectedSessionId("a");
     const highlighted = () => {
       const item = store.selectedFlatItem();
       return item?.type === "session" ? item.filteredSession.session.id : null;
     };
 
-    // Out of scope: no row to put a cursor on, so nothing moves.
+    // Hidden by `f`: no row to put a cursor on, so nothing moves.
     expect(store.actions.revealSession("c")).toBe(false);
     expect(store.state.selectedSessionId).toBe("a");
     expect(highlighted()).toBe("a");
@@ -5459,144 +5500,6 @@ describe("scope selection and mark lifetime", () => {
     expect(store.collapsedGroups().has("beta")).toBe(false);
     expect(highlighted()).toBe("b");
     expect(store.selectedSession()?.id).toBe("b");
-    expect(store.selectedHeaderKey()).toBeNull();
-  });
-  it("reconciles hidden selection when s changes repository", () => {
-    const store = createTUIStore({ groupBy: "none" });
-    store.actions.setSessions([
-      createMockSession({ id: "a", mainRepoRoot: "/a" }),
-      createMockSession({ id: "b", mainRepoRoot: "/b" }),
-    ]);
-    store.actions.setSelectedSessionId("a");
-    store.actions.setScope("/b");
-    expect(store.selectedSession()?.id).toBe("b");
-    expect(store.selectedFlatItem()?.type).toBe("session");
-    expect(store.state.selectedSessionId).toBeNull();
-    store.actions.setSelectedSessionId("b");
-    store.actions.setScope(null);
-    expect(store.selectedSession()?.id).toBe("b");
-  });
-  for (const via of ["worktrees", "start"] as const) {
-    const open = (store: ReturnType<typeof createTUIStore>, repo: string) =>
-      via === "worktrees"
-        ? store.actions.showWorktrees(repo)
-        : store.actions.showSourcePicker(repo);
-    const close = (store: ReturnType<typeof createTUIStore>) =>
-      via === "worktrees"
-        ? store.actions.hideWorktrees()
-        : store.actions.hideSourcePicker();
-
-    it(`narrows only the ${via} view a jump opens, and restores on leaving`, () => {
-      const store = createTUIStore({ groupBy: "none" });
-      store.actions.setSessions([
-        createMockSession({ id: "a", mainRepoRoot: "/a" }),
-        createMockSession({ id: "b", mainRepoRoot: "/b" }),
-      ]);
-      store.actions.setSelectedSessionId("a");
-      open(store, "/b");
-      // The jumped view is narrowed; the session list it returns to is not.
-      expect(store.state.scope).toBe("/b");
-      expect(store.baseScope()).toBeNull();
-      expect(store.filteredSessions().map((s) => s.session.id)).toEqual([
-        "a",
-        "b",
-      ]);
-      expect(store.state.selectedSessionId).toBe("a");
-      close(store);
-      expect(store.state.scope).toBeNull();
-      expect(store.selectedSession()?.id).toBe("a");
-    });
-
-    it(`restores a narrowed base after a ${via} jump to another repo`, () => {
-      const store = createTUIStore({ groupBy: "none" });
-      store.actions.setSessions([
-        createMockSession({ id: "a", mainRepoRoot: "/a" }),
-        createMockSession({ id: "b", mainRepoRoot: "/b" }),
-      ]);
-      store.actions.setScope("/a");
-      open(store, "/b");
-      expect(store.state.scope).toBe("/b");
-      expect(store.baseScope()).toBe("/a");
-      expect(store.filteredSessions().map((s) => s.session.id)).toEqual(["a"]);
-      close(store);
-      expect(store.state.scope).toBe("/a");
-    });
-
-    it(`keeps an explicit s made inside a ${via} jump`, () => {
-      const store = createTUIStore({ groupBy: "none" });
-      store.actions.setSessions([
-        createMockSession({ id: "a", mainRepoRoot: "/a" }),
-        createMockSession({ id: "b", mainRepoRoot: "/b" }),
-      ]);
-      open(store, "/b");
-      store.actions.setScope(null);
-      expect(store.baseScope()).toBeNull();
-      store.actions.setScope("/b");
-      expect(store.baseScope()).toBe("/b");
-      close(store);
-      expect(store.state.scope).toBe("/b");
-      expect(store.filteredSessions().map((s) => s.session.id)).toEqual(["b"]);
-    });
-  }
-
-  it("ends a jump when another view opens on the base scope", () => {
-    const store = createTUIStore({ groupBy: "none" });
-    store.actions.showWorktrees("/b");
-    // `h`/`l` open the next view on the base scope.
-    store.actions.showSourcePicker(store.baseScope());
-    expect(store.state.scope).toBeNull();
-    store.actions.hideSourcePicker();
-    expect(store.state.scope).toBeNull();
-  });
-
-  it("re-establishes a jump on a return to the jumped view", () => {
-    const store = createTUIStore({ groupBy: "none" });
-    store.actions.showWorktrees("/b");
-    // A dialog opened from the panel hides it (Sessions, base scope) ...
-    store.actions.hideWorktrees();
-    expect(store.state.scope).toBeNull();
-    // ... and its cancel reopens it on the scope it carried out.
-    store.actions.showWorktrees("/b", { isReturn: true });
-    expect(store.state.scope).toBe("/b");
-    store.actions.hideWorktrees();
-    expect(store.state.scope).toBeNull();
-  });
-
-  it("tells the needs-attention band about waiting sessions the scope hides", () => {
-    const store = createTUIStore({ groupBy: "none" });
-    store.actions.setSessions([
-      createMockSession({ id: "a", mainRepoRoot: "/a", status: "idle" }),
-      createMockSession({ id: "w1", mainRepoRoot: "/b", status: "waiting" }),
-      createMockSession({ id: "w2", mainRepoRoot: "/b", status: "waiting" }),
-    ]);
-    store.actions.setScope("/a");
-    const band = store.flatItems()[0];
-    expect(band).toMatchObject({
-      type: "header",
-      label: "needs attention",
-      count: 0,
-      hiddenWaiting: 2,
-    });
-    // A `W` jump to /b leaves the Sessions scope, and so the notice, alone.
-    store.actions.showWorktrees("/b");
-    expect(store.flatItems()[0]).toMatchObject({ hiddenWaiting: 2 });
-    store.actions.hideWorktrees();
-    store.actions.setScope(null);
-    expect(store.flatItems()[0]).toMatchObject({ count: 2 });
-    expect(store.flatItems()[0]).not.toHaveProperty("hiddenWaiting");
-  });
-  it("drops a hidden header and does not revive it when widening", () => {
-    const store = createTUIStore({ groupBy: "project" });
-    store.actions.setSessions([
-      createMockSession({ id: "a", project: "a", mainRepoRoot: "/a" }),
-      createMockSession({ id: "b", project: "b", mainRepoRoot: "/b" }),
-    ]);
-    store.actions.setSelectedIndex(0);
-    expect(store.selectedHeaderKey()).not.toBeNull();
-    store.actions.setScope("/b");
-    expect(store.selectedHeaderKey()).toBeNull();
-    expect(store.selectedGroupSessions().map((s) => s.id)).toEqual(["b"]);
-    store.actions.setScope(null);
     expect(store.selectedHeaderKey()).toBeNull();
   });
   it("removal clears only that row's mark before its ID can be reused", () => {

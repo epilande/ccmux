@@ -21,13 +21,15 @@ interface ConfirmationDialogProps {
   onCancel?: () => void;
 }
 
+const sessions = (n = 0) => `${n} session${n === 1 ? "" : "s"}`;
+
 export const ConfirmationDialog: Component<ConfirmationDialogProps> = (
   props,
 ) => {
   const title = createMemo(() => {
     switch (props.action) {
       case "kill-all":
-        return "Kill All Sessions?";
+        return `Kill ${sessions(props.sessionCount)}?`;
       case "kill-group":
         return "Kill Sessions?";
       case "restart":
@@ -48,14 +50,10 @@ export const ConfirmationDialog: Component<ConfirmationDialogProps> = (
       return `Send ${n} comment${n === 1 ? "" : "s"} to ${agent}?`;
     }
     if (props.action === "kill-group" || props.action === "restart-group") {
-      const n = props.sessionCount ?? 0;
-      const label = props.groupLabel || "group";
-      return `${n} session${n !== 1 ? "s" : ""} · ${label}`;
+      return `${sessions(props.sessionCount)} · ${props.groupLabel || "group"}`;
     }
-    if (props.action === "kill-all") {
-      const n = props.sessionCount ?? 0;
-      return `(${n} session${n !== 1 ? "s" : ""})`;
-    }
+    if (props.action === "kill-all")
+      return "Every session listed, in all repos";
     const session = props.session;
     if (!session) return "Unknown session";
     // Agents sharing a worktree share a project, so agent and pane come first

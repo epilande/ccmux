@@ -1,6 +1,8 @@
 import { useStatusIcon } from "../utils/useStatusIcon";
 import { GroupHeader } from "./GroupHeader";
-import type { ViewMemory } from "../actions";
+import { viewTitle, type ViewMemory } from "../actions";
+import { narrowedTotal } from "../utils/repo-facts";
+import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import type { PanelEffects } from "./WorktreesPanel";
 import { useRenderer } from "@opentui/solid";
 import type { Component } from "solid-js";
@@ -55,7 +57,7 @@ import {
 import { Text } from "./Text";
 import { SourcePreview } from "./SourcePreview";
 
-/** Start is one filterable list across PRs and issues. Enter starts work or
+/** PRs & issues is one filterable list across PRs and issues. Enter starts work or
  * opens the checkout already holding the source. `/` gives the input the
  * keyboard; Esc clears it before returning to navigation. */
 
@@ -86,6 +88,7 @@ export interface SourcePickerOrigin {
 
 export interface SourcePickerProps {
   activeSessionId?: string | null;
+  facts?: RepoFactsResponse;
   effects: PanelEffects;
   memory?: ViewMemory;
   onRemember?: (memory: ViewMemory) => void;
@@ -104,8 +107,6 @@ export interface SourcePickerProps {
   enabled?: boolean;
   onNavigate?: (event: KeyEvent, repo: string | null) => boolean;
   onScope?: (repo: string | null) => void;
-  /** Shared App scope; standalone overlays may manage scope locally. */
-  scope?: string | null;
   onRefresh?: () => void;
   onNew?: (cwd: string) => void;
   onRestart?: (id: string) => void;
@@ -164,7 +165,7 @@ const ROW_PREFIX = 5;
  *  right-aligned age cell does not touch it. */
 const PREVIEW_GAP = 1;
 
-/** One row in both overlays and the persistent Start view. */
+/** One row in both overlays and the persistent PRs & issues view. */
 export function sourceRowHeight(_row: SourceRow, _compact = false): number {
   return 1;
 }
@@ -217,9 +218,7 @@ function isPreviewKey(event: KeyEvent): boolean {
 export const SourcePicker: Component<SourcePickerProps> = (props) => {
   const dims = useSharedTerminalDimensions();
   const renderer = useRenderer();
-  const [scope, setScope] = createSignal(
-    props.scope !== undefined ? props.scope : props.repo,
-  );
+  const [scope, setScope] = createSignal(props.repo);
   const [marks, setMarks] = createSignal(new Set<string>(props.memory?.marks));
   const [collapsed, setCollapsed] = createSignal(
     new Set<string>(props.memory?.collapsed),
@@ -373,16 +372,9 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     setWorktrees(null);
     load();
   }
-  // Same-view W/N keeps this component mounted. Only external scope is a
+  // Same-view W/N keeps this component mounted. Only the caller's filter is a
   // dependency: cursor, fetched rows and local s changes must not re-fetch.
-  createEffect(
-    on(
-      () => props.scope,
-      (next) => {
-        if (next !== undefined) rescope(next);
-      },
-    ),
-  );
+  createEffect(on(() => props.repo, rescope));
 
   /** Every repo in scope, with each source's rows and state. */
   const repos = createMemo(() =>
@@ -895,15 +887,6 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     }
   });
 
-  const title = createMemo(() => {
-    const scoped = scope();
-    const name = scoped ? scoped.split("/").filter(Boolean).pop() : null;
-    return truncateText(
-      name ? `Start work · ${name}` : "Start work",
-      contentWidth(),
-    );
-  });
-
   /**
    * What the rowless surface says. The gate above is a loading state, not an
    * absence: `emptyStateText` over it would read "No repository here".
@@ -927,6 +910,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     >
       <HintLine
         view="start"
+        narrowed={scope() !== null}
         width={contentWidth()}
         sidebar={props.compact}
         note={note() ?? sourceNotice() ?? undefined}
@@ -1090,7 +1074,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
         <Show when={!props.embedded}>
           <box width="100%" height={1} flexDirection="row">
             <Text fg={theme.text} attributes={1}>
-              {title()}
+              {viewTitle("start", scope(), contentWidth())}
             </Text>
           </box>
         </Show>
@@ -1189,6 +1173,12 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
                           <GroupHeader
                             label={repo.repoName}
                             count={repo.prs.length + repo.issues.length}
+                            total={narrowedTotal(
+                              props.facts?.repos,
+                              "start",
+                              scope(),
+                              repo.prs.length + repo.issues.length,
+                            )}
                             width={listWidth()}
                             // Rows here have no right padding, so neither does
                             // the header: its rule ends where they do.

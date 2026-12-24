@@ -494,7 +494,7 @@ export function emptyStateText(
   return { text: "Nothing open here", fg: theme.subtext };
 }
 
-/** A Start row's right-hand cells, before they are sized to the list. */
+/** A PRs & issues row's right-hand cells, before they are sized to the list. */
 export interface SourceRowCells {
   /** `CI ✓`/`CI ✗`/`CI ◐`, or null when the PR has no checks (or is an
    *  issue). */
@@ -508,7 +508,7 @@ export interface SourceRowCells {
 }
 
 /**
- * What a Start row says on its right. CI, review and age are fixed cells,
+ * What a PRs & issues row says on its right. CI, review and age are fixed cells,
  * sized once for the list (`sourceCellWidths`) so they line up the way the
  * session list's right-side columns do; the rest is the flexible middle.
  */
@@ -678,7 +678,7 @@ const MIDDLE_SEP = " · ";
 const MIDDLE_MIN = 6;
 
 /**
- * Fit a Start row's title and flexible middle into `width` columns (what the
+ * Fit a PRs & issues row's title and flexible middle into `width` columns (what the
  * fixed right cells leave). The middle yields FIRST: the author goes, then
  * the labels, then the branch, then `draft` (the last phrase left truncates
  * before it goes), and only then does the title truncate. The title is the row's identity; the middle is detail

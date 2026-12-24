@@ -362,9 +362,7 @@ async function mount(
     urls: string[] = [];
   let scanCalls = 0,
     refreshes = 0;
-  const [sharedScope, setSharedScope] = createSignal<string | null | undefined>(
-    undefined,
-  );
+  const [repo, setRepo] = createSignal(opts.repo ?? null);
   const reads: URL[] = [];
   fetchSpy?.mockRestore();
   const worktrees = opts.rows ?? [mainRow(), row()];
@@ -397,8 +395,7 @@ async function mount(
     () => (
       <WorktreesPanel
         activeSessionId={opts.activeSessionId}
-        repo={opts.repo ?? null}
-        scope={sharedScope()}
+        repo={repo()}
         isReturn={opts.isReturn}
         facts={opts.facts}
         cwd="/repo"
@@ -450,7 +447,7 @@ async function mount(
     spawnRoots,
     urls,
     reads,
-    setScope: setSharedScope,
+    setScope: setRepo,
     scanCalls: () => scanCalls,
     refreshes: () => refreshes,
   };

@@ -27,7 +27,7 @@ export interface RepoFacts {
   branchPRs?: Record<string, RepoFact<BranchPR[]>>;
 }
 /** What `/repo-facts` sends. The source lists stay daemon-side for branch
- *  association; Start reads its own through `/prs` and `/issues`. */
+ *  association; PRs & issues reads its own through `/prs` and `/issues`. */
 export type WireRepoFacts = Omit<RepoFacts, "prs" | "issues">;
 export interface RepoFactsResponse {
   repos: WireRepoFacts[];

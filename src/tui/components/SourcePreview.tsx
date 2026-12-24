@@ -73,7 +73,7 @@ interface SourcePreviewProps {
 type Detail = PRDetail | IssueDetail;
 
 /**
- * The Start view's preview: the PR or issue under the cursor, its facts
+ * The PRs & issues view's preview: the PR or issue under the cursor, its facts
  * from the list at once, then its checks and body once the cursor rests
  * (`GET /prs/detail`, `GET /issues/detail`).
  */

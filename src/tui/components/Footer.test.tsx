@@ -349,7 +349,6 @@ describe("footerHints", () => {
       "j/k nav",
       "h/l views",
       "enter go",
-      "s scope",
       "/ search",
       "x kill",
       "n new",
@@ -359,6 +358,9 @@ describe("footerHints", () => {
       "? help",
       "q quit",
     ]);
+    // Sessions always lists every repo, so only the other two narrow.
+    expect(texts("worktrees")).toContain("s this repo");
+    expect(texts("start")).toContain("s this repo");
     expect(texts("worktrees")).not.toContain("/ search");
     // Marks are how a removal is chosen, so only Worktrees teaches them.
     expect(texts("worktrees")).toContain("space mark");
@@ -377,14 +379,21 @@ describe("footerHints", () => {
       fitHints(footerHints("worktrees"), width - 2);
     // 100 columns: `n new` stays, ahead of `space mark`.
     expect(worktrees(100)).toBe(
-      "j/k nav · h/l views · enter go · s scope · x remove · n new · r restart · : more · ? help · q back",
+      "j/k nav · h/l views · enter go · s this repo · x remove · n new · : more · ? help · q back",
     );
     // 70 columns: the existing rules drop it, the pinned five stay.
     expect(worktrees(70)).toBe(
-      "j/k nav · h/l views · enter go · s scope · : more · ? help · q back",
+      "j/k nav · h/l views · s this repo · : more · ? help · q back",
     );
-    // Start ranks it lower, so it is gone at 100 there.
+    // PRs & issues ranks it lower, so it is gone at 100 there.
     expect(fitHints(footerHints("start"), 98)).not.toContain("n new");
+  });
+
+  it("says what the next s does", () => {
+    const scope = (narrowed: boolean) =>
+      footerHints("start", { narrowed }).find((s) => s.short === "s")?.text;
+    expect(scope(false)).toBe("s this repo");
+    expect(scope(true)).toBe("s all repos");
   });
 
   it("keeps the sidebar's session list to the keys it has", () => {
@@ -404,9 +413,9 @@ describe("fitHints", () => {
   const hints = (view: "sessions" | "worktrees" | "start" = "sessions") =>
     footerHints(view, { groupBy: "project" });
   const PINNED_TEXT = {
-    sessions: ["h/l", "s", ":", "?", "q quit"],
-    worktrees: ["h/l", "s", ":", "?", "q back"],
-    start: ["h/l", "s", ":", "?", "q back"],
+    sessions: ["h/l", ":", "?", "q quit"],
+    worktrees: ["h/l", "s this repo", ":", "?", "q"],
+    start: ["h/l", "s this repo", ":", "?", "q"],
   };
 
   it("returns every hint when they all fit", () => {
@@ -425,14 +434,14 @@ describe("fitHints", () => {
       }
   });
 
-  it("shrinks the pinned hints to their keys, left first, when they alone overflow", () => {
-    // The sidebar overlay's 36 columns (no palette there): one short of all
-    // four words.
-    expect(fitHints(footerHints("worktrees", { sidebar: true }), 36)).toBe(
-      "h/l · s scope · ? help · q back",
-    );
-    expect(fitHints(hints("worktrees"), 36)).toBe(
-      "h/l · s · : more · ? help · q back",
+  it("shrinks the pinned hints to their keys, left first and the scope last", () => {
+    // The sidebar overlay's 26 columns on a 30-column rail (no palette there).
+    expect(
+      fitHints(footerHints("worktrees", { sidebar: true, narrowed: true }), 26),
+    ).toBe("h/l · s all repos · ? · q");
+    // A 40-column picker.
+    expect(fitHints(footerHints("start", { narrowed: true }), 38)).toBe(
+      "h/l · s all repos · : · ? · q back",
     );
     expect(fitHints(hints("worktrees"), 20)).toBe("h/l · s · : · ? · q");
   });
@@ -479,7 +488,7 @@ describe("hintLine", () => {
     const error = "daemon is out of date (restart it: ccmux daemon restart)";
     const { note, hints } = hintLine("start", 88, { note: error });
     expect(note).toBe(`${error}  `);
-    expect(hints).toBe("h/l · s · : · ? help · q back");
+    expect(hints).toBe("h/l · s this repo · : · ? · q");
   });
 
   it("truncates a note that does not fit even then, and keeps the keys", () => {

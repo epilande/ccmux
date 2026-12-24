@@ -1,7 +1,29 @@
 import fuzzysort from "fuzzysort";
+import { truncateText } from "./utils/format";
 
 export type View = "sessions" | "worktrees" | "start";
 const SESSIONS: readonly View[] = ["sessions"];
+
+/** What each view is called on screen. The `start` id predates the name and
+ *  stays internal. */
+export const VIEW_NAMES: Readonly<Record<View, string>> = {
+  sessions: "Sessions",
+  worktrees: "Worktrees",
+  start: "PRs & issues",
+};
+
+/** A sidebar overlay's title: the view, and the repo it is narrowed to. */
+export function viewTitle(
+  view: View,
+  scope: string | null,
+  width: number,
+): string {
+  const repo = scope?.split("/").filter(Boolean).pop();
+  return truncateText(
+    repo ? `${VIEW_NAMES[view]} · ${repo}` : VIEW_NAMES[view],
+    width,
+  );
+}
 
 /** Never dropped from the footer, at any width. */
 export const PINNED = Number.POSITIVE_INFINITY;
@@ -90,7 +112,11 @@ export const ACTIONS = [
     key: "s",
     desc: "All repos / this repo",
     section: "Navigation",
-    hint: { key: "s", verb: "scope", rank: PINNED },
+    // Sessions always lists every repo, so there is nothing to narrow there.
+    views: ["worktrees", "start"] as readonly View[],
+    // Its verb is what the next press does (`s all repos`, `s this repo`),
+    // filled by the footer.
+    hint: { key: "s", verb: "this repo", rank: PINNED },
     palette: [{ label: "Scope: all repos / this repo", keys: "s" }],
   },
   {
@@ -99,7 +125,7 @@ export const ACTIONS = [
     desc: "Filter",
     section: "Navigation",
     views: ["sessions", "start"] as readonly View[],
-    // Start's list is one filter away from any PR or issue, so there the
+    // The PRs & issues list is one filter away from any PR or issue, so there the
     // filter outranks the row actions.
     hint: { key: "/", verb: "search", rank: 4, rankIn: { start: 5 } },
     palette: [{ label: "Search", keys: "/" }],
@@ -163,9 +189,9 @@ export const ACTIONS = [
   {
     id: "start",
     key: "N",
-    desc: "Start from PR or issue",
+    desc: "PRs & issues in this repo",
     section: "Actions",
-    palette: [{ label: "Start from PR or issue", keys: "N" }],
+    palette: [{ label: "PRs & issues in this repo", keys: "N" }],
   },
   {
     id: "worktrees",

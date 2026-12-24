@@ -7,8 +7,6 @@ interface HeaderProps {
   sessionCount: number;
   totalCount?: number;
   hideIdle?: boolean;
-  /** Repo root the list is narrowed to; the sidebar has no strip to show it. */
-  scope?: string | null;
   connectionState: ConnectionState;
   /** Daemon scans have been failing long enough to serve stale state;
    *  surfaces a warning segment when true. */
@@ -82,11 +80,6 @@ export const Header: Component<HeaderProps> = (props) => {
             {" "}
             ⚠ daemon degraded: scans failing
           </Text>
-        ) : null}
-        {/* The only segment allowed to shrink: a long repo name gives way
-            before any signal does. */}
-        {props.scope ? (
-          <Text fg={c(theme.blue)}> {props.scope.split("/").pop()}</Text>
         ) : null}
       </box>
     </box>
