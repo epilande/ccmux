@@ -141,7 +141,7 @@ describe("ConfirmationDialog", () => {
     async (sessionCount, title) => {
       const frame = await renderDialog({ action: "kill-all", sessionCount });
       expect(frame).toContain(title);
-      expect(frame).toContain("Every session listed, in all repos");
+      expect(frame).toContain("Rows shown, all repos");
     },
   );
 

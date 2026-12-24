@@ -52,8 +52,7 @@ export const ConfirmationDialog: Component<ConfirmationDialogProps> = (
     if (props.action === "kill-group" || props.action === "restart-group") {
       return `${sessions(props.sessionCount)} · ${props.groupLabel || "group"}`;
     }
-    if (props.action === "kill-all")
-      return "Every session listed, in all repos";
+    if (props.action === "kill-all") return "Rows shown, all repos";
     const session = props.session;
     if (!session) return "Unknown session";
     // Agents sharing a worktree share a project, so agent and pane come first
