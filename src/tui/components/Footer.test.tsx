@@ -361,7 +361,7 @@ describe("footerHints", () => {
     // Sessions always lists every repo, so only the other two narrow.
     expect(texts("worktrees")).toContain("s this repo");
     expect(texts("start")).toContain("s this repo");
-    expect(texts("worktrees")).not.toContain("/ search");
+    expect(texts("worktrees")).toContain("/ search");
     // Marks are how a removal is chosen, so only Worktrees teaches them.
     expect(texts("worktrees")).toContain("space mark");
     expect(texts("sessions")).not.toContain("space mark");
@@ -377,9 +377,9 @@ describe("footerHints", () => {
     expect(rankOf("start")).toBe(2);
     const worktrees = (width: number) =>
       fitHints(footerHints("worktrees"), width - 2);
-    // 100 columns: `n new` stays, ahead of `space mark`.
-    expect(worktrees(100)).toBe(
-      "j/k nav · h/l views · enter go · s this repo · x remove · n new · : more · ? help · q back",
+    // 110 columns: `n new` stays, ahead of `space mark`.
+    expect(worktrees(110)).toBe(
+      "j/k nav · h/l views · enter go · s this repo · / search · x remove · n new · : more · ? help · q back",
     );
     // 70 columns: the existing rules drop it, the pinned five stay.
     expect(worktrees(70)).toBe(

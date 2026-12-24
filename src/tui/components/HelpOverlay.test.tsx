@@ -217,12 +217,13 @@ describe("HelpOverlay sidebar mode", () => {
     });
     await setup.renderOnce();
     const frame = setup.captureCharFrame();
-    for (const desc of ["Fork session", "Cycle group-by", "Row menu", "Filter"])
+    for (const desc of ["Fork session", "Cycle group-by", "Row menu"])
       expect(frame).not.toContain(desc);
     // Every view has a preview now.
     expect(frame).toContain("Toggle preview");
     expect(frame).toContain("Collapse all groups");
     expect(frame).toContain("Kill or remove");
+    expect(frame).toContain("Filter");
     // `n`, which the footer teaches here too, from the same registry entry.
     expect(frame).toContain("New session here");
   });

@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorktreeRow } from "../../daemon/worktree-list";
+import type { ViewMemory } from "../actions";
 import type {
   PruneCandidate,
   WorktreeSession,
@@ -23,6 +24,7 @@ import type {
 } from "../../daemon/worktree-prune";
 import {
   WorktreesPanel,
+  type WorktreesPanelProps,
   worktreeHoldsPath,
   clipboardArgv,
   copyToClipboard,
@@ -350,6 +352,9 @@ async function mount(
     enabled?: boolean;
     embedded?: boolean;
     activeSessionId?: string;
+    compact?: boolean;
+    memory?: ViewMemory;
+    onNavigate?: WorktreesPanelProps["onNavigate"];
   } = {},
 ) {
   const posts: Record<string, unknown>[] = [],
@@ -359,7 +364,10 @@ async function mount(
     jumps: string[] = [],
     newDirs: string[] = [],
     spawnRoots: (readonly string[])[] = [],
-    urls: string[] = [];
+    urls: string[] = [],
+    kills: string[][] = [];
+  let closes = 0;
+  let memory: ViewMemory | undefined;
   let scanCalls = 0,
     refreshes = 0;
   const [repo, setRepo] = createSignal(opts.repo ?? null);
@@ -402,7 +410,12 @@ async function mount(
         initialCursor={opts.cursor}
         embedded={opts.embedded}
         enabled={opts.enabled}
-        onClose={() => {}}
+        compact={opts.compact}
+        memory={opts.memory}
+        onRemember={(value) => (memory = value)}
+        onNavigate={opts.onNavigate}
+        onKillAll={(ids) => kills.push(ids)}
+        onClose={() => closes++}
         onJump={(s) => jumps.push(s.id)}
         onSpawn={(t) => {
           newDirs.push(t.cwd);
@@ -446,6 +459,9 @@ async function mount(
     newDirs,
     spawnRoots,
     urls,
+    kills,
+    closes: () => closes,
+    memory: () => memory,
     reads,
     setScope: setRepo,
     scanCalls: () => scanCalls,
@@ -1835,5 +1851,264 @@ describe("bulk removal", () => {
         }),
     });
     expect(await h.frame()).toContain("has unpushed commits");
+  });
+});
+
+describe("Worktrees search", () => {
+  const web = (name: string, over: Partial<WorktreeRow> = {}) =>
+    row({
+      path: `/orbit-web/wt/${name}`,
+      repoRoot: "/orbit-web",
+      repoName: "orbit-web",
+      name,
+      branch: `feat/${name}`,
+      ...over,
+    });
+  const rows = () => [
+    web("main checkout", { path: "/orbit-web", branch: "main", isMain: true }),
+    web("login-form", { sessions: [session()] }),
+    web("xray-nav"),
+    web("cache", { branch: "fix/stale-reads" }),
+    web("limits", {
+      path: "/api-server/wt/limits",
+      repoRoot: "/api-server",
+      repoName: "api-server",
+    }),
+  ];
+  const paths = ["login-form", "xray-nav", "cache"].map(
+    (name) => `/orbit-web/wt/${name}`,
+  );
+  const scan = async (): Promise<ScanResponse> => ({
+    candidates: paths.map((path, i) =>
+      candidate({
+        path,
+        name: path.split("/").at(-1)!,
+        pr: {
+          number: 41 + i,
+          url: "u",
+          state: "MERGED",
+          title: ["Add the sign-in form", "Keyboard shortcuts", "Reads"][i],
+        },
+      }),
+    ),
+    skipped: [],
+  });
+  const facts: RepoFactsResponse = {
+    headerPR: true,
+    repos: [
+      {
+        repoRoot: "/api-server",
+        repoName: "api-server",
+        branchPRs: {
+          "feat/limits": {
+            updatedAt: 0,
+            stale: false,
+            value: [{ id: "17", href: "u", title: "Throttle noisy clients" }],
+          },
+        },
+      },
+    ],
+  };
+  const list = async (url: URL) =>
+    listResponse(
+      rows()
+        .map((r) => ({ ...r, repoName: r.repoRoot.slice(1) }))
+        .filter((r) =>
+          [null, r.repoRoot].includes(url.searchParams.get("repo")),
+        ),
+    );
+  const open = async (opts: Parameters<typeof mount>[0] = {}) => {
+    const h = await mount({ list, scan, facts, cursor: paths[1], ...opts });
+    await h.frame();
+    return h;
+  };
+  const search = async (h: Awaited<ReturnType<typeof open>>, text: string) => {
+    h.keys.pressKey("/");
+    await h.frame();
+    await h.keys.typeText(text);
+    return h.frame();
+  };
+  const escape = () => deliverEscape(setup!.renderer);
+  /** The names of the rows on screen. */
+  const listed = (frame: string) =>
+    ["main checkout", "login-form", "xray-nav", "cache", "limits"].filter(
+      (name) =>
+        frame.includes(name === "main checkout" ? `⌂ ${name}` : `${name}+`),
+    );
+
+  it("types every letter that is a shortcut, over a row that could go", async () => {
+    const navigated: string[] = [];
+    const h = await open({
+      onNavigate: (event) => {
+        navigated.push(event.name);
+        return false;
+      },
+    });
+    h.keys.pressKey("/");
+    await h.frame();
+    navigated.length = 0;
+    // One at a time: `x` then `y` is what used to delete the worktree.
+    for (const key of "xyYXnNasAdDrRozmgGqWhlPj 19-=:?") {
+      h.keys.pressKey(key);
+      expect(await h.frame()).not.toContain("Remove worktrees?");
+    }
+    expect(await h.frame()).toContain("/ xyYXnNasAdDrRozmgGqWhlPj 19-=:?");
+    expect(navigated).toEqual([]);
+    expect(h.posts).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(h.copies).toEqual([]);
+    expect(h.newDirs).toEqual([]);
+    expect(h.jumps).toEqual([]);
+    expect(h.scopes).toEqual([]);
+    expect(h.reviews).toEqual([]);
+    expect(h.refreshes()).toBe(0);
+    expect(h.closes()).toBe(0);
+    expect(h.memory()?.marks).toEqual([]);
+  });
+
+  it("matches the name, branch, repo, and PR number and title", async () => {
+    for (const [query, names] of [
+      ["XRAY", ["xray-nav"]],
+      ["stale-reads", ["cache"]],
+      ["main checkout", ["main checkout"]],
+      ["api-serv", ["limits"]],
+      ["#42", ["xray-nav"]],
+      ["pr #17", ["limits"]],
+      // Neither title is on a row: one comes with the scan, one with the facts.
+      ["sign-in", ["login-form"]],
+      ["noisy", ["limits"]],
+    ] as const) {
+      const h = await open();
+      expect([query, listed(await search(h, query))]).toEqual([
+        query,
+        [...names],
+      ]);
+      destroyPanel();
+    }
+  });
+
+  it("counts what matched, drops the other repos, and Esc brings them back", async () => {
+    const h = await open();
+    const frame = await search(h, "feat/");
+    expect(frame).toContain("▾ api-server (1)");
+    expect(frame).toContain("▾ orbit-web (2)");
+    await h.keys.typeText("x");
+    const narrower = await h.frame();
+    expect(narrower).toContain("▾ orbit-web (1)");
+    expect(narrower).not.toContain("api-server");
+    expect(narrower).toContain("type to search");
+
+    escape();
+    const cleared = await h.frame();
+    expect(cleared).not.toContain("Filter worktrees");
+    expect(cleared).toContain("▾ orbit-web (4)");
+    expect(listed(cleared)).toHaveLength(5);
+    // The first Esc left the search, not the view.
+    expect(h.closes()).toBe(0);
+    escape();
+    expect(h.closes()).toBe(1);
+  });
+
+  it("looks only in the repo the filter is on, and s still flips it after", async () => {
+    const h = await open({ repo: "/orbit-web" });
+    expect(await search(h, "limits")).toContain(
+      'Nothing matches "limits" in orbit-web',
+    );
+    // `s` is a letter until the input closes.
+    await h.keys.typeText("s");
+    expect(h.scopes).toEqual([]);
+    escape();
+    await h.frame();
+    h.keys.pressKey("s");
+    await h.frame();
+    expect(h.scopes).toEqual([null]);
+    expect(listed(await search(h, "limits"))).toEqual(["limits"]);
+    await h.keys.typeText("zzz");
+    expect(await h.frame()).toContain('Nothing matches "limitszzz" ');
+  });
+
+  it("goes to what it found on Enter, from a header or a folded repo too", async () => {
+    const h = await open();
+    h.keys.pressKey("g");
+    h.keys.pressKey("g");
+    h.keys.pressKey("-");
+    expect(listed(await h.frame())).toEqual([]);
+    expect(listed(await search(h, "l"))).toContain("limits");
+    await h.keys.typeText("ogin");
+    expect(listed(await h.frame())).toEqual(["login-form"]);
+    h.keys.pressEnter();
+    expect(h.jumps).toEqual(["s1"]);
+
+    // Folded again, with the cursor on the repo it was found in.
+    escape();
+    const frame = await h.frame();
+    expect(listed(frame)).toEqual([]);
+    expect(h.memory()?.cursor).toBe("repo:/orbit-web");
+  });
+
+  it("moves with the arrows and ctrl-n/ctrl-p while typing", async () => {
+    const h = await open({ cursor: paths[0] });
+    await search(h, "orbit-web");
+    h.keys.pressArrow("down");
+    expect(h.memory()?.cursor).toBe(paths[1]);
+    h.keys.pressKey("n", { ctrl: true });
+    expect(h.memory()?.cursor).toBe(paths[2]);
+    h.keys.pressArrow("up");
+    h.keys.pressKey("p", { ctrl: true });
+    expect(h.memory()?.cursor).toBe(paths[0]);
+  });
+
+  it("keeps marks a search hides, and confirms the full count once it is closed", async () => {
+    const h = await open();
+    h.keys.pressKey("a");
+    const frame = await search(h, "xray");
+    expect(frame.match(/✓/g)).toHaveLength(1);
+    await h.keys.typeText("x");
+    expect(await h.frame()).not.toContain("Remove worktrees?");
+    escape();
+    expect((await h.frame()).match(/✓/g)).toHaveLength(3);
+    h.keys.pressKey("x");
+    const confirm = await h.frame();
+    expect(confirm).toContain("Delete 3 worktrees");
+    expect(confirm).toContain("login-form, xray-nav, cache");
+    expect(h.posts).toEqual([]);
+  });
+
+  it("keeps typing after a click on a row", async () => {
+    const h = await open();
+    const frame = await search(h, "orbit");
+    const line = frame.split("\n").findIndex((l) => l.includes("cache+"));
+    await h.mouse.click(12, line);
+    expect(h.memory()?.cursor).toBe(paths[2]);
+    await h.keys.typeText("-web");
+    expect(await h.frame()).toContain("/ orbit-web");
+  });
+
+  it("reopens on a carried query with the input focused", async () => {
+    const h = await open({
+      memory: {
+        scope: null,
+        cursor: paths[2]!,
+        marks: [],
+        collapsed: [],
+        filter: "cach",
+      },
+    });
+    expect(listed(await h.frame())).toEqual(["cache"]);
+    await h.keys.typeText("e");
+    expect(await h.frame()).toContain("/ cache");
+    expect(h.memory()?.filter).toBe("cache");
+  });
+
+  it("searches in the sidebar's panel at 32 columns", async () => {
+    const h = await open({ compact: true, width: 32, repo: "/orbit-web" });
+    const frame = await search(h, "#42");
+    expect(frame).toContain("Worktrees · orbit-web");
+    expect(frame).toContain("/ #42");
+    expect(frame).toContain("▾ orbit-web (1)");
+    expect(frame).toContain("type to search");
+    await h.keys.typeText("x");
+    expect(await h.frame()).toContain('Nothing matches "#42x"');
+    expect(h.posts).toEqual([]);
   });
 });

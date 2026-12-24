@@ -88,6 +88,8 @@ export interface PRState {
   number: number;
   url: string;
   state: "OPEN" | "MERGED" | "CLOSED";
+  /** For the Worktrees search. Absent from the cached open-PR answer. */
+  title?: string;
 }
 
 /**
@@ -312,6 +314,7 @@ export interface GhPRRow {
   number: number;
   url: string;
   state: string;
+  title?: string;
   /**
    * PR head lives in a fork. Informational only: this is deliberately NOT
    * part of the identity rule, because a fork-to-upstream PR is an ordinary
@@ -365,6 +368,7 @@ export function selectPRForBranch(
     number: row.number,
     url: row.url,
     state: row.state as PRState["state"],
+    ...(row.title ? { title: row.title } : {}),
   });
 
   const open = rows.find((r) => r.state === "OPEN");
@@ -438,7 +442,7 @@ export const ghPRStateLookup: PRStateLookup = async (
         "--state",
         "all",
         "--json",
-        "number,url,state,isCrossRepository,headRefOid",
+        "number,url,state,title,isCrossRepository,headRefOid",
         // Generous, because the identity filter runs client-side: a popular
         // branch name can bury this repo's own PR under dozens of fork PRs,
         // and a truncated page would read as "no PR" or, worse, surface only

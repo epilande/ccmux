@@ -124,7 +124,6 @@ export const ACTIONS = [
     key: "/",
     desc: "Filter",
     section: "Navigation",
-    views: ["sessions", "start"] as readonly View[],
     // The PRs & issues list is one filter away from any PR or issue, so there the
     // filter outranks the row actions.
     hint: { key: "/", verb: "search", rank: 4, rankIn: { start: 5 } },
