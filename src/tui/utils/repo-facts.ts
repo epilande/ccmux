@@ -123,11 +123,12 @@ function carryFacts(
  * Fold a fresh `/repo-facts` answer over the facts already on screen.
  *
  * A running daemon never deletes a fact it once had (a failed refresh only
- * marks it stale), so a fact missing from the fresh answer for a repo it
- * still lists means a NEW daemon whose cache is still cold. Replacing the
- * data wholesale blanked every count, the group label and the PR badges for
- * the seconds the new daemon took to recompute them. Each such fact is kept
- * instead until the fresh answer carries it.
+ * marks it stale), except to swap `counts` and `noRemote` for each other,
+ * which `carryFacts` treats as one. So a fact missing from the fresh answer
+ * for a repo it still lists means a NEW daemon whose cache is still cold.
+ * Replacing the data wholesale blanked every count, the group label and the
+ * PR badges for the seconds the new daemon took to recompute them. Each such
+ * fact is kept instead until the fresh answer carries it.
  *
  * `hold` names, by `suppliedKeys`, the values a restart hold still covers:
  * those a previous daemon supplied that the new one has not sent again, for

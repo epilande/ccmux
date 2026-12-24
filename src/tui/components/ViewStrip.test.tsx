@@ -213,7 +213,7 @@ it("sums the repos that answered and marks the total partial when one never did"
         stale: false,
       },
     },
-    // No GitHub remote: counts never succeed, so the fact stays absent.
+    // Has not answered yet, so the fact is absent.
     { repoRoot: "/local", repoName: "local" },
   ];
   setup = await testRender(
@@ -307,7 +307,8 @@ it("keeps the counts unmarked through a restart and marks only what the deadline
 });
 
 it("keeps a partial total's ~ through a restart that briefly omits a repo with no facts", async () => {
-  // /github answered; /local has not yet, so the totals are partial. The new daemon's first answer lists only the caller's repo.
+  // /github answered; /local has not yet, so the totals are partial. The new
+  // daemon's first answer lists only the caller's repo.
   const github: RepoFacts = {
     repoRoot: "/github",
     repoName: "github",
