@@ -963,7 +963,7 @@ export class DaemonServer {
    * One PR's or issue's detail, keyed `<root>#<n>`, on the list TTLs so a
    * row's body and its list entry go stale together. Bounded, see
    * {@link DETAIL_CACHE_MAX}. A refresh bypasses a fresh success exactly as
-   * it does on `/prs`, so the Start view's `R` re-reads both.
+   * it does on `/prs`, so the PRs & issues view's `R` re-reads both.
    */
   private prDetailCache = new RepoAnswerCache<PRDetail>({
     ttlMs: SOURCE_LIST_TTL_MS,
@@ -2842,7 +2842,7 @@ export class DaemonServer {
   /**
    * `GET /prs/detail?repo=<path>&number=N` and `GET /issues/detail?...`: one
    * PR's or issue's body (and for a PR, its checks by name and its size),
-   * for the Start view's preview.
+   * for the PRs & issues view's preview.
    *
    * `repo` resolves to its main checkout the way `/prs?repo=` does, so a
    * worktree path and its main checkout share one cache entry. A `gh`

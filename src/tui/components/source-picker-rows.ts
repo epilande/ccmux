@@ -466,14 +466,21 @@ export function hasRows(repos: SourceRepo[]): boolean {
  *
  * The order is deliberate. A filter that matched nothing is the user's own
  * doing and is the most likely reason, so it is answered first, before any
- * report about GitHub — the query is what they would change.
+ * report about GitHub — the query is what they would change. It names the
+ * narrowed repo (`scopeName`), because at 40 columns nothing else does while
+ * the filter is open, and the match may be in another repo.
  */
 export function emptyStateText(
   repos: SourceRepo[],
   query: string,
+  scopeName: string | null = null,
 ): { text: string; fg: string } {
   if (query.trim()) {
-    return { text: `Nothing matches "${query.trim()}"`, fg: theme.subtext };
+    const where = scopeName ? ` in ${scopeName}` : "";
+    return {
+      text: `Nothing matches "${query.trim()}"${where}`,
+      fg: theme.subtext,
+    };
   }
   const sections = repos.flatMap((repo) => [repo.prSection, repo.issueSection]);
   if (sections.length === 0) {
@@ -494,7 +501,7 @@ export function emptyStateText(
   return { text: "Nothing open here", fg: theme.subtext };
 }
 
-/** A Start row's right-hand cells, before they are sized to the list. */
+/** A PRs & issues row's right-hand cells, before they are sized to the list. */
 export interface SourceRowCells {
   /** `CI ✓`/`CI ✗`/`CI ◐`, or null when the PR has no checks (or is an
    *  issue). */
@@ -508,7 +515,7 @@ export interface SourceRowCells {
 }
 
 /**
- * What a Start row says on its right. CI, review and age are fixed cells,
+ * What a PRs & issues row says on its right. CI, review and age are fixed cells,
  * sized once for the list (`sourceCellWidths`) so they line up the way the
  * session list's right-side columns do; the rest is the flexible middle.
  */
@@ -678,7 +685,7 @@ const MIDDLE_SEP = " · ";
 const MIDDLE_MIN = 6;
 
 /**
- * Fit a Start row's title and flexible middle into `width` columns (what the
+ * Fit a PRs & issues row's title and flexible middle into `width` columns (what the
  * fixed right cells leave). The middle yields FIRST: the author goes, then
  * the labels, then the branch, then `draft` (the last phrase left truncates
  * before it goes), and only then does the title truncate. The title is the row's identity; the middle is detail

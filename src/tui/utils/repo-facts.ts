@@ -10,6 +10,42 @@ import type {
 } from "../../daemon/repo-facts";
 import type { BranchPR, EnrichedSession } from "../../types/session";
 
+/**
+ * How many rows `view` has across `facts`, or in `repoRoot` alone. The strip
+ * counts with it, and the narrowed group headers take their total from it.
+ * A repo that never answered (no GitHub remote, say) adds nothing rather than
+ * blanking the total for every other repo; undefined when none did.
+ */
+export function factsCount(
+  facts: RepoFacts[],
+  view: "worktrees" | "start",
+  repoRoot?: string,
+): number | undefined {
+  const values = facts.flatMap((r) => {
+    if (repoRoot !== undefined && r.repoRoot !== repoRoot) return [];
+    if (view === "worktrees")
+      return r.worktrees ? [r.worktrees.value.worktrees.length] : [];
+    return r.counts ? [r.counts.value.prs + r.counts.value.issues] : [];
+  });
+  return values.length ? values.reduce((n, v) => n + v, 0) : undefined;
+}
+
+/**
+ * The `of 18` a group header adds while its view is narrowed to `scope`:
+ * undefined with every repo showing, or before any repo has answered. Never
+ * below `count`, which is read live where the facts are polled.
+ */
+export function narrowedTotal(
+  facts: RepoFacts[] | undefined,
+  view: "worktrees" | "start",
+  scope: string | null,
+  count: number,
+): number | undefined {
+  if (scope === null) return undefined;
+  const total = factsCount(facts ?? [], view);
+  return total === undefined ? undefined : Math.max(total, count);
+}
+
 function staled<T>(fact: RepoFact<T>): RepoFact<T> {
   return fact.stale ? fact : { ...fact, stale: true };
 }

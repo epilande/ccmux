@@ -27,6 +27,9 @@ export interface HeaderNotice {
 interface GroupHeaderProps {
   label: string;
   count: number;
+  /** Rows across every repo while the list is narrowed to this one: the
+   *  count then reads `(4 of 18)`. */
+  total?: number;
   /** Budget for the label and its segments; the rule is sized by layout. */
   width?: number;
   facts?: string;
@@ -127,7 +130,10 @@ export const GroupHeader: Component<GroupHeaderProps> = (props) => {
             })),
           ]
         : [];
-    const count = ` (${props.count})`;
+    const count =
+      props.total === undefined
+        ? ` (${props.count})`
+        : ` (${props.count} of ${props.total})`;
     // Keep the count, the notice and collapsed activity visible before
     // spending space on a long group name or optional repository facts. The
     // notice takes its full form only when the label still fits beside it.

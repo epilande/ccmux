@@ -78,11 +78,6 @@ export type FlatItem =
       count: number;
       /** Present only when a project header unambiguously names one repository. */
       repoRoot?: string;
-      /**
-       * On the `needs attention` band only: waiting sessions the repo scope
-       * hides from it. The band says so rather than looking complete.
-       */
-      hiddenWaiting?: number;
       collapsed: boolean;
       /**
        * The raw keys (see {@link groupKeyOf}) whose sessions this header
@@ -539,9 +534,6 @@ export function sortGroups<T extends GroupEntry>(
  * sorting, and collapse state.
  * During search, all groups are forced expanded.
  * With `attentionBand` off, waiting sessions stay in their own groups.
- * `hiddenWaiting` counts waiting sessions the repo scope keeps out of
- * `filtered`; the band carries it, and draws for it alone when none of its
- * own are left, so a scope never hides a waiting session without a word.
  */
 export function buildFlatItems(
   filtered: FilteredSession[],
@@ -550,7 +542,6 @@ export function buildFlatItems(
   isSearching: boolean,
   pinnedGroups: string[] = [],
   attentionBand = true,
-  hiddenWaiting = 0,
   aliases: GroupAliases = {},
 ): FlatItem[] {
   const waitingStartedAt = (fs: FilteredSession): number => {
@@ -577,14 +568,12 @@ export function buildFlatItems(
     );
   const rest = filtered.filter((fs) => !inBand(fs));
   const items: FlatItem[] = [];
-  const hidden = attentionBand ? hiddenWaiting : 0;
-  if (waiting.length || hidden) {
+  if (waiting.length) {
     items.push({
       type: "header",
       groupKey: NEEDS_YOU_GROUP_KEY,
       label: NEEDS_YOU_GROUP_LABEL,
       count: waiting.length,
-      ...(hidden ? { hiddenWaiting: hidden } : {}),
       collapsed: false,
       members: waiting,
     });
@@ -596,7 +585,7 @@ export function buildFlatItems(
       });
   }
   if (groupBy === "none") {
-    if ((waiting.length || hidden) && rest.length) {
+    if (waiting.length && rest.length) {
       items.push({
         type: "header",
         groupKey: SESSIONS_GROUP_KEY,

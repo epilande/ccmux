@@ -41,7 +41,7 @@ interface FooterProps {
   /** The palette is the group rename prompt. */
   renameMode?: boolean;
   /** The view whose keys a focused preview takes: Sessions sends them to the
-   *  pane, Worktrees and Start scroll the preview. */
+   *  pane, Worktrees and PRs & issues scroll the preview. */
   view?: View;
 }
 
@@ -58,6 +58,8 @@ export interface HintSegment {
   /** What a pinned hint shrinks to (its bare key) when even the pinned
    *  hints alone overflow, as on the sidebar's rail. */
   short?: string;
+  /** Keeps its words until every other pinned hint is down to its key. */
+  shrinksLast?: boolean;
 }
 
 /**
@@ -67,9 +69,10 @@ export interface HintSegment {
  * The default hint line grew past 120 columns once `n new` was added, which
  * clipped `quit`, the one hint a stuck user most needs. Every picker feature
  * wants a footer hint, so budgeting them by rank keeps the next one from
- * having to be withheld for want of room. The `PINNED` five (views, scope,
+ * having to be withheld for want of room. The `PINNED` hints (views, scope,
  * `: more`, help, quit) are never dropped; when they alone overflow they
- * shrink to their bare keys instead, one at a time.
+ * shrink to their bare keys instead, one at a time, the scope last: on a
+ * narrow terminal it is what says whether the view is narrowed.
  *
  * Pure and exported for tests.
  */
@@ -91,8 +94,10 @@ export function fitHints(segments: HintSegment[], width: number): string {
   }
   // Still over with only the pinned left: shrink them to their keys one at
   // a time, left to right, so the way out keeps its word longest.
-  for (let i = 0; i < kept.length && render().length > width; i++)
-    kept[i] = { ...kept[i]!, text: kept[i]!.short ?? kept[i]!.text };
+  for (const last of [false, true])
+    for (let i = 0; i < kept.length && render().length > width; i++)
+      if (!!kept[i]!.shrinksLast === last)
+        kept[i] = { ...kept[i]!, text: kept[i]!.short ?? kept[i]!.text };
   return render();
 }
 
@@ -107,7 +112,7 @@ export function fitHints(segments: HintSegment[], width: number): string {
  */
 export function footerHints(
   view: View,
-  opts: { groupBy?: GroupBy; sidebar?: boolean } = {},
+  opts: { groupBy?: GroupBy; sidebar?: boolean; narrowed?: boolean } = {},
 ): HintSegment[] {
   const segments: HintSegment[] = [];
   for (const action of ACTIONS) {
@@ -125,9 +130,13 @@ export function footerHints(
     const text =
       action.id === "group"
         ? `${key} ${verb}:${opts.groupBy ?? DEFAULT_GROUP_BY}`
-        : `${key} ${verb}`;
+        : action.id === "scope" && opts.narrowed
+          ? `${key} all repos`
+          : `${key} ${verb}`;
     segments.push(
-      rank === PINNED ? { text, rank, short: key } : { text, rank },
+      rank === PINNED
+        ? { text, rank, short: key, shrinksLast: action.id === "scope" }
+        : { text, rank },
     );
   }
   return segments;
@@ -137,7 +146,7 @@ export function footerHints(
 export const CONFIRM_HINTS = "y confirm · n/Esc cancel";
 
 /** A filter's own keys, the same wording wherever a list is being typed into
- *  (the session search and Start's filter). */
+ *  (the session search and the PRs & issues filter). */
 export const SEARCH_HINTS =
   "type to search · ↑/↓ or ^n/^p nav · enter go · esc cancel";
 
@@ -155,7 +164,7 @@ const FOCUS_NAME_MAX = 20;
 /**
  * A focused preview's footer: what happens to a key, status first so a
  * narrow footer keeps it, and every pinned line short enough for a 42-column
- * picker. A scroll focus (Worktrees, Start, a header) only scrolls.
+ * picker. A scroll focus (Worktrees, PRs & issues, a header) only scrolls.
  */
 export function previewFocusHints(
   view: View,
@@ -189,6 +198,8 @@ export function hintLine(
   opts: {
     groupBy?: GroupBy;
     sidebar?: boolean;
+    /** The view shows one repo, so `s` goes back to all of them. */
+    narrowed?: boolean;
     note?: string;
   } = {},
 ): { note: string; hints: string } {
@@ -217,7 +228,7 @@ const NOTE_GAP = "  ";
 export const FOOTER_BAR_ROWS = 2;
 
 /** The footer's frame: a border-topped line. Shared by the session list's
- *  footer and the Worktrees and Start views, so all three look alike. */
+ *  footer and the Worktrees and PRs & issues views, so all three look alike. */
 export const FooterBar: Component<{ children: JSX.Element }> = (props) => (
   <box
     width="100%"
@@ -239,6 +250,7 @@ export const HintLine: Component<{
   width: number;
   groupBy?: GroupBy;
   sidebar?: boolean;
+  narrowed?: boolean;
   note?: string;
   noteColor?: string;
 }> = (props) => {

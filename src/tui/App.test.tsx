@@ -636,7 +636,7 @@ describe("App", () => {
       await setup.mockInput.typeText("al");
       await setup.renderOnce();
       const strip = setup.captureCharFrame().split("\n")[0]!;
-      await setup.mockMouse.click(strip.indexOf("Start") + 1, 0);
+      await setup.mockMouse.click(strip.indexOf("PRs & issues") + 1, 0);
       await new Promise((done) => setTimeout(done, 0));
       await setup.renderOnce();
       await setup.mockInput.typeText("pn");
@@ -700,7 +700,7 @@ describe("App", () => {
       await settle();
       let frame = setup.captureCharFrame();
       // Refused, and said why: still Sessions, unscoped, still searching.
-      expect(frame).toContain("scope: all repos");
+      expect(frame).not.toContain("scope: ");
       expect(frame).toContain("/ al");
       expect(frame).toContain("alpha (1)");
       expect(frame).not.toContain("│ Worktrees");
@@ -2727,36 +2727,59 @@ describe("App sidebar mode", () => {
     }
   });
 
-  it("shows the scope and hidden count when s narrows the sidebar", async () => {
-    await renderApp(40, 20, { sidebar: true, groupBy: "none" });
-    sseCallbacks!.onInit(
-      [
-        mockEnrichedSession({
-          id: "a",
-          project: "one",
-          status: "working",
-          tmuxPane: "%1",
-          mainRepoRoot: "/code/alpha",
-        }),
-        mockEnrichedSession({
-          id: "b",
-          project: "two",
-          status: "working",
-          tmuxPane: "%2",
-          mainRepoRoot: "/code/beta",
-        }),
-      ],
-      null,
-    );
-    await setup.renderOnce();
-    setup.mockInput.pressKey("j");
-    setup.mockInput.pressKey("s");
-    await setup.renderOnce();
-    // `j` selects the second session, so its repo is the scope.
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("(1/2) beta");
-    expect(frame).toMatch(/^ 1 /m);
-    expect(frame).not.toMatch(/^ 2 /m);
+  it("ignores s on the sidebar's list, and titles a narrowed overlay with its repo", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({ repos: [], errors: [] })) as unknown as typeof fetch;
+    const press = async (key: string) => {
+      setup.mockInput.pressKey(key);
+      await new Promise((done) => setTimeout(done, 0));
+      await setup.renderOnce();
+      return setup.captureCharFrame();
+    };
+    try {
+      await renderApp(40, 20, { sidebar: true, groupBy: "none" });
+      sseCallbacks!.onInit(
+        [
+          mockEnrichedSession({
+            id: "a",
+            project: "one",
+            status: "working",
+            tmuxPane: "%1",
+            mainRepoRoot: "/code/alpha",
+          }),
+          mockEnrichedSession({
+            id: "b",
+            project: "two",
+            status: "working",
+            tmuxPane: "%2",
+            mainRepoRoot: "/code/beta",
+          }),
+        ],
+        null,
+      );
+      await setup.renderOnce();
+      await press("j");
+      const list = await press("s");
+      expect(list).toContain("Sessions (2)");
+      expect(list).toMatch(/^ 1 /m);
+      expect(list).toMatch(/^ 2 /m);
+
+      // `j` selected the second session, so `W` narrows to its repo, and `l`
+      // carries that to the other overlay.
+      expect(await press("W")).toContain("Worktrees · beta");
+      expect(await press("l")).toContain("PRs & issues · beta");
+      const wide = await press("s");
+      expect(wide).toContain("PRs & issues");
+      expect(wide).not.toContain("· beta");
+      // Back on Sessions, and in again: nothing is remembered.
+      await press("h");
+      await press("W");
+      await press("h");
+      expect(await press("s")).toContain("Sessions (2)");
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 
   it("flashes pane on Enter selection in sidebar mode", async () => {
@@ -3683,8 +3706,10 @@ describe("App kill/restart dispatch routing", () => {
     }
   });
 
-  it("keeps s on a synthetic header global instead of scoping to its first member's repo", async () => {
-    const { restore } = captureFetch();
+  it("opens W and N from a synthetic header on every repo instead of scoping to its first member's repo", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({ repos: [], errors: [] })) as unknown as typeof fetch;
     try {
       await renderApp(120, 24, { groupBy: "none" });
       sseCallbacks!.onInit(
@@ -3705,19 +3730,27 @@ describe("App kill/restart dispatch routing", () => {
         null,
       );
       await setup.renderOnce();
-      // The band header, then the `sessions` header below its one row.
-      for (const key of ["g", "g", "s", "j", "j", "s"]) {
-        setup.mockInput.pressKey(key);
+      const press = async (...keys: string[]) => {
+        for (const key of keys) setup.mockInput.pressKey(key);
+        await new Promise((done) => setTimeout(done, 0));
         await setup.renderOnce();
-        expect(setup.captureCharFrame()).toContain("all repos");
+        return setup.captureCharFrame();
+      };
+      // The band header, then the `sessions` header below its one row.
+      for (const [move, key] of [
+        [["g", "g"], "W"],
+        [["j", "j"], "N"],
+      ] as const) {
+        await press(...move);
+        const wide = await press(key);
+        expect(wide).not.toContain("scope: ");
+        expect(wide).toContain("No repo selected, showing all");
+        await press("q");
       }
       // A real row still scopes to its own repo.
-      setup.mockInput.pressKey("j");
-      setup.mockInput.pressKey("s");
-      await setup.renderOnce();
-      expect(setup.captureCharFrame()).not.toContain("all repos");
+      expect(await press("j", "W")).toContain("scope: beta");
     } finally {
-      restore();
+      globalThis.fetch = original;
     }
   });
 
@@ -3902,7 +3935,7 @@ describe("App kill/restart dispatch routing", () => {
     }
   });
 
-  it("scoped X freezes the count and targets, excluding other repos and later arrivals", async () => {
+  it("X counts every repo on Sessions and freezes its targets, excluding later arrivals", async () => {
     const { calls, restore } = captureFetch();
     try {
       await renderApp(120, 20, { groupBy: "none" });
@@ -3922,12 +3955,9 @@ describe("App kill/restart dispatch routing", () => {
       ];
       sseCallbacks!.onInit(sessions, null);
       await setup.renderOnce();
-      setup.mockInput.pressKey("s");
-      await setup.renderOnce();
       setup.mockInput.pressKey("X");
       await setup.renderOnce();
-      const confirmation = setup.captureCharFrame();
-      expect(confirmation).toContain("1 session");
+      expect(setup.captureCharFrame()).toContain("Kill 2 sessions?");
       sseCallbacks!.onInit(
         [
           ...sessions,
@@ -3941,21 +3971,22 @@ describe("App kill/restart dispatch routing", () => {
         null,
       );
       await setup.renderOnce();
-      expect(setup.captureCharFrame()).toContain("1 session");
+      expect(setup.captureCharFrame()).toContain("Kill 2 sessions?");
       setup.mockInput.pressKey("y");
       await setup.renderOnce();
       expect(
         calls
           .filter((c) => c.url.endsWith("/kill"))
-          .map((c) => new URL(c.url).pathname),
-      ).toEqual(["/sessions/s1/kill"]);
+          .map((c) => new URL(c.url).pathname)
+          .sort(),
+      ).toEqual(["/sessions/s1/kill", "/sessions/s2/kill"]);
       expect(calls.some((c) => c.url.includes("kill-all"))).toBe(false);
     } finally {
       restore();
     }
   });
 
-  it("X excludes collapsed session groups, matching Worktrees and Start", async () => {
+  it("X excludes collapsed session groups, matching Worktrees and PRs & issues", async () => {
     const { calls, restore } = captureFetch();
     try {
       await renderApp(120, 20, { groupBy: "project" });
@@ -9766,9 +9797,9 @@ describe("App hand off to", () => {
     }
   });
 
-  it("keeps a strip click and the Start keys off an open handoff dialog", async () => {
-    // The repro: with the note focused, a click on the strip's Start tab
-    // switched views under the dialog, Start's `n` then opened a new-session
+  it("keeps a strip click and the PRs & issues keys off an open handoff dialog", async () => {
+    // The repro: with the note focused, a click on the strip's PRs & issues tab
+    // switched views under the dialog, whose `n` then opened a new-session
     // dialog, and Enter there submitted the handoff nobody could see.
     const { posted, restore } = withDaemon();
     try {
@@ -9778,14 +9809,14 @@ describe("App hand off to", () => {
       await settle();
       await setup.renderOnce();
       const strip = setup.captureCharFrame().split("\n")[0]!;
-      const start = strip.indexOf("Start");
+      const start = strip.indexOf("PRs & issues");
       expect(start).toBeGreaterThan(-1);
       await setup.mockMouse.click(start + 1, 0);
       await settle();
       await setup.renderOnce();
       await press("n");
       const frame = squish(setup.captureCharFrame());
-      // Still the dialog over Sessions: no Start body under it, and no
+      // Still the dialog over Sessions: no PRs & issues body under it, and no
       // new-session dialog stacked on it.
       expect(frame).toContain("entersend");
       expect(frame).toContain("Toproj2Claude");
@@ -10230,13 +10261,13 @@ describe("App worktrees panel (W)", () => {
         await frame();
         setup.mockInput.pressKey("s");
         const wide = await frame();
-        expect(wide).toContain("all repos");
+        expect(wide).not.toContain("scope: ");
         const other = key === "W" ? "other-checkout" : "other-source";
         expect(wide).toContain(other);
         const before = reads.length;
         setup.mockInput.pressKey(key);
         const narrow = await frame();
-        expect(narrow).not.toContain("all repos");
+        expect(narrow).toContain("scope: myapp");
         expect(narrow).not.toContain(other);
         expect(
           reads
@@ -10332,22 +10363,21 @@ describe("App worktrees panel (W)", () => {
     }
   });
 
-  it("cycles persistent views, retains worktree marks and shares scope", async () => {
+  it("cycles persistent views and retains worktree marks", async () => {
     const { restore, frame } = await openPanel([WORKTREE_ROW]);
     try {
       setup.mockInput.pressKey(" ");
       expect(await frame()).toContain(" ✓");
       setup.mockInput.pressKey("s");
-      expect(await frame()).toContain("all repos");
+      expect(await frame()).not.toContain("scope: ");
       setup.mockInput.pressKey(" ");
       await frame();
       setup.mockInput.pressKey("h");
       expect(await frame()).not.toContain("x remove");
-      expect(await frame()).toContain("all repos");
       setup.mockInput.pressKey("l");
       expect(await frame()).toContain(" ✓");
       setup.mockInput.pressKey("l");
-      // Start: the footer that teaches `/` and goes back with `q`.
+      // PRs & issues: the footer that teaches `/` and goes back with `q`.
       const start = await frame();
       expect(start).toContain("/ search");
       expect(start).toContain("q back");
@@ -11072,7 +11102,7 @@ describe("App worktrees panel (W)", () => {
       try {
         await mountWithSession();
         setup.mockInput.pressKey("W", { shift: true });
-        expect(await settle()).not.toContain("all repos");
+        expect(await settle()).toContain("scope: myapp");
         setup.mockInput.pressKey("s");
         expect(await settle()).toContain("other-checkout");
 
@@ -11080,7 +11110,7 @@ describe("App worktrees panel (W)", () => {
         const returned = await cancelNew();
         // Back widened, cursor on the row `n` left from: the panel stayed up
         // behind the dialog, so nothing is read again...
-        expect(returned).toContain("all repos");
+        expect(returned).not.toContain("scope: ");
         expect(returned).toContain("other-checkout");
         expect(listReads(reads, before)).toEqual([]);
         expect(
@@ -11091,7 +11121,7 @@ describe("App worktrees panel (W)", () => {
         const narrowed = reads.length;
         setup.mockInput.pressKey("s");
         const frame = await settle();
-        expect(frame).not.toContain("all repos");
+        expect(frame).toContain("scope: myapp");
         expect(frame).not.toContain("other-checkout");
         expect(listReads(reads, narrowed)).toEqual(["/code/myapp"]);
       } finally {
@@ -11104,15 +11134,15 @@ describe("App worktrees panel (W)", () => {
       const restore = mockTwoRepoFetch(reads);
       try {
         await mountWithSession();
-        // `l` opens the view on the shared, still global, scope.
+        // `l` from Sessions opens the view on every repo.
         setup.mockInput.pressKey("l");
-        expect(await settle()).toContain("all repos");
+        expect(await settle()).not.toContain("scope: ");
         setup.mockInput.pressKey("s");
         expect(await settle()).not.toContain("other-checkout");
 
         const before = reads.length;
         const returned = await cancelNew();
-        expect(returned).not.toContain("all repos");
+        expect(returned).toContain("scope: myapp");
         expect(returned).not.toContain("other-checkout");
         // The panel never left, so its narrowed list was never re-read.
         expect(listReads(reads, before)).toEqual([]);
@@ -11196,7 +11226,7 @@ describe("App worktrees panel (W)", () => {
       }
     });
 
-    it("keeps Start behind the dialog its n opens, and Esc returns to it", async () => {
+    it("keeps PRs & issues behind the dialog its n opens, and Esc returns to it", async () => {
       const original = globalThis.fetch;
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = new URL(
@@ -11257,23 +11287,23 @@ describe("App worktrees panel (W)", () => {
         const open = await frame();
         expect(squish(open)).toContain(squish("New session"));
         expect(open).toContain("#7 seven");
-        expect(isActiveTab("Start")).toBe(true);
+        expect(isActiveTab("PRs & issues")).toBe(true);
         expect(open.trimEnd().split("\n").at(-1)).toContain("enter spawn");
         deliverEscape(setup.renderer);
         const back = await frame();
         expect(squish(back)).not.toContain(squish("New session"));
         expect(back).toContain("#7 seven");
-        expect(isActiveTab("Start")).toBe(true);
+        expect(isActiveTab("PRs & issues")).toBe(true);
 
-        // Enter on the PR opens the PR-mode dialog over Start the same way.
+        // Enter on the PR opens the PR-mode dialog over PRs & issues the same way.
         setup.mockInput.pressEnter();
         const pr = await frame();
         expect(squish(pr)).toContain(squish("New session on PR"));
         expect(pr).toContain("myapp (1)");
-        expect(isActiveTab("Start")).toBe(true);
+        expect(isActiveTab("PRs & issues")).toBe(true);
         deliverEscape(setup.renderer);
         expect(squish(await frame())).not.toContain(squish("New session"));
-        expect(isActiveTab("Start")).toBe(true);
+        expect(isActiveTab("PRs & issues")).toBe(true);
       } finally {
         globalThis.fetch = original;
       }
@@ -11471,22 +11501,24 @@ describe("App worktrees panel (W)", () => {
     // A cursor on a row the list does not draw splits the board: the
     // highlight falls back to the first row while the preview and `x`/`r`
     // read the hidden session.
-    it("leaves the selection alone when the new session lands outside the scope", async () => {
+    it("leaves the selection alone when f hides the new session", async () => {
       const { spawned, restore } = mockSpawnDaemon();
       try {
-        await renderApp(120, 24, { groupBy: "none", persistent: true });
+        await renderApp(120, 24, {
+          groupBy: "none",
+          persistent: true,
+          hideIdle: true,
+        });
         sseCallbacks!.onInit(
           [
             session("s1", "myapp", 1),
             session("s3", "myapp", 3),
             session("s2", "other", 2),
-          ],
+          ].map((s) => ({ ...s, status: "working" as const })),
           null,
         );
         await frame();
         await cursorTo("dev:1.3");
-        setup.mockInput.pressKey("s");
-        expect((await frame()).split("\n")[0]).toContain("scope: myapp");
         setup.mockInput.pressKey("n");
         await frame();
         setup.mockInput.pressEnter();
@@ -11699,7 +11731,7 @@ describe("App worktrees panel (W)", () => {
 
       const frame = setup.captureCharFrame();
       expect(frame).toContain("Worktrees");
-      expect(frame).toContain("all repos");
+      expect(frame).not.toContain("scope: ");
       const after = urls.slice(before);
       expect(after.some((u) => u.includes("/worktrees"))).toBe(false);
       expect(after.some((u) => u.includes("prune-candidates"))).toBe(false);
@@ -11907,8 +11939,8 @@ describe("repo scope across views", () => {
     return setup.captureCharFrame();
   };
 
-  // `h`/`l` cycle Sessions, Worktrees, Start: the key that leads from the
-  // jumped view back to Sessions.
+  // `h`/`l` cycle Sessions, Worktrees, PRs & issues: the key that leads from
+  // the narrowed view back to Sessions.
   for (const [key, back] of [
     ["W", "h"],
     ["N", "l"],
@@ -11923,7 +11955,7 @@ describe("repo scope across views", () => {
       setup.mockInput.pressKey(key);
       const jumped = (await frame()).split("\n")[0]!;
       expect(jumped).toContain("scope: myapp");
-      // The Sessions tab counts the list `h` returns to, not the jump.
+      // The filter is not the Sessions list's: its count stays whole.
       expect(jumped).toContain("Sessions (2) ");
       setup.mockInput.pressKey(back);
       const list = await frame();
@@ -11931,29 +11963,172 @@ describe("repo scope across views", () => {
       // accent bar.
       expect(list.split("\n")[0]).toStartWith("Sessions (2) ");
       expect(list.split("\n")[0]).not.toContain("━━");
-      expect(list.split("\n")[0]).toContain("scope: all repos");
+      expect(list.split("\n")[0]).not.toContain("scope: ");
       expect(list).toContain("dev:1.1");
       expect(list).toContain("dev:1.2");
-      expect(list).not.toContain("in other repos");
     });
   }
 
-  it("shows the hidden total and the waiting sessions an s scope hides", async () => {
+  const strip = async (key?: string) => {
+    if (key) setup.mockInput.pressKey(key);
+    return (await frame()).split("\n")[0]!;
+  };
+  const clickTab = async (label: string) => {
+    await setup.mockMouse.click((await strip()).indexOf(label) + 1, 0);
+    return strip();
+  };
+
+  it("does nothing on s in Sessions", async () => {
     await renderApp(120, 24, { groupBy: "none" });
     sseCallbacks!.onInit(sessions(), null);
+    await strip("G");
+    expect(await strip("s")).toStartWith("Sessions (2) ");
+    const list = await frame();
+    expect(list).not.toContain("scope: ");
+    expect(list).toContain("dev:1.1");
+    expect(list).toContain("dev:1.2");
+  });
+
+  it("carries the filter between Worktrees and PRs & issues, and ends it on Sessions", async () => {
+    await renderApp(120, 24, { groupBy: "none" });
+    sseCallbacks!.onInit(sessions(), null);
+    await strip("G");
+    // From Sessions, a key or a click opens on every repo.
+    expect(await strip("l")).not.toContain("scope: ");
+    await strip("h");
+    expect(await clickTab("PRs & issues")).not.toContain("scope: ");
+    await strip("q");
+
+    expect(await strip("W")).toContain("scope: myapp");
+    expect(await strip("l")).toContain("scope: myapp");
+    expect(await clickTab("Worktrees")).toContain("scope: myapp");
+    expect(await strip("N")).toContain("scope: myapp");
+    // `q`, `l` past the last view, and a click all end it.
+    for (const leave of ["q", "l", "click"]) {
+      expect(await strip("N")).toContain("scope: myapp");
+      const back =
+        leave === "click" ? await clickTab("Sessions") : await strip(leave);
+      expect(back).toStartWith("Sessions (2) ");
+      expect(back).not.toContain("scope: ");
+      expect(await strip("l")).not.toContain("scope: ");
+      await strip("q");
+    }
+  });
+
+  it("names the filter at 40 columns when GitHub gives the repo no rows", async () => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/prs" || url.pathname === "/issues")
+        return Response.json({
+          repos: [],
+          errors: [
+            {
+              repoRoot: "/code/myapp",
+              error: "This repository has no GitHub remote",
+            },
+          ],
+        });
+      return answer(input);
+    }) as typeof fetch;
+    await renderApp(40, 24, { groupBy: "none" });
+    sseCallbacks!.onInit(sessions(), null);
+    await strip("G");
+    // The strip has no room for the repo and there is no header to carry it.
+    expect(await strip("N")).not.toContain("myapp");
+    const drawn = await frame();
+    expect(drawn).toContain("Unavailable: This repository");
+    expect(drawn).toContain("s all repos");
+  });
+
+  /** Answers the paths in `routes` and leaves the rest to the default. */
+  const route = (
+    routes: Record<string, () => Response | Promise<Response>>,
+  ) => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return routes[url.pathname]?.() ?? answer(input);
+    }) as typeof fetch;
+  };
+  const listed = () =>
+    Response.json({
+      repos: [{ repoRoot: "/code/myapp", repoName: "myapp", worktrees: [] }],
+    });
+  const words = (drawn: string) => drawn.replace(/[\s│]+/g, " ");
+
+  // The last entry is what still says the view is narrowed.
+  for (const [surface, width, props, narrowed] of [
+    ["a 100-column preview", 100, { initialPreview: true }, "s all repos"],
+    ["a 40-column picker", 40, {}, "s all repos"],
+    ["the sidebar", 32, { sidebar: true }, "PRs & issues · myapp"],
+  ] as const) {
+    it(`shows a GitHub error whole in ${surface} while the other read runs`, async () => {
+      const error = "daemon is out of date (restart it: ccmux daemon restart)";
+      route({
+        "/worktrees": listed,
+        "/prs": () =>
+          Response.json({
+            repos: [],
+            errors: [{ repoRoot: "/code/myapp", error }],
+          }),
+        "/issues": () => new Promise<Response>(() => {}),
+      });
+      await renderApp(width, 24, { groupBy: "none", ...props });
+      sseCallbacks!.onInit(sessions(), null);
+      await strip("G");
+      await strip("N");
+      const drawn = await frame();
+      expect(words(drawn)).toContain("Unavailable: daemon is out of date");
+      expect(words(drawn)).toContain("ccmux daemon restart)");
+      expect(drawn).toContain(narrowed);
+    });
+  }
+
+  it("names the repo at 40 columns when a text filter matches nothing", async () => {
+    route({ "/worktrees": listed });
+    await renderApp(40, 24, { groupBy: "none" });
+    sseCallbacks!.onInit(sessions(), null);
+    await strip("G");
+    await strip("N");
+    await strip("/");
+    expect(await strip("z")).not.toContain("myapp");
+    expect(await frame()).toContain('Nothing matches "z" in myapp');
+  });
+
+  for (const key of ["W", "N"]) {
+    it(`names the repo at 40 columns when the worktree read fails after ${key}`, async () => {
+      route({ "/worktrees": () => new Response("", { status: 500 }) });
+      await renderApp(40, 24, { groupBy: "none" });
+      sseCallbacks!.onInit(sessions(), null);
+      await strip("G");
+      expect(await strip(key)).not.toContain("myapp");
+      // The daemon is usually what is down, and its line paints over the view.
+      sseCallbacks!.onConnectionStateChange("reconnecting");
+      sseCallbacks!.onError("SSE connection failed");
+      expect(await frame()).toContain("Couldn't read worktrees in myapp");
+    });
+  }
+
+  it("opens every repo, saying why, from a row outside any repo", async () => {
+    await renderApp(120, 24, { groupBy: "none" });
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "scratch",
+          cwd: "/tmp/scratch",
+          tmuxPane: "%1",
+        }),
+      ],
+      null,
+    );
     await frame();
-    setup.mockInput.pressKey("G");
-    await frame();
-    setup.mockInput.pressKey("s");
-    const scoped = await frame();
-    expect(scoped.split("\n")[0]).toContain("Sessions (1/2)");
-    expect(scoped.split("\n")[0]).toContain("scope: myapp");
-    expect(scoped).not.toContain("dev:1.2");
-    expect(scoped).toContain("needs attention (0)  +1 waiting in other repos");
-    // An explicit scope sticks across views.
-    setup.mockInput.pressKey("l");
-    setup.mockInput.pressKey("h");
-    expect((await frame()).split("\n")[0]).toContain("scope: myapp");
+    for (const key of ["W", "N"]) {
+      expect(await strip(key)).not.toContain("scope: ");
+      expect(await frame()).toContain("No repo selected, showing all");
+      await strip("q");
+    }
   });
 });
 
@@ -12068,7 +12243,7 @@ describe("previews in every view", () => {
     expect(footer(text)).toContain("x remove");
   });
 
-  it("previews the PR under the cursor in Start", async () => {
+  it("previews the PR under the cursor in PRs & issues", async () => {
     await renderApp(160, 30, { groupBy: "none", initialPreview: true });
     setup.mockInput.pressKey("l");
     await frame(50);
@@ -12099,7 +12274,7 @@ describe("previews in every view", () => {
     let text = await frame();
     expect(footer(text)).toContain("j/k scroll");
     const strip = text.split("\n")[0]!;
-    await setup.mockMouse.click(strip.indexOf("Start") + 1, 0);
+    await setup.mockMouse.click(strip.indexOf("PRs & issues") + 1, 0);
     text = await frame(50);
     expect(footer(text)).not.toContain("j/k scroll");
     expect(footer(text)).toContain("q back");
@@ -12130,23 +12305,24 @@ describe("one footer across views", () => {
         return lines.at(-2)!;
       };
       const sessions = await footer();
-      for (const text of ["j/k nav", "h/l views", "s scope", "? help"])
+      for (const text of ["j/k nav", "h/l views", "? help"])
         expect(sessions).toContain(text);
       expect(sessions).toContain("q quit");
+      expect(sessions).not.toContain(" repo");
       for (const text of [": more", "r restart", "x kill"])
         expect(sessions).toContain(text);
       setup.mockInput.pressKey("l");
       const worktrees = await footer();
-      for (const text of ["j/k nav", "h/l views", "s scope", "? help"])
+      for (const text of ["j/k nav", "h/l views", "s this repo", "? help"])
         expect(worktrees).toContain(text);
       expect(worktrees).toContain("x remove");
       expect(worktrees).toContain("q back");
       setup.mockInput.pressKey("l");
       const start = await footer();
-      for (const text of ["h/l views", "s scope", "? help", "q back"])
+      for (const text of ["h/l views", "s this repo", "? help", "q back"])
         expect(start).toContain(text);
       // Same order: every hint the views share sits in the same sequence.
-      const shared = ["j/k nav", "h/l views", "enter go", "s scope"];
+      const shared = ["j/k nav", "h/l views", "enter go", "? help"];
       for (const line of [sessions, worktrees, start]) {
         const at = shared.map((text) => line.indexOf(text));
         expect(at).toEqual([...at].sort((a, b) => a - b));

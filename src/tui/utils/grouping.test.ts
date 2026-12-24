@@ -908,7 +908,6 @@ describe("flatItemIdentity", () => {
       false,
       [],
       false,
-      0,
       aliases,
     );
     expect(
@@ -919,20 +918,18 @@ describe("flatItemIdentity", () => {
     const modes = ["project", "cwd", "session", "window", "none"] as const;
     for (const groupBy of modes)
       for (const band of [true, false])
-        for (const searching of [true, false])
-          for (const hidden of [0, 2]) {
-            const keys = buildFlatItems(
-              sessions,
-              groupBy,
-              new Set(),
-              searching,
-              [],
-              band,
-              hidden,
-              aliases,
-            ).map(flatItemIdentity);
-            expect(new Set(keys).size).toBe(keys.length);
-          }
+        for (const searching of [true, false]) {
+          const keys = buildFlatItems(
+            sessions,
+            groupBy,
+            new Set(),
+            searching,
+            [],
+            band,
+            aliases,
+          ).map(flatItemIdentity);
+          expect(new Set(keys).size).toBe(keys.length);
+        }
   });
 });
 
@@ -1068,49 +1065,6 @@ describe("buildFlatItems with the attention band off", () => {
   });
 });
 
-describe("buildFlatItems with waiting sessions the scope hides", () => {
-  const label = (i: ReturnType<typeof buildFlatItems>[number]) =>
-    i.type === "header"
-      ? `# ${i.label} (${i.count}) +${i.hiddenWaiting ?? 0}`
-      : i.filteredSession.session.id;
-
-  it("draws the band for hidden sessions alone, and closes it in a flat list", () => {
-    const rest = [toFiltered(mockSession({ id: "a", status: "idle" }))];
-    expect(
-      buildFlatItems(rest, "none", new Set(), false, [], true, 2).map(label),
-    ).toEqual(["# needs attention (0) +2", "# sessions (1) +0", "a"]);
-    expect(
-      buildFlatItems(rest, "project", new Set(), false, [], true, 2).map(label),
-    ).toEqual(["# needs attention (0) +2", "# my-project (1) +0", "a"]);
-  });
-
-  it("adds the count beside the band's own members", () => {
-    const items = buildFlatItems(
-      [toFiltered(mockSession({ id: "w", status: "waiting" }))],
-      "none",
-      new Set(),
-      false,
-      [],
-      true,
-      3,
-    );
-    expect(items.map(label)).toEqual(["# needs attention (1) +3", "w"]);
-  });
-
-  it("has no band to carry it when the band is off", () => {
-    const items = buildFlatItems(
-      [toFiltered(mockSession({ id: "a", status: "idle" }))],
-      "none",
-      new Set(),
-      false,
-      [],
-      false,
-      2,
-    );
-    expect(items.map(label)).toEqual(["a"]);
-  });
-});
-
 describe("group aliases", () => {
   const headers = (items: ReturnType<typeof buildFlatItems>) =>
     items.filter(
@@ -1199,7 +1153,6 @@ describe("group aliases", () => {
       false,
       [],
       true,
-      0,
       { project: { zebra: "Aardvark" } },
     );
     expect(headers(items).map((h) => h.label)).toEqual(["Aardvark", "apple"]);
@@ -1210,16 +1163,9 @@ describe("group aliases", () => {
       toFiltered(mockSession({ id: "a", paneCwd: "/home/user/work/api" })),
       toFiltered(mockSession({ id: "b", paneCwd: "/home/user/work/web" })),
     ];
-    const items = buildFlatItems(
-      filtered,
-      "cwd",
-      new Set(),
-      false,
-      [],
-      true,
-      0,
-      { cwd: { "/home/user/work/api": "API" } },
-    );
+    const items = buildFlatItems(filtered, "cwd", new Set(), false, [], true, {
+      cwd: { "/home/user/work/api": "API" },
+    });
     const api = headers(items).find((h) => h.groupKey === "API");
     const web = headers(items).find(
       (h) => h.groupKey === "/home/user/work/web",
@@ -1240,7 +1186,6 @@ describe("group aliases", () => {
       false,
       [],
       true,
-      0,
       { cwd: { "/srv/api": typed } },
     );
     expect(headers(items)[0]!.label).toBe(typed);
@@ -1260,7 +1205,6 @@ describe("group aliases", () => {
       false,
       ["ProjectX"],
       true,
-      0,
       aliases,
     );
     expect(

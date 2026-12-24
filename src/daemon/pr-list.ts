@@ -86,7 +86,7 @@ export interface OpenPR {
   /**
    * SHA of the PR's head commit, or null when gh did not report one.
    *
-   * For Start's checkout routing, only an exact SHA proves the destination.
+   * For the PRs & issues checkout routing, only an exact SHA proves the destination.
    * Badges can also use configured upstream identity via associatedBranchPRs.
    * Never match a PR to a checkout by branch NAME: `gh pr list --head patch-1` on `cli/cli`
    * returns 25 PRs from 25 different forks, which is the namesake trap

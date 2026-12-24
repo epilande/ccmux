@@ -493,12 +493,12 @@ describe("HelpOverlay wheel", () => {
   });
 
   it("moves the list on the first notch over a line that fills the rail", async () => {
-    // "Start from PR or issue" is 22 wide, which is exactly the content width
-    // here and one past the scrollbox's: the line a wrap to the wrong figure
-    // would leave hiding "issue".
-    const frame = await mount(26, 40);
+    // "PRs & issues in this repo" is 25 wide, which is exactly the content
+    // width here and one past the scrollbox's: the line a wrap to the wrong
+    // figure would leave hiding "repo".
+    const frame = await mount(29, 40);
     const lines = frame.split("\n");
-    const y = lines.findIndex((line) => line.includes("Start from PR"));
+    const y = lines.findIndex((line) => line.includes("PRs & issues in"));
     expect(y).toBeGreaterThanOrEqual(0);
     const [box] = findScrollBoxes(setup.renderer);
     expect(box!.scrollTop).toBe(0);

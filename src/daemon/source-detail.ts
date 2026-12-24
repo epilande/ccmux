@@ -1,5 +1,5 @@
 /**
- * One PR's or one issue's detail, for the Start view's preview: the body the
+ * One PR's or one issue's detail, for the PRs & issues view's preview: the body the
  * list does not carry, and for a PR its checks by name and its size.
  *
  * A sibling of `pr-list.ts` and `issue-list.ts`, on the same `gh` plumbing

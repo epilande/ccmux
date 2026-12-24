@@ -1,8 +1,11 @@
 import { useStatusIcon } from "../utils/useStatusIcon";
 import { GroupHeader } from "./GroupHeader";
-import type { ViewMemory } from "../actions";
+import { viewTitle, type ViewMemory } from "../actions";
+import { narrowedTotal } from "../utils/repo-facts";
+import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import type { PanelEffects } from "./WorktreesPanel";
 import { useRenderer } from "@opentui/solid";
+import { basename } from "node:path";
 import type { Component } from "solid-js";
 import {
   For,
@@ -55,7 +58,7 @@ import {
 import { Text } from "./Text";
 import { SourcePreview } from "./SourcePreview";
 
-/** Start is one filterable list across PRs and issues. Enter starts work or
+/** PRs & issues is one filterable list across PRs and issues. Enter starts work or
  * opens the checkout already holding the source. `/` gives the input the
  * keyboard; Esc clears it before returning to navigation. */
 
@@ -86,6 +89,7 @@ export interface SourcePickerOrigin {
 
 export interface SourcePickerProps {
   activeSessionId?: string | null;
+  facts?: RepoFactsResponse;
   effects: PanelEffects;
   memory?: ViewMemory;
   onRemember?: (memory: ViewMemory) => void;
@@ -104,8 +108,6 @@ export interface SourcePickerProps {
   enabled?: boolean;
   onNavigate?: (event: KeyEvent, repo: string | null) => boolean;
   onScope?: (repo: string | null) => void;
-  /** Shared App scope; standalone overlays may manage scope locally. */
-  scope?: string | null;
   onRefresh?: () => void;
   onNew?: (cwd: string) => void;
   onRestart?: (id: string) => void;
@@ -164,7 +166,7 @@ const ROW_PREFIX = 5;
  *  right-aligned age cell does not touch it. */
 const PREVIEW_GAP = 1;
 
-/** One row in both overlays and the persistent Start view. */
+/** One row in both overlays and the persistent PRs & issues view. */
 export function sourceRowHeight(_row: SourceRow, _compact = false): number {
   return 1;
 }
@@ -217,9 +219,7 @@ function isPreviewKey(event: KeyEvent): boolean {
 export const SourcePicker: Component<SourcePickerProps> = (props) => {
   const dims = useSharedTerminalDimensions();
   const renderer = useRenderer();
-  const [scope, setScope] = createSignal(
-    props.scope !== undefined ? props.scope : props.repo,
-  );
+  const [scope, setScope] = createSignal(props.repo);
   const [marks, setMarks] = createSignal(new Set<string>(props.memory?.marks));
   const [collapsed, setCollapsed] = createSignal(
     new Set<string>(props.memory?.collapsed),
@@ -373,16 +373,9 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     setWorktrees(null);
     load();
   }
-  // Same-view W/N keeps this component mounted. Only external scope is a
+  // Same-view W/N keeps this component mounted. Only the caller's filter is a
   // dependency: cursor, fetched rows and local s changes must not re-fetch.
-  createEffect(
-    on(
-      () => props.scope,
-      (next) => {
-        if (next !== undefined) rescope(next);
-      },
-    ),
-  );
+  createEffect(on(() => props.repo, rescope));
 
   /** Every repo in scope, with each source's rows and state. */
   const repos = createMemo(() =>
@@ -895,24 +888,31 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     }
   });
 
-  const title = createMemo(() => {
-    const scoped = scope();
-    const name = scoped ? scoped.split("/").filter(Boolean).pop() : null;
-    return truncateText(
-      name ? `Start work · ${name}` : "Start work",
-      contentWidth(),
-    );
-  });
-
+  /** The narrowed repo's name, or null for all repos. */
+  const scopeName = () => (scope() === null ? null : basename(scope()!));
+  /** The first GitHub failure known so far. */
+  const sourceError = () =>
+    prError() ??
+    issueError() ??
+    prs()?.errors[0]?.error ??
+    issues()?.errors[0]?.error ??
+    null;
   /**
    * What the rowless surface says. The gate above is a loading state, not an
    * absence: `emptyStateText` over it would read "No repository here".
+   *
+   * Narrowed, this is the only place a GitHub failure shows (`sourceNotice`
+   * leaves the footer to the filter), so it does not wait for the reads that
+   * are still running.
    */
-  const emptyState = createMemo(() =>
-    worktrees() === null
+  const emptyState = createMemo(() => {
+    const failure = sourceError();
+    if (scope() !== null && failure && !filter().trim())
+      return { text: `Unavailable: ${oneLine(failure)}`, fg: theme.red };
+    return worktrees() === null
       ? { text: "Loading...", fg: theme.subtext }
-      : emptyStateText(visible(), filter()),
-  );
+      : emptyStateText(visible(), filter(), scopeName());
+  });
 
   /** Embedded and not the key owner: App's footer shows through instead. */
   const footerYielded = () => !!props.embedded && props.enabled === false;
@@ -927,6 +927,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     >
       <HintLine
         view="start"
+        narrowed={scope() !== null}
         width={contentWidth()}
         sidebar={props.compact}
         note={note() ?? sourceNotice() ?? undefined}
@@ -974,12 +975,15 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       { width: age, text: cells.age, fg: theme.overlay },
     ].filter((cell) => cell.width > 0);
   };
-  const sourceNotice = () =>
-    prError() ??
-    issueError() ??
-    prs()?.errors[0]?.error ??
-    issues()?.errors[0]?.error ??
-    (prs() === null || issues() === null ? "Checking GitHub…" : null);
+  const sourceNotice = () => {
+    // With no row to draw, the body already says this, and at 40 columns the
+    // footer's `s all repos` is the only thing left naming the filter.
+    if (scope() !== null && !hasRows(visible())) return null;
+    return (
+      sourceError() ??
+      (prs() === null || issues() === null ? "Checking GitHub…" : null)
+    );
+  };
   const renderRow = (row: SourceRow) => {
     const isCursor = () => cursorKey() === row.key;
     const index = () => rows().findIndex((r) => r.key === row.key) + 1;
@@ -1090,7 +1094,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
         <Show when={!props.embedded}>
           <box width="100%" height={1} flexDirection="row">
             <Text fg={theme.text} attributes={1}>
-              {title()}
+              {viewTitle("start", scope(), contentWidth())}
             </Text>
           </box>
         </Show>
@@ -1149,6 +1153,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
               <Text fg={theme.red}>
                 {truncateText(error() ?? "", listArea())}
               </Text>
+              <Show when={scopeName()}>
+                <Text fg={theme.subtext} width={listArea()}>
+                  {`Couldn't read worktrees in ${scopeName()}`}
+                </Text>
+              </Show>
               <Text fg={theme.subtext}>R retry · q back</Text>
             </box>
           </Show>
@@ -1163,8 +1172,9 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
                   when={hasRows(visible())}
                   fallback={
                     <box paddingTop={1}>
-                      <Text fg={emptyState().fg}>
-                        {truncateText(emptyState().text, listArea())}
+                      {/* Wrapped, not cut: a failure ends in its remedy. */}
+                      <Text fg={emptyState().fg} width={listArea()}>
+                        {emptyState().text}
                       </Text>
                     </box>
                   }
@@ -1189,6 +1199,12 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
                           <GroupHeader
                             label={repo.repoName}
                             count={repo.prs.length + repo.issues.length}
+                            total={narrowedTotal(
+                              props.facts?.repos,
+                              "start",
+                              scope(),
+                              repo.prs.length + repo.issues.length,
+                            )}
                             width={listWidth()}
                             // Rows here have no right padding, so neither does
                             // the header: its rule ends where they do.

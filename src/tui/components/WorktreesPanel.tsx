@@ -5,6 +5,7 @@ import {
   branchPRs,
   badgeColor,
   factsText,
+  narrowedTotal,
 } from "../utils/repo-facts";
 import type { EnrichedSession } from "../../types";
 import {
@@ -13,7 +14,7 @@ import {
   type WorktreePreviewTarget,
 } from "./WorktreePreview";
 import { getAgentDisplayName } from "../../lib/agents";
-import type { ViewMemory } from "../actions";
+import { viewTitle, type ViewMemory } from "../actions";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import type { Component } from "solid-js";
 
@@ -135,8 +136,6 @@ interface WorktreesPanelProps {
   enabled?: boolean;
   onNavigate?: (event: KeyEvent, repo: string | null) => boolean;
   onScope?: (repo: string | null) => void;
-  /** Shared App scope; standalone overlays may manage scope locally. */
-  scope?: string | null;
   onRefresh?: () => void;
   onModalChange?: (active: boolean) => void;
   onNew?: (cwd: string) => void;
@@ -772,9 +771,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   const [scanError, setScanError] = createSignal<string | null>(null);
   const scanState = (): ScanState =>
     scan() ? "done" : scanError() ? "failed" : "pending";
-  const [scope, setScope] = createSignal(
-    props.scope !== undefined ? props.scope : props.repo,
-  );
+  const [scope, setScope] = createSignal(props.repo);
   const [cursor, setCursor] = createSignal<string | null>(
     props.initialCursor ?? props.memory?.cursor ?? null,
   );
@@ -985,16 +982,9 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     setMarks(new Set<string>());
     load();
   }
-  // Same-view W/N keeps this component mounted. Only external scope is a
+  // Same-view W/N keeps this component mounted. Only the caller's filter is a
   // dependency: cursor, fetched rows and local s changes must not re-fetch.
-  createEffect(
-    on(
-      () => props.scope,
-      (next) => {
-        if (next !== undefined) rescope(next);
-      },
-    ),
-  );
+  createEffect(on(() => props.repo, rescope));
   function move(delta: number) {
     const live = items();
     const index = live.findIndex((r) => r.key === cursor());
@@ -1612,7 +1602,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       >
         <Show when={!props.embedded}>
           <Text fg={theme.text}>
-            <b>Worktrees</b>
+            <b>{viewTitle("worktrees", scope(), width())}</b>
           </Text>
         </Show>
         <box
@@ -1622,6 +1612,17 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         >
           <Show when={phase() === "loading"}>
             <Text fg={theme.overlay}>Reading worktrees…</Text>
+          </Show>
+          {/* The cause is the footer's note, which at 40 columns leaves no
+              room there for the filter; the strip has none either. A row
+              down, because App's "Daemon offline" line can paint over the
+              first one. */}
+          <Show when={phase() === "error" && scope()}>
+            <box paddingTop={1}>
+              <Text fg={theme.subtext} width={listWidth()}>
+                {`${removal() === "error" ? "Removal failed" : "Couldn't read worktrees"} in ${basename(scope()!)}`}
+              </Text>
+            </box>
           </Show>
           <Show when={phase() === "running"}>
             <Text fg={theme.yellow}>Removing worktrees…</Text>
@@ -1686,6 +1687,12 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                       <GroupHeader
                         label={item.repoName}
                         count={item.rows.length}
+                        total={narrowedTotal(
+                          props.facts?.repos,
+                          "worktrees",
+                          scope(),
+                          item.rows.length,
+                        )}
                         width={headerWidth()}
                         flushRight
                         sharedBranch={groupBranch(item.repoRoot)}
@@ -1744,6 +1751,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           fallback={
             <HintLine
               view="worktrees"
+              narrowed={scope() !== null}
               width={width()}
               sidebar={props.compact}
               note={footerNote()}
@@ -1761,6 +1769,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                 fallback={
                   <HintLine
                     view="worktrees"
+                    narrowed={scope() !== null}
                     width={width()}
                     note={footerNote()}
                     noteColor={

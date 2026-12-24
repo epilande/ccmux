@@ -90,7 +90,7 @@ export interface PinnedFocus {
 
 /**
  * Preview focus. Scroll is a preview with nothing to type into (a header,
- * a paneless row, or the Worktrees and Start panels). Bound forwards keys
+ * a paneless row, or the Worktrees and PRs & issues panels). Bound forwards keys
  * to its pane; Suspended (a reconnect left the row out) and Lost (removed,
  * or another pane or process holds the row) swallow them.
  */
@@ -267,21 +267,21 @@ export interface SourcesReturn {
 /**
  * Build the marker a source-picker Enter hands to the dialog.
  *
- * Reads the PICKER's scope and origin, never the row's: reopening scoped to
+ * Takes the PICKER's scope and origin, never the row's: reopening scoped to
  * the row would silently narrow an all-repos picker, and the origin cannot be
  * rebuilt from a row at all — the panel it names is gone by the time a cancel
  * runs. Paired with {@link sourcesReopenOptions} rather than inlined at both
  * ends, which sit three handlers apart.
  */
 export function sourcesReturnMarker(
-  picker: { repo: string | null; origin: SourcePickerOrigin | null } | null,
+  picker: { repo: string | null; origin: SourcePickerOrigin | null },
   target: { cursor: string; filter: string },
 ): SourcesReturn {
   return {
-    repo: picker?.repo ?? null,
+    repo: picker.repo,
     cursor: target.cursor,
     filter: target.filter,
-    origin: picker?.origin ?? null,
+    origin: picker.origin,
   };
 }
 
@@ -563,9 +563,9 @@ interface TUIState {
     };
   } | null;
   /**
-   * The repo the CURRENT view is narrowed to, or null for all repos. It is
-   * the view's own: `W`/`N` narrow only the view they open (see
-   * `baseScope`), and `s` changes it for every view.
+   * The one repo filter, or null for all repos. Worktrees and PRs & issues
+   * share it; Sessions always lists every repo, so it is null whenever
+   * neither of those is open (`closeView` clears it).
    */
   scope: string | null;
   markedSessions: Set<string>;
@@ -580,9 +580,7 @@ interface TUIState {
    */
   markRange: { anchorId: string; baseMarks: Set<string> } | null;
   /**
-   * The Worktrees panel, or null when closed. `repo` is the scope it was
-   * opened on (one main checkout, or null for all repos); the panel follows
-   * the shared `scope` from there, which its own `s` changes in place.
+   * The Worktrees panel, or null when closed. It is narrowed by `scope`.
    * Everything else the panel needs — the rows, the selection, the run log —
    * is local to the component: it is fetched on open and discarded on close,
    * so it would only be stale state for the rest of the picker's life.
@@ -596,14 +594,13 @@ interface TUIState {
    * panel comes back narrowed or widened exactly as the user left it.
    */
   worktrees: {
-    repo: string | null;
     initialCursor: string | null;
     isReturn: boolean;
   } | null;
   /**
    * The source picker, or null when closed (issue #151).
    *
-   * `repo` scopes it exactly as the panel's does, and everything the picker
+   * `scope` narrows it exactly as it does the panel, and everything the picker
    * fetches is local to the component for the same reason. What travels
    * through the store is only what a REOPEN needs: `initialCursor` and
    * `initialFilter` put the user back where they were after a cancelled
@@ -612,7 +609,6 @@ interface TUIState {
    * user on the session list two surfaces away.
    */
   sourcePicker: {
-    repo: string | null;
     initialCursor: string | null;
     initialFilter: string;
     origin: SourcePickerOrigin | null;
@@ -1118,21 +1114,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   /** The current grouping's key for `session`, renames applied. */
   const sessionGroupKey = (session: EnrichedSession): string =>
     groupKeyOf(session, state.groupBy, groupAliases());
-  /**
-   * The scope to return to, set while the current view was opened by a
-   * `W`/`N` jump (or a return to one) narrowed to a repo other than the
-   * user's own scope. Null means no jump is in effect, which is always the
-   * case on Sessions: leaving the narrowed view restores this.
-   */
-  const [jumpBase, setJumpBase] = createSignal<{ scope: string | null } | null>(
-    null,
-  );
-  /** The scope the user chose with `s`: what every view uses unless a jump
-   *  narrowed the current one. Sessions always shows this one. */
-  const baseScope = (): string | null => {
-    const jump = jumpBase();
-    return jump ? jump.scope : state.scope;
-  };
 
   // Debounced persistence for UI state (avoids disk writes on every keypress)
   const persistStateFn = options.onPersistState ?? setUIState;
@@ -1513,14 +1494,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
 
   // Derived: status-filtered sessions (hide idle toggle, keeps unread/read visible)
   const statusFilteredSessions = trackedMemo("statusFilteredSessions", () => {
-    const all = sortedSessions();
-    // The BASE scope, not the current view's: a `W`/`N` jump narrows the
-    // view it opened, and the session list it will return to (and the
-    // strip's count of it) must not narrow with it.
-    const scope = baseScope();
-    const sorted = scope
-      ? all.filter((s) => (s.mainRepoRoot ?? s.worktreeRoot) === scope)
-      : all;
+    const sorted = sortedSessions();
     if (!state.hideIdle) return sorted;
     const filtered = sorted.filter(
       (s) => s.status !== "idle" || s.attentionState !== null,
@@ -1767,19 +1741,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     return rows;
   });
 
-  /**
-   * Waiting sessions the scope hides. The band says how many, so narrowing
-   * to one repo can never quietly hide a session that needs the user.
-   */
-  const outOfScopeWaiting = trackedMemo("outOfScopeWaiting", () => {
-    const scope = baseScope();
-    if (!scope) return 0;
-    return sortedSessions().filter(
-      (s) =>
-        s.status === "waiting" && (s.mainRepoRoot ?? s.worktreeRoot) !== scope,
-    ).length;
-  });
-
   let previousSessionItems = new Map<
     string,
     Extract<FlatItem, { type: "session" }>
@@ -1798,7 +1759,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       isSearching,
       pinnedGroups(),
       attentionBand,
-      outOfScopeWaiting(),
       groupAliases(),
     );
     const nextSessionItems = new Map<
@@ -1823,7 +1783,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           prev.count === item.count &&
           prev.collapsed === item.collapsed &&
           prev.repoRoot === item.repoRoot &&
-          prev.hiddenWaiting === item.hiddenWaiting &&
           (prevKeys === item.rawKeys ||
             (prevKeys?.length === item.rawKeys?.length &&
               prevKeys!.every((k, i) => k === item.rawKeys![i]))) &&
@@ -1883,15 +1842,11 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       if (idx !== -1) return idx;
     }
 
-    // Fall back to the first item, except past a needs-attention band with
-    // someone in it: Enter does nothing on that header, and the point of
-    // opening the picker is to reach whoever is waiting.
-    const [first, second] = items;
-    if (
-      first?.type === "header" &&
-      first.groupKey === NEEDS_YOU_GROUP_KEY &&
-      second?.type === "session"
-    )
+    // Fall back to the first item, except past the needs-attention header
+    // (drawn only with someone under it): Enter does nothing on it, and the
+    // point of opening the picker is to reach whoever is waiting.
+    const [first] = items;
+    if (first?.type === "header" && first.groupKey === NEEDS_YOU_GROUP_KEY)
       return 1;
     return items.length > 0 ? 0 : -1;
   });
@@ -1997,8 +1952,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
 
   /**
    * The marked rows `x` and `r` act on, in list order: marks on rows the
-   * scope, search or hide-idle filter out are kept but not acted on, the
-   * same rows the "N marked" cue counts.
+   * search or hide-idle filter out are kept but not acted on, the same rows
+   * the "N marked" cue counts.
    */
   const markedTargets = createMemo((): EnrichedSession[] =>
     filteredSessions()
@@ -2340,48 +2295,13 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   }
 
   /**
-   * Open a view on `repo`. A repo other than the base scope is a jump: it
-   * narrows this view only, and the base is remembered for the way back.
-   * Opening on the base itself ends any jump (`h`/`l` open the next view
-   * this way, which is how leaving a narrowed view restores the base).
+   * Close Worktrees or PRs & issues. The filter ends with the last of them,
+   * cleared AFTER the view so the panel is unmounted by then: a mounted one
+   * follows the filter, and would re-read every repo on its way out.
    */
-  function openScoped(repo: string | null) {
-    const base = baseScope();
-    setJumpBase(repo === base ? null : { scope: base });
-    changeScope(repo);
-  }
-
-  /** Back on Sessions (no other view open): a jump ends with its view. */
-  function restoreBaseOnSessions() {
-    if (state.worktrees || state.sourcePicker) return;
-    const jump = jumpBase();
-    if (!jump) return;
-    setJumpBase(null);
-    changeScope(jump.scope);
-  }
-
-  function changeScope(repo: string | null) {
-    if (repo === state.scope) return;
-    batch(() => {
-      setState("scope", repo);
-      if (
-        state.selectedSessionId &&
-        !filteredSessions().some(
-          (s) => s.session.id === state.selectedSessionId,
-        )
-      ) {
-        setState("selectedSessionId", null);
-      }
-      const header = selectedHeaderKey();
-      if (
-        header &&
-        !flatItems().some(
-          (item) => item.type === "header" && item.groupKey === header,
-        )
-      ) {
-        setSelectedHeaderKey(null);
-      }
-    });
+  function closeView(view: "worktrees" | "sourcePicker") {
+    setState(view, null);
+    if (!state.worktrees && !state.sourcePicker) setState("scope", null);
   }
 
   /**
@@ -3383,7 +3303,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         setFocus({ kind: "scroll" });
     },
 
-    /** Tab in a Worktrees or Start preview: nothing to type into. */
+    /** Tab in a Worktrees or PRs & issues preview: nothing to type into. */
     enterScrollFocus() {
       setFocus({ kind: "scroll" });
     },
@@ -3457,12 +3377,10 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       setState("showHelp", false);
     },
 
-    /** An explicit scope change (`s`): it becomes the scope for every view,
-     *  so it also ends any jump that had narrowed the current one. */
+    /** Change the repo filter from inside a view that has one (`s`). */
     setScope(repo: string | null) {
-      setJumpBase(null);
-      changeScope(repo);
-      if (state.sourcePicker) setState("sourcePicker", "repo", repo);
+      if (!state.worktrees && !state.sourcePicker) return;
+      setState("scope", repo);
     },
     markSessions(ids: string[], clear = false) {
       setState("markedSessions", (prev) => {
@@ -3509,18 +3427,16 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         isReturn?: boolean;
       } = {},
     ) {
-      openScoped(repo);
       setState("sourcePicker", null);
+      setState("scope", repo);
       setState("worktrees", {
-        repo,
         initialCursor: opts.initialCursor ?? null,
         isReturn: opts.isReturn === true,
       });
     },
 
     hideWorktrees() {
-      setState("worktrees", null);
-      restoreBaseOnSessions();
+      closeView("worktrees");
     },
 
     showSourcePicker(
@@ -3531,10 +3447,9 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         origin?: SourcePickerOrigin | null;
       } = {},
     ) {
-      openScoped(repo);
       setState("worktrees", null);
+      setState("scope", repo);
       setState("sourcePicker", {
-        repo,
         initialCursor: opts.initialCursor ?? null,
         initialFilter: opts.initialFilter ?? "",
         origin: opts.origin ?? null,
@@ -3542,8 +3457,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     },
 
     hideSourcePicker() {
-      setState("sourcePicker", null);
-      restoreBaseOnSessions();
+      closeView("sourcePicker");
     },
 
     resizePreview(delta: number) {
@@ -4042,7 +3956,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
 
     /**
      * Put the cursor on session `id`, but only onto a row the list draws. A
-     * session the scope, `f` or a search hides is left alone, and so is the
+     * session `f` or a search hides is left alone, and so is the
      * selection: a cursor on a row nobody can see splits the highlight (which
      * falls back to the first row) from the preview and the `x`/`r` targets
      * (which read the selected id directly). One hidden only by a collapsed
@@ -4140,7 +4054,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
 
   return {
     state,
-    baseScope,
     sortedSessions,
     filteredSessions,
     flatItems,

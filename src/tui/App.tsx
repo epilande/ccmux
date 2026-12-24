@@ -912,7 +912,13 @@ export function App(props: AppProps) {
     cursor: string;
     filter: string;
   }) {
-    return sourcesReturnMarker(store.state.sourcePicker, target);
+    return sourcesReturnMarker(
+      {
+        repo: store.state.scope,
+        origin: store.state.sourcePicker?.origin ?? null,
+      },
+      target,
+    );
   }
 
   function spawnFromSourcePR(target: {
@@ -923,7 +929,7 @@ export function App(props: AppProps) {
     filter: string;
   }) {
     const marker = sourcesReturn(target);
-    // Start stays up behind the dialog, dimmed, until a session starts.
+    // PRs & issues stays up behind the dialog, dimmed, until a session starts.
     openNewSession({
       cwd: target.repoRoot,
       pr: {
@@ -953,7 +959,7 @@ export function App(props: AppProps) {
     filter: string;
   }) {
     const marker = sourcesReturn(target);
-    // Start stays up behind the dialog, dimmed, until a session starts.
+    // PRs & issues stays up behind the dialog, dimmed, until a session starts.
     openNewSession({
       cwd: target.repoRoot,
       issue: {
@@ -1218,10 +1224,10 @@ export function App(props: AppProps) {
    * notice, the palette, or the new-session, Copy or handoff dialog. Each one
    * is answered ahead of the views in the keyboard handler, so nothing under
    * it may act either: not a row click (`modalOverlayOpen`), not a Worktrees
-   * or Start body (`panelOwnsKeys`), and not a view switch from the strip
+   * or PRs & issues body (`panelOwnsKeys`), and not a view switch from the strip
    * (`switchMainView`). One predicate, because three hand-kept lists drifted:
-   * the handoff dialog was missing from two, so a strip click swapped Start
-   * in under it, and Start's `n` opened a new-session dialog whose Enter the
+   * the handoff dialog was missing from two, so a strip click swapped PRs & issues
+   * in under it, and the PRs & issues `n` opened a new-session dialog whose Enter the
    * handoff, answered first, took as its own.
    */
   function dialogOwnsInput(): boolean {
@@ -1559,7 +1565,7 @@ export function App(props: AppProps) {
       : store.state.sourcePicker
         ? "start"
         : "sessions";
-  /** Whether a Worktrees or Start body owns the keyboard: not while a dialog
+  /** Whether a Worktrees or PRs & issues body owns the keyboard: not while a dialog
    *  owns input (`dialogOwnsInput`), a handoff is aiming or the session
    *  search is typing, and not while its preview is focused (App scrolls
    *  that). A disabled body also yields its footer to App's, which shows the
@@ -1609,9 +1615,9 @@ export function App(props: AppProps) {
     // And a `V` range: the panels answer keys ahead of the Esc that ends
     // it, and the list it ranges over is not on screen.
     store.actions.endMarkRange();
-    // The base scope: a `W`/`N` jump narrowed only the view it opened, and
-    // leaving it for another view ends the jump.
-    const scope = store.baseScope();
+    // Null from Sessions, so the view opens on every repo; between the other
+    // two the filter carries over.
+    const scope = store.state.scope;
     if (next === "worktrees") store.actions.showWorktrees(scope);
     else if (next === "start") store.actions.showSourcePicker(scope);
     else {
@@ -1619,13 +1625,23 @@ export function App(props: AppProps) {
       store.actions.hideSourcePicker();
     }
   }
+  /** `W`, `N` and the group menu's Worktrees: open the view on `repo`, or on
+   *  every repo, saying so, when there is none to narrow to. The message has
+   *  to hold for every such row: a plain folder, a synthetic header, a bare
+   *  repo's worktree, an empty list. */
+  function openOnRepo(next: "worktrees" | "start", repo: string | null) {
+    if (next === "worktrees") store.actions.showWorktrees(repo);
+    else store.actions.showSourcePicker(repo);
+    if (!repo)
+      store.actions.showToast("No repo selected, showing all", 3_000);
+  }
   function refreshAll() {
     void repoFacts.refresh(true);
     sseClient?.disconnect();
     sseClient?.connect();
   }
   /**
-   * The preview keys, for the Worktrees and Start views (Sessions has its
+   * The preview keys, for the Worktrees and PRs & issues views (Sessions has its
    * own cases in the main switch): `P` toggles, `Alt+H/L` resizes, `Ctrl+D/U`
    * pages and `Tab` focuses, the same keys meaning the same things in every
    * view. The panels hand them here through `onNavigate` before their own
@@ -1658,7 +1674,7 @@ export function App(props: AppProps) {
     return false;
   }
   /**
-   * A focused Worktrees or Start preview: it has nothing to type into, so
+   * A focused Worktrees or PRs & issues preview: it has nothing to type into, so
    * focus is a scroll mode. Every key stops here, since the panel under it
    * is disabled while focused (`panelOwnsKeys`).
    */
@@ -1697,11 +1713,11 @@ export function App(props: AppProps) {
           store.actions.hideWorktrees();
           store.actions.hideSourcePicker();
         } else if (view() === "worktrees")
-          store.actions.showSourcePicker(store.baseScope());
-        else store.actions.showWorktrees(store.baseScope());
+          store.actions.showSourcePicker(store.state.scope);
+        else store.actions.showWorktrees(store.state.scope);
       } else switchMainView(nextView(view(), key === "h" ? -1 : 1));
-    } else if (action?.id === "worktrees") store.actions.showWorktrees(repo);
-    else if (action?.id === "start") store.actions.showSourcePicker(repo);
+    } else if (action?.id === "worktrees") openOnRepo("worktrees", repo);
+    else if (action?.id === "start") openOnRepo("start", repo);
     else if (action?.id === "help") store.actions.toggleHelp();
     else if (action?.id === "palette" && !props.sidebar)
       store.actions.openPalette();
@@ -1864,16 +1880,22 @@ export function App(props: AppProps) {
     }
   }
 
-  function selectedRepoRoot(): string | null {
+  /** `W` and `N` on the session list: the view on the selected row's repo. */
+  function openOnSelection(next: "worktrees" | "start") {
     // A synthetic header (the `needs attention` band, the flat list's `sessions`
     // header) spans repositories, so its first member's repo would be an
-    // arbitrary pick: `s`, `W` and `N` from one stay global.
+    // arbitrary pick.
     const header = store.selectedGroupHeader();
-    if (header && isSyntheticGroupKey(header.groupKey)) return null;
-    return (
+    if (header && isSyntheticGroupKey(header.groupKey)) {
+      openOnRepo(next, null);
+      return;
+    }
+    openOnRepo(
+      next,
       store.selectedSession()?.mainRepoRoot ??
-      store.selectedGroupSessions().find((s) => s.mainRepoRoot)?.mainRepoRoot ??
-      null
+        store.selectedGroupSessions().find((s) => s.mainRepoRoot)
+          ?.mainRepoRoot ??
+        null,
     );
   }
 
@@ -1901,7 +1923,7 @@ export function App(props: AppProps) {
       header.members
         .map((member) => member.session)
         .find((session) => session.mainRepoRoot)?.mainRepoRoot ?? null;
-    store.actions.showWorktrees(repo);
+    openOnRepo("worktrees", repo);
   }
 
   function groupContextMenuToggleCollapse() {
@@ -3419,7 +3441,7 @@ export function App(props: AppProps) {
     if (!session) return;
     setPendingSpawn(null);
     // Only onto a row the list shows (expanding its group if collapsed); a
-    // session the scope, `f` or a search hides leaves the selection alone.
+    // session `f` or a search hides leaves the selection alone.
     store.actions.revealSession(session.id);
   });
 
@@ -3637,8 +3659,8 @@ export function App(props: AppProps) {
     }
 
     // A session started: the board is the session list now (ending any
-    // Worktrees/Start view the dialog was opened over, and with it any jump
-    // scope), with the cursor going to the new row as soon as it arrives.
+    // Worktrees/PRs & issues view the dialog was opened over, and with it the repo
+    // filter), with the cursor going to the new row as soon as it arrives.
     store.actions.hideWorktrees();
     store.actions.hideSourcePicker();
     if (landed.paneId) selectWhenArrives(landed.paneId);
@@ -4333,7 +4355,7 @@ export function App(props: AppProps) {
 
     // The palette owns the keyboard while open. Only the keys that move,
     // run and close are taken here; text keys are left undefaulted for its
-    // `<input>`, the way Start's filter is (and the panels, disabled while
+    // `<input>`, the way the PRs & issues filter is (and the panels, disabled while
     // it is up, ignore them).
     if (store.state.palette?.rename) {
       // The rename prompt: Enter commits, Esc cancels, and every other key
@@ -4535,7 +4557,7 @@ export function App(props: AppProps) {
     // Esc end it (Esc instead of quitting the picker); any other key that
     // is not a cursor move ends it and then means what it always means.
     // Either way the marks it made stay. Ending it here, ahead of every
-    // other key, is what keeps a filter, a scope, a search or a view
+    // other key, is what keeps a filter, a search or a view
     // change from reshaping the list under a range the next `j` would
     // rewrite.
     if (store.state.markRange) {
@@ -4612,7 +4634,7 @@ export function App(props: AppProps) {
           // Both spellings are matched for the reason `W`/`w` and `D`/`d`
           // are: terminals disagree about whether a shifted letter arrives
           // as `"N"` or as `"n"` with `shift` set.
-          store.actions.showSourcePicker(selectedRepoRoot());
+          openOnSelection("start");
         } else {
           openNewSession(newSessionContext(store.selectedFlatItem()));
         }
@@ -4655,11 +4677,6 @@ export function App(props: AppProps) {
       case "a":
       case "A":
         store.actions.markAllSessions(key === "A" || event.shift);
-        event.preventDefault();
-        break;
-
-      case "s":
-        store.actions.setScope(store.state.scope ? null : selectedRepoRoot());
         event.preventDefault();
         break;
 
@@ -4716,7 +4733,7 @@ export function App(props: AppProps) {
         // Scoped to the selected row's repo when there is one, so `W` on a
         // group behaves like the group menu's item; global otherwise. The
         // panel's own `s` widens from there.
-        store.actions.showWorktrees(selectedRepoRoot());
+        openOnSelection("worktrees");
         event.preventDefault();
         break;
 
@@ -4977,10 +4994,8 @@ export function App(props: AppProps) {
             <ViewStrip
               view={view()}
               scope={store.state.scope}
-              baseScope={store.baseScope()}
               sessions={store.filteredSessions().length}
               total={
-                store.baseScope() ||
                 store.state.hideIdle ||
                 (store.state.searchMode && store.state.searchQuery)
                   ? store.sortedSessions().length
@@ -5001,13 +5016,11 @@ export function App(props: AppProps) {
           <Header
             sessionCount={store.filteredSessions().length}
             totalCount={
-              store.baseScope() ||
               store.state.hideIdle ||
               (store.state.searchMode && store.state.searchQuery)
                 ? store.sortedSessions().length
                 : undefined
             }
-            scope={store.state.scope}
             hideIdle={store.state.hideIdle}
             connectionState={store.state.connectionState}
             daemonDegraded={store.state.daemonHealth.degraded}
@@ -5193,7 +5206,6 @@ export function App(props: AppProps) {
           {(panel: () => NonNullable<typeof store.state.worktrees>) => (
             <WorktreesPanel
               onModalChange={setWorktreeModal}
-              scope={store.state.scope}
               activeSessionId={store.state.activeSessionId}
               facts={repoFacts.data()}
               showPreview={!props.sidebar && store.state.showPreview}
@@ -5235,7 +5247,7 @@ export function App(props: AppProps) {
                     "Sessions in these worktrees",
                   );
               }}
-              repo={panel().repo}
+              repo={store.state.scope}
               cwd={pickerCwd()}
               compact={props.sidebar}
               iconStyle={store.state.iconStyle}
@@ -5257,7 +5269,7 @@ export function App(props: AppProps) {
         <Show when={store.state.sourcePicker}>
           {(picker: () => NonNullable<typeof store.state.sourcePicker>) => (
             <SourcePicker
-              scope={store.state.scope}
+              facts={repoFacts.data()}
               activeSessionId={store.state.activeSessionId}
               effects={liveEffects}
               showPreview={!props.sidebar && store.state.showPreview}
@@ -5283,7 +5295,7 @@ export function App(props: AppProps) {
                   cursor: sourceMemory?.cursor ?? "",
                   filter: sourceMemory?.filter ?? "",
                 });
-                // Start stays up behind the dialog, dimmed.
+                // PRs & issues stays up behind the dialog, dimmed.
                 openNewSession({ cwd, returnToSources: marker });
               }}
               onRestart={(id) => store.actions.showConfirmDialog(id, "restart")}
@@ -5310,7 +5322,7 @@ export function App(props: AppProps) {
                       })
               }
               dimmed={store.state.newSession !== null}
-              repo={picker().repo}
+              repo={store.state.scope}
               cwd={pickerCwd()}
               compact={props.sidebar}
               iconStyle={store.state.iconStyle}
