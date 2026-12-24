@@ -60,7 +60,7 @@ interface GroupHeaderProps {
 }
 
 /** Longer than any terminal is wide; the rule's box clips it to fit. */
-const RULE_LENGTH = 1000;
+export const RULE_LENGTH = 1000;
 
 function staticDots(
   summary: StatusSummary,

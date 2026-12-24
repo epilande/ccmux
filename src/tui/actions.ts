@@ -145,10 +145,31 @@ export const ACTIONS = [
   {
     id: "markAll",
     key: "a / A",
-    desc: "Mark all / clear marks",
+    // Marks in Worktrees feed only removal, so there `a` marks what can go.
+    desc: {
+      sessions: "Mark all / clear marks",
+      worktrees: "Mark removable / clear",
+      start: "Mark all / clear marks",
+    },
     section: "Actions",
+    // Offered only while a removable row is listed (`footerHints`). It ties
+    // with `/`, `n` and `r`, and ties drop from the right, so it outlives
+    // `n` and `r` and goes before `/`.
+    hint: {
+      key: "a",
+      verb: "mark removable",
+      rank: 4,
+      only: ["worktrees"] as readonly View[],
+    },
     palette: [
-      { label: "Mark all", keys: "a" },
+      {
+        label: {
+          sessions: "Mark all",
+          worktrees: "Mark removable",
+          start: "Mark all",
+        },
+        keys: "a",
+      },
       { label: "Clear marks", keys: "A" },
     ],
   },
@@ -426,7 +447,8 @@ export const ACTIONS = [
 ] as const satisfies readonly {
   id: string;
   key: string;
-  desc: string;
+  /** What help says. By view only where the key does something different. */
+  desc: string | Readonly<Record<View, string>>;
   section: string;
   views?: readonly View[];
   hint?: FooterHint;
@@ -529,12 +551,13 @@ export function helpGroups(
     if (sidebar && action.id === "palette") continue;
     if (!reviewable && action.id === "review") continue;
     // Esc is inert in the sidebar's session list, so only q is offered there.
-    add(
-      action.section,
-      sidebar && view === "sessions" && action.id === "back"
-        ? { key: "q", desc: action.desc }
-        : action,
-    );
+    add(action.section, {
+      key:
+        sidebar && view === "sessions" && action.id === "back"
+          ? "q"
+          : action.key,
+      desc: typeof action.desc === "string" ? action.desc : action.desc[view],
+    });
   }
   if (!sidebar)
     for (const command of PALETTE_ONLY)

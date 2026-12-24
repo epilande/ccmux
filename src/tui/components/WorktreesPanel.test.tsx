@@ -510,13 +510,12 @@ describe("Worktrees view", () => {
     expect(h.copies).toEqual([row().path]);
     expect(await h.frame()).toContain("PR #68 merged");
   });
-  it("uses one line, the shared prefix, and no removable divider or PR tab", async () => {
+  it("uses one line, the shared prefix, and no PR tab", async () => {
     const h = await mount({ cursor: row().path });
     const frame = await h.frame();
     expect(frame).toContain(" 2   alpha+");
     expect(frame).toContain("⌂ main checkout");
     expect(frame).not.toContain("Pull Requests");
-    expect(frame).not.toContain("removable ·");
     expect(
       frame
         .split("\n")
@@ -671,9 +670,9 @@ it("reserves the bar for the active session while the cursor can move elsewhere"
     rows: [row({ sessions: [session()] }), mainRow()],
     activeSessionId: "s1",
   });
-  expect(await h.frame()).toContain("▎1 ● alpha");
-  h.keys.pressKey("j");
-  expect(await h.frame()).toContain("▎1 ● alpha");
+  expect(await h.frame()).toContain("▎2 ● alpha");
+  h.keys.pressKey("k");
+  expect(await h.frame()).toContain("▎2 ● alpha");
   h.keys.pressKey("y");
   expect(h.copies).toEqual(["/repo"]);
 });
@@ -2259,4 +2258,351 @@ describe("Worktrees search", () => {
     expect(await h.frame()).toContain('Nothing matches "#42x"');
     expect(h.posts).toEqual([]);
   });
+});
+
+describe("removable group", () => {
+  const at = (name: string, repo = "/repo") => `${repo}/wt/${name}`;
+  const wt = (name: string, over: Partial<WorktreeRow> = {}) =>
+    row({ path: at(name), name, branch: `feat/${name}`, ...over });
+  const other = (name: string, over: Partial<WorktreeRow> = {}) =>
+    wt(name, {
+      path: at(name, "/other"),
+      repoRoot: "/other",
+      repoName: "other",
+      ...over,
+    });
+  const gone = (path: string) =>
+    candidate({
+      path,
+      name: path.split("/").at(-1)!,
+      reason: "upstream-gone",
+      detail: "upstream gone",
+    });
+  /** Git's order, with what can go scattered through it. */
+  const rows = () => [
+    mainRow(),
+    wt("alpha"),
+    wt("bravo"),
+    wt("charlie"),
+    wt("delta"),
+  ];
+  const removable = [at("alpha"), at("charlie")];
+  const scanOf = (paths: string[]): ScanResponse => ({
+    candidates: paths.map(gone),
+    skipped: [],
+  });
+  const PLAIN = ["main", "alpha", "bravo", "charlie", "delta"];
+  const GROUPED = [
+    "main",
+    "bravo",
+    "delta",
+    "removable (2)",
+    "alpha",
+    "charlie",
+  ];
+  /** The rows and labels on screen, top to bottom. */
+  const listed = (frame: string) =>
+    frame.split("\n").flatMap((line) => {
+      const label = /─ (removable \(\d+\)) ─/.exec(line);
+      const name = /(⌂ main)|([a-z]+)\+/.exec(line);
+      return label ? [label[1]!] : name ? [name[2] ?? "main"] : [];
+    });
+  const lineOf = (frame: string, text: string) =>
+    frame.split("\n").findIndex((line) => line.includes(text));
+  /** A mount whose scan is held until `answer`. Each read replaces it. */
+  const held = async (opts: Parameters<typeof mount>[0] = {}) => {
+    let settle!: { done: (s: ScanResponse) => void; fail: (e: Error) => void };
+    const h = await mount({
+      rows: rows(),
+      scan: () =>
+        new Promise<ScanResponse>((done, fail) => {
+          settle = { done, fail };
+        }),
+      ...opts,
+    });
+    return {
+      ...h,
+      answer: async (paths: string[] = removable) => {
+        settle.done(scanOf(paths));
+        await h.frame();
+        return h.frame();
+      },
+      fail: async () => {
+        settle.fail(new Error("offline"));
+        await h.frame();
+        return h.frame();
+      },
+    };
+  };
+
+  it("collects each repo's removable rows below the rest, and only once the scan answers", async () => {
+    const h = await held({
+      rows: undefined,
+      list: async () =>
+        listResponse([
+          ...rows(),
+          other("main checkout", {
+            path: "/other",
+            branch: "main",
+            isMain: true,
+          }),
+          other("echo"),
+        ]),
+    });
+    expect(listed(await h.frame())).toEqual(["main", "echo", ...PLAIN]);
+    const frame = await h.answer();
+    expect(listed(frame)).toEqual(["main", "echo", ...GROUPED]);
+    // The numbers follow the rows, past the label.
+    expect(frame).toContain(" 5   delta+");
+    expect(frame).toContain(" 6   alpha+");
+    for (const name of ["alpha+", "charlie+"])
+      expect(frame.split("\n")[lineOf(frame, name)]).toContain("branch gone");
+  });
+
+  it("holds exactly the rows a marks", async () => {
+    const h = await held();
+    await h.answer();
+    h.keys.pressKey("a");
+    const frame = await h.frame();
+    const label = lineOf(frame, "removable (2)");
+    const marked = frame
+      .split("\n")
+      .flatMap((line, i) => (line.includes("✓") ? [i] : []));
+    expect(marked).toEqual([label + 1, label + 2]);
+    expect(h.memory()?.marks).toEqual(removable);
+  });
+
+  it("shows an answer that is not a list as a failed read", async () => {
+    const h = await mount({
+      width: 160,
+      embedded: true,
+      list: async () => Response.json({}),
+    });
+    await h.frame();
+    expect(await h.frame()).toContain("TypeError");
+    h.keys.pressKey("x");
+    expect(await h.frame()).not.toContain("Remove worktrees?");
+  });
+
+  it("keeps the plain list when the scan fails", async () => {
+    const h = await held();
+    const frame = await h.fail();
+    expect(listed(frame)).toEqual(PLAIN);
+    expect(frame).not.toContain("a mark removable");
+  });
+
+  it("goes back to the plain list on a refresh until the new scan answers", async () => {
+    const h = await held({ cursor: at("charlie") });
+    await h.answer();
+    h.keys.pressKey(" ");
+    h.keys.pressKey("R");
+    expect(listed(await h.frame())).toEqual(PLAIN);
+    // Not removable while unclassified, whatever the last scan said.
+    h.keys.pressKey("x");
+    expect(await h.frame()).not.toContain("Remove worktrees?");
+    expect(listed(await h.answer([at("bravo")]))).toEqual([
+      "main",
+      "alpha",
+      "charlie",
+      "delta",
+      "removable (1)",
+      "bravo",
+    ]);
+    expect(h.memory()?.cursor).toBe(at("charlie"));
+    expect(h.memory()?.marks).toEqual([at("charlie")]);
+  });
+
+  it("goes back to the plain list after a removal until the new scan answers", async () => {
+    let live = rows();
+    const h = await held({
+      cursor: at("alpha"),
+      list: async () => listResponse(live),
+      run: async () => {
+        live = live.filter((r) => r.name !== "alpha");
+        return Response.json(runResult([outcome()]));
+      },
+    });
+    await h.answer();
+    h.keys.pressKey("x");
+    await h.frame();
+    h.keys.pressKey("y");
+    await h.frame();
+    expect(h.posts[0]?.paths).toEqual([at("alpha")]);
+    expect(listed(await h.frame())).toEqual([
+      "main",
+      "bravo",
+      "charlie",
+      "delta",
+    ]);
+    expect(listed(await h.answer([at("charlie")]))).toEqual([
+      "main",
+      "bravo",
+      "delta",
+      "removable (1)",
+      "charlie",
+    ]);
+  });
+
+  it("keeps the cursor and the marks on their worktrees when rows move", async () => {
+    const h = await held({ cursor: at("alpha") });
+    h.keys.pressKey(" ");
+    h.keys.pressKey("j");
+    h.keys.pressKey("j");
+    expect(h.memory()?.cursor).toBe(at("charlie"));
+    const frame = await h.answer();
+    expect(h.memory()?.cursor).toBe(at("charlie"));
+    expect(h.memory()?.marks).toEqual([at("alpha")]);
+    expect(frame.split("\n")[lineOf(frame, "alpha+")]).toContain("✓");
+    h.keys.pressKey("y");
+    expect(h.copies).toEqual([at("charlie")]);
+    // The mark, not whichever row now sits where it was.
+    h.keys.pressKey("x");
+    expect(await h.frame()).toContain("Delete alpha and its branch?");
+  });
+
+  for (const [key, acted] of [
+    ["x", (h: { posts: { paths?: unknown }[] }) => h.posts[0]?.paths],
+    ["y", (h: { copies: string[] }) => h.copies],
+  ] as const)
+    it(`acts on the cursor's worktree when ${key} lands before the regroup is drawn`, async () => {
+      let settle!: (scan: ScanResponse) => void;
+      const h = await mount({
+        rows: rows(),
+        cursor: at("alpha"),
+        scan: () => new Promise((done) => (settle = done)),
+      });
+      settle(scanOf(removable));
+      // Settled, not painted: the frame on screen is still the plain list.
+      await new Promise((done) => setTimeout(done, 0));
+      expect(listed(setup!.captureCharFrame())).toEqual(PLAIN);
+      h.keys.pressKey(key);
+      if (key === "x") {
+        await h.frame();
+        h.keys.pressKey("y");
+        await h.frame();
+      }
+      expect(acted(h)).toEqual([at("alpha")]);
+    });
+
+  it("is a label: the cursor steps over it and a click on it does nothing", async () => {
+    const h = await held({ cursor: at("delta"), embedded: true });
+    const frame = await h.answer();
+    h.keys.pressKey("j");
+    expect(h.memory()?.cursor).toBe(at("alpha"));
+    h.keys.pressKey("k");
+    expect(h.memory()?.cursor).toBe(at("delta"));
+    const before = h.memory();
+    const label = lineOf(frame, "removable (2)");
+    for (const x of [1, 8, 60]) await h.mouse.click(x, label);
+    expect(h.memory()).toEqual(before);
+    // The row under it is still the row a click there picks.
+    await h.mouse.click(8, label + 1);
+    expect(h.memory()?.cursor).toBe(at("alpha"));
+    h.keys.pressKey("j");
+    expect(h.memory()?.cursor).toBe(at("charlie"));
+    expect(wheelTraps(setup!.renderer)).toEqual([]);
+  });
+
+  it("numbers and scrolls rows as drawn, with the label's line counted", async () => {
+    const many = Array.from({ length: 30 }, (_, i) =>
+      wt(`w${String.fromCharCode(97 + (i % 26))}${i > 25 ? "z" : ""}`),
+    );
+    const last = many.at(-1)!.path;
+    const h = await held({
+      rows: many,
+      cursor: many[0]!.path,
+      width: 32,
+      height: 14,
+      compact: true,
+    });
+    // The cursor's own row goes to the bottom, and stays in view.
+    const frame = await h.answer([many[0]!.path]);
+    expect(listed(frame).slice(-2)).toEqual(["removable (1)", "wa"]);
+    h.keys.pressKey("k");
+    expect(h.memory()?.cursor).toBe(last);
+    h.keys.pressKey("g");
+    h.keys.pressKey("g");
+    expect(await h.frame()).toContain(" 1   wb+");
+    h.keys.pressKey("G");
+    expect(listed(await h.frame()).at(-1)).toBe("wa");
+    h.keys.pressKey("1");
+    expect(h.newDirs).toEqual([many[1]!.path]);
+  });
+
+  it("offers a in the footer only while a removable row is listed", async () => {
+    const h = await held({ width: 120, embedded: true });
+    expect(await h.frame()).not.toContain("a mark removable");
+    const footer = (await h.answer()).trimEnd().split("\n").at(-1)!;
+    for (const hint of ["a mark removable", "x remove", "/ search"])
+      expect(footer).toContain(hint);
+    h.keys.pressKey("-");
+    const folded = await h.frame();
+    expect(folded).toContain("▸ repo (5)");
+    expect(listed(folded)).toEqual([]);
+    expect(folded).not.toContain("a mark removable");
+  });
+
+  it("drops a from the footer while a removal runs, when it does nothing", async () => {
+    const h = await held({
+      cursor: at("alpha"),
+      width: 130,
+      embedded: true,
+      run: () => new Promise<Response>(() => {}),
+    });
+    expect(await h.answer()).toContain("a mark removable");
+    h.keys.pressKey("x");
+    await h.frame();
+    h.keys.pressKey("y");
+    const frame = await h.frame();
+    expect(frame).toContain("Removing worktrees…");
+    expect(frame).not.toContain("a mark removable");
+  });
+
+  it("counts what a search leaves, and goes when it leaves none", async () => {
+    const h = await held();
+    await h.answer();
+    h.keys.pressKey("/");
+    await h.frame();
+    await h.keys.typeText("feat/a");
+    expect(listed(await h.frame())).toEqual(["removable (1)", "alpha"]);
+    deliverEscape(setup!.renderer);
+    h.keys.pressKey("/");
+    await h.frame();
+    await h.keys.typeText("bravo");
+    expect(listed(await h.frame())).toEqual(["bravo"]);
+  });
+
+  it("leaves what Space and x do on a repo header alone", async () => {
+    const h = await held();
+    await h.answer();
+    h.keys.pressKey("g");
+    h.keys.pressKey("g");
+    h.keys.pressKey("x");
+    expect(await h.frame()).toContain("alpha, charlie");
+    h.keys.pressKey("n");
+    h.keys.pressKey(" ");
+    expect(new Set(h.memory()?.marks)).toEqual(
+      new Set(rows().map((r) => r.path)),
+    );
+  });
+
+  for (const [width, compact] of [
+    [120, false],
+    [80, false],
+    [40, false],
+    [32, true],
+    [30, true],
+  ] as const)
+    it(`keeps the label on one line, to the rows' last column, at ${width}${compact ? " in the sidebar" : ""}`, async () => {
+      const h = await held({ width, compact, embedded: !compact });
+      const lines = (await h.answer()).split("\n");
+      const label = lines.filter((line) => line.includes("removable ("));
+      expect(label).toHaveLength(1);
+      const end = (line: string) => line.replace(/[│\s]+$/, "").length;
+      expect(label[0]).toContain("   ─ removable (2) ──");
+      expect(end(label[0]!)).toBe(
+        end(lines.find((line) => line.includes("▾ repo"))!),
+      );
+      expect(listed(lines.join("\n"))).toEqual(GROUPED);
+    });
 });
