@@ -2030,9 +2030,10 @@ describe("selectPRForBranch", () => {
   });
 
   it("accepts a same-repo merged PR whose head is the branch tip", () => {
-    expect(selectPRForBranch([row()], "tip")).toMatchObject({
+    expect(selectPRForBranch([row({ title: "Fix it" })], "tip")).toMatchObject({
       number: 1,
       state: "MERGED",
+      title: "Fix it",
     });
   });
 

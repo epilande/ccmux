@@ -9,6 +9,8 @@ Sessions always lists every session, in every repo. Worktrees and PRs & issues s
 - `s` flips between the cursor row's repo and all repos. It does nothing on Sessions.
 - Going back to Sessions ends the filter.
 
+`/` searches in every view, Worktrees included, and inside the repo filter when one is on. While its input is open every letter is text, so `x` or `s` typed there never runs a shortcut; Esc clears it and gives the keys back.
+
 While narrowed, the strip ends with `scope: <repo>`, the repo's header reads `orbit-web (4 of 18)`, the footer offers `s all repos`, and the sidebar's overlay titles name the repo (`Worktrees · orbit-web`).
 
 | Previously                                  | Now                                                           |
@@ -21,7 +23,7 @@ While narrowed, the strip ends with `scope: <repo>`, the repo's header reads `or
 | Worktrees: `d` reviews the branch           | `d` reviews uncommitted work; `D` reviews branch vs base      |
 | Worktrees: `D` consents to dirty deletion   | Dirty deletion is a Y/N question during removal confirmation  |
 
-Space marks a row or a header's group in every view. `a` marks all visible rows (in Worktrees, the removable ones); `A` clears marks. `x` kills/removes marked rows, otherwise the cursor row or header's group (in Worktrees, that repo's removable rows; a hand-marked row that cannot go refuses the whole removal). `X` kills the sessions the current view shows: on Sessions that is every repo, so its confirmation leads with the count, and in the other two views the attached sessions. Collapsed groups are excluded from `X` in all three views. The confirmation freezes its target set; it never grows to sessions that arrive afterward. PRs & issues keeps explicitly marked sources selected when their groups collapse. Marks replace the row number with `✓` and end when the session is removed; a reused ID does not inherit a mark. Worktree rows stay one line; confirmation discloses the dirty files, ignored files and sessions that would be lost, wrapping those consequences at sidebar width.
+Space marks a row or a header's group in every view. `a` marks all visible rows (in Worktrees, the removable ones); `A` clears marks. `x` kills/removes marked rows, otherwise the cursor row or header's group (in Worktrees, that repo's removable rows; a hand-marked row that cannot go refuses the whole removal). `X` kills the sessions the current view shows: on Sessions that is every repo, so its confirmation leads with the count, and in the other two views the attached sessions. Collapsed groups are excluded from `X` in all three views. The confirmation freezes its target set; it never grows to sessions that arrive afterward. PRs & issues keeps explicitly marked sources selected when their groups collapse. A search keeps the marks it hides without acting on them. Marks replace the row number with `✓` and end when the session is removed; a reused ID does not inherit a mark. Worktree rows stay one line; confirmation discloses the dirty files, ignored files and sessions that would be lost, wrapping those consequences at sidebar width.
 
 `?` is scrollable and generated from the action registry. `headerFacts.pr` defaults on; set it to false to hide header/session PR badges and stop background source polling. GitHub unavailability stays silent in the strip and headers until a lookup has succeeded; only a later failure marks a cached value stale. PRs & issues still loads sources when opened.
 

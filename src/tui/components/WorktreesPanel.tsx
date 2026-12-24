@@ -31,7 +31,7 @@ import {
 
 import { useKeyboard, useRenderer } from "@opentui/solid";
 
-import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core";
+import type { KeyEvent, MouseEvent, ScrollBoxRenderable } from "@opentui/core";
 
 import { MouseButton } from "@opentui/core";
 
@@ -72,7 +72,19 @@ import {
   type VisualLayout,
 } from "./row-segments";
 
-import { CONFIRM_HINTS, FOOTER_BAR_ROWS, FooterBar, HintLine } from "./Footer";
+import {
+  CONFIRM_HINTS,
+  FOOTER_BAR_ROWS,
+  FooterBar,
+  HintLine,
+  SEARCH_HINTS,
+} from "./Footer";
+import {
+  FilterInput,
+  handleFilterKey,
+  matchesFilter,
+  noMatchText,
+} from "./ListFilter";
 import { DIMMED_OPACITY } from "../theme";
 
 import { useStatusIcon } from "../utils/useStatusIcon";
@@ -127,7 +139,7 @@ export interface WorktreePanelRow {
 
 export type PanelRow = WorktreePanelRow;
 
-interface WorktreesPanelProps {
+export interface WorktreesPanelProps {
   activeSessionId?: string | null;
   facts?: RepoFactsResponse;
   memory?: ViewMemory;
@@ -776,6 +788,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     props.initialCursor ?? props.memory?.cursor ?? null,
   );
   const [marks, setMarks] = createSignal(new Set<string>(props.memory?.marks));
+  const [filter, setFilter] = createSignal(props.memory?.filter ?? "");
+  /** Whether the filter input has the keyboard. `/` enters, Esc leaves and
+   *  clears, so a query never narrows the list with no input showing it, and
+   *  a carried one opens in the filter. */
+  const [filtering, setFiltering] = createSignal(filter() !== "");
   /** Dirty rows answered "skip" in the current removal, for its confirm. */
   const [declinedDirty, setDeclinedDirty] = createSignal(0);
   const [collapsed, setCollapsed] = createSignal(
@@ -793,6 +810,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       cursor: cursor(),
       marks: [...marks()],
       collapsed: [...collapsed()],
+      filter: filter(),
     }),
   );
   createEffect(() =>
@@ -856,6 +874,40 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       })),
     }));
   });
+  const cachedPRs = (entry: WorktreePanelRow) =>
+    branchPRs(
+      {
+        mainRepoRoot: entry.row.repoRoot,
+        worktreeRoot: entry.row.path,
+        gitBranch: entry.row.branch,
+      },
+      props.facts?.repos ?? [],
+    );
+  const searching = () => filter().trim() !== "";
+  /** What a row is found by: its name, branch and repo, and the number and
+   *  title of every PR it could be badged with. */
+  const haystack = (entry: WorktreePanelRow) =>
+    [
+      rowLabel(entry),
+      entry.row.branch ?? "",
+      entry.row.repoName,
+      ...cachedPRs(entry).map((pr) => `PR #${pr.id} ${pr.title ?? ""}`),
+      entry.pr ? `PR #${entry.pr.number} ${entry.pr.title ?? ""}` : "",
+    ].join(" ");
+  /** The groups the search leaves, without the repos it empties. */
+  const visible = createMemo(() =>
+    searching()
+      ? groups()
+          .map((repo) => ({
+            ...repo,
+            rows: repo.rows.filter((r) => matchesFilter(haystack(r), filter())),
+          }))
+          .filter((repo) => repo.rows.length > 0)
+      : groups(),
+  );
+  /** A search looks inside folded groups, as the session list's does: Enter
+   *  picks a row, and no key can unfold one while the input has them all. */
+  const folded = (root: string) => !searching() && collapsed().has(root);
   type Item =
     | {
         kind: "header";
@@ -866,7 +918,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       }
     | WorktreePanelRow;
   const items = createMemo<Item[]>(() =>
-    groups().flatMap((repo) => [
+    visible().flatMap((repo) => [
       {
         kind: "header" as const,
         key: `repo:${repo.repoRoot}`,
@@ -874,7 +926,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         repoName: repo.repoName,
         rows: repo.rows,
       },
-      ...(collapsed().has(repo.repoRoot) ? [] : repo.rows),
+      ...(folded(repo.repoRoot) ? [] : repo.rows),
     ]),
   );
   const rows = createMemo(() =>
@@ -987,10 +1039,10 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   createEffect(on(() => props.repo, rescope));
   function move(delta: number) {
     const live = items();
+    // An empty search result has no row to go to, and keeps the one it left.
+    if (!live.length) return;
     const index = live.findIndex((r) => r.key === cursor());
-    setCursor(
-      live[Math.max(0, Math.min(live.length - 1, index + delta))]?.key ?? null,
-    );
+    setCursor(live[Math.max(0, Math.min(live.length - 1, index + delta))]!.key);
   }
   function mark(paths: string[]) {
     setMarks((prev) => {
@@ -1044,7 +1096,8 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
               ? [item.key]
               : [],
         );
-    const candidates = groups()
+    // Only what the search shows: a mark it hides is kept but not acted on.
+    const candidates = visible()
       .flatMap((g) => g.rows)
       .filter((r) => targets.has(r.key));
     const blocked = candidates.filter((r) => !r.candidate);
@@ -1128,14 +1181,49 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       setRemoval("error");
     }
   }
+  function setFilterText(value: string) {
+    if (value === filter()) return;
+    setFilter(value);
+    // Enter picks the row under the cursor, and a repo header is no row.
+    if (current()?.kind === "header") setCursor(null);
+  }
+  function clearFilter() {
+    // The row a match was found on may be in a folded group: open it, before
+    // the query goes, so the cursor stays on the row.
+    const item = current();
+    if (item?.kind === "worktree" && collapsed().has(item.row.repoRoot))
+      toggleGroup(item.row.repoRoot);
+    setFilter("");
+    setFiltering(false);
+  }
   useKeyboard((event: KeyEvent) => {
     if (props.enabled === false || event.defaultPrevented) return;
+    // Ahead of everything below, which claims every key: while the filter is
+    // open a letter is text, never a shortcut or an answer to a prompt.
+    if (filtering()) {
+      handleFilterKey(event, {
+        move,
+        clear: clearFilter,
+        pick: () => {
+          const item = current();
+          // Not from the error screen, which draws no rows to pick from.
+          if (phase() === "list" && item?.kind === "worktree") activate(item);
+        },
+        preview: (event) => props.onNavigate?.(event, currentRepo()),
+      });
+      return;
+    }
     event.preventDefault();
     const key = event.name;
     const armedZ = pendingZ;
     pendingZ = false;
     if (key !== "g") pendingG = false;
-    if (phase() === "running") return;
+    if (phase() === "running") {
+      // The one key that is live: what follows it is typed, and the removal
+      // may end before the typing does.
+      if (key === "/") setFiltering(true);
+      return;
+    }
     if (phase() === "dirty") {
       if (key === "y" || key === "Y") answerDirty(true);
       else if (key === "n" || key === "N") answerDirty(false);
@@ -1162,7 +1250,13 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     if (phase() === "done") {
       if (key === "j" || key === "down") resultsBox?.scrollBy(1);
       if (key === "k" || key === "up") resultsBox?.scrollBy(-1);
-      if (key === "return" || key === "enter") load();
+      if (key === "return" || key === "enter" || key === "/") load();
+      // What `/` searches is the list, so it goes back there as Enter does.
+      if (key === "/") setFiltering(true);
+      return;
+    }
+    if (key === "/") {
+      setFiltering(true);
       return;
     }
     if (phase() === "error") return;
@@ -1321,15 +1415,6 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         }
     }
   });
-  const cachedPRs = (entry: WorktreePanelRow) =>
-    branchPRs(
-      {
-        mainRepoRoot: entry.row.repoRoot,
-        worktreeRoot: entry.row.path,
-        gitBranch: entry.row.branch,
-      },
-      props.facts?.repos ?? [],
-    );
   const cachedBadge = (entry: WorktreePanelRow) =>
     cachedPRs(entry)
       .map((pr) => badgeText(pr))
@@ -1375,6 +1460,23 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   });
   const footerNote = () =>
     note() || scanError() || (!scan() ? "scanning…" : undefined);
+  const footerLine = () => (
+    <Show
+      when={!filtering()}
+      fallback={
+        <Text fg={theme.subtext}>{truncateText(SEARCH_HINTS, width())}</Text>
+      }
+    >
+      <HintLine
+        view="worktrees"
+        narrowed={scope() !== null}
+        width={width()}
+        sidebar={props.compact}
+        note={footerNote()}
+        noteColor={note() || scanError() ? theme.yellow : theme.subtext}
+      />
+    </Show>
+  );
   /** The agents cell's text for a row, at this width. */
   const agentsText = (entry: WorktreePanelRow) =>
     describeSessions(rowSessions(entry), listWidth() < 100);
@@ -1592,6 +1694,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       // Embedded, the footer bar runs edge to edge like the session list's,
       // so the list's right margin moves onto the list itself.
       paddingRight={props.embedded ? 0 : 1}
+      // A click focuses the scrollbox it lands in, which would leave the
+      // filter drawn but deaf to typing.
+      onMouseDown={(event: MouseEvent) => {
+        if (filtering()) event.preventDefault();
+      }}
     >
       {/* Dimmed INSIDE the root, whose opaque base is what keeps the session
           list underneath from showing through. */}
@@ -1605,6 +1712,15 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             <b>{viewTitle("worktrees", scope(), width())}</b>
           </Text>
         </Show>
+        <Show when={filtering()}>
+          <FilterInput
+            value={filter()}
+            onInput={setFilterText}
+            enabled={props.enabled !== false}
+            embedded={props.embedded}
+            placeholder="Filter worktrees..."
+          />
+        </Show>
         <box
           flexGrow={1}
           flexDirection="column"
@@ -1616,12 +1732,18 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           {/* The cause is the footer's note, which at 40 columns leaves no
               room there for the filter; the strip has none either. A row
               down, because App's "Daemon offline" line can paint over the
-              first one. */}
-          <Show when={phase() === "error" && scope()}>
-            <box paddingTop={1}>
+              first one. While the search is open its keys take the footer,
+              so the cause is here too. */}
+          <Show when={phase() === "error" && (scope() || filtering())}>
+            <box paddingTop={1} flexDirection="column">
               <Text fg={theme.subtext} width={listWidth()}>
-                {`${removal() === "error" ? "Removal failed" : "Couldn't read worktrees"} in ${basename(scope()!)}`}
+                {`${removal() === "error" ? "Removal failed" : "Couldn't read worktrees"}${scope() ? ` in ${basename(scope()!)}` : ""}`}
               </Text>
+              <Show when={filtering()}>
+                <Text fg={theme.yellow} width={listWidth()}>
+                  {note()}
+                </Text>
+              </Show>
             </box>
           </Show>
           <Show when={phase() === "running"}>
@@ -1671,63 +1793,72 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           </Show>
           <Show when={["list", "confirm", "dirty"].includes(phase())}>
             <box flexDirection="row" flexGrow={1}>
-              <scrollbox
-                flexGrow={1}
-                paddingRight={previewShown() ? PREVIEW_GAP : 0}
-                ref={(r: ScrollBoxRenderable) => {
-                  listBox = r;
-                  const bump = () => setMeasured((v) => v + 1);
-                  r.viewport.on("resize", bump);
-                  r.content.on("resize", bump);
-                }}
-              >
-                <For each={items()}>
-                  {(item) =>
-                    item.kind === "header" ? (
-                      <GroupHeader
-                        label={item.repoName}
-                        count={item.rows.length}
-                        total={narrowedTotal(
-                          props.facts?.repos,
-                          "worktrees",
-                          scope(),
-                          item.rows.length,
-                        )}
-                        width={headerWidth()}
-                        flushRight
-                        sharedBranch={groupBranch(item.repoRoot)}
-                        prBadgeColor={
-                          item.rows[0]
-                            ? cachedPRs(item.rows[0]).length
-                              ? badgeColor(cachedPRs(item.rows[0]))
-                              : item.rows[0].pr
-                                ? prColor(item.rows[0].pr)
-                                : undefined
-                            : undefined
-                        }
-                        prBadge={
-                          groupBranch(item.repoRoot) && item.rows[0]
-                            ? cachedBadge(item.rows[0]) ||
-                              (item.rows[0].pr
-                                ? describePR(item.rows[0].pr)
-                                : "")
-                            : ""
-                        }
-                        collapsed={collapsed().has(item.repoRoot)}
-                        selected={cursor() === item.key}
-                        members={[]}
-                        onActivate={() => {
-                          if (props.enabled === false) return;
-                          setCursor(item.key);
-                          toggleGroup(item.repoRoot);
-                        }}
-                      />
-                    ) : (
-                      renderRow(item)
-                    )
-                  }
-                </For>
-              </scrollbox>
+              <box flexDirection="column" flexGrow={1}>
+                <Show when={searching() && !items().length}>
+                  <box paddingTop={1} flexShrink={0}>
+                    <Text fg={theme.subtext} width={listWidth()}>
+                      {noMatchText(filter(), scope() && basename(scope()!))}
+                    </Text>
+                  </box>
+                </Show>
+                <scrollbox
+                  flexGrow={1}
+                  paddingRight={previewShown() ? PREVIEW_GAP : 0}
+                  ref={(r: ScrollBoxRenderable) => {
+                    listBox = r;
+                    const bump = () => setMeasured((v) => v + 1);
+                    r.viewport.on("resize", bump);
+                    r.content.on("resize", bump);
+                  }}
+                >
+                  <For each={items()}>
+                    {(item) =>
+                      item.kind === "header" ? (
+                        <GroupHeader
+                          label={item.repoName}
+                          count={item.rows.length}
+                          total={narrowedTotal(
+                            props.facts?.repos,
+                            "worktrees",
+                            scope(),
+                            item.rows.length,
+                          )}
+                          width={headerWidth()}
+                          flushRight
+                          sharedBranch={groupBranch(item.repoRoot)}
+                          prBadgeColor={
+                            item.rows[0]
+                              ? cachedPRs(item.rows[0]).length
+                                ? badgeColor(cachedPRs(item.rows[0]))
+                                : item.rows[0].pr
+                                  ? prColor(item.rows[0].pr)
+                                  : undefined
+                              : undefined
+                          }
+                          prBadge={
+                            groupBranch(item.repoRoot) && item.rows[0]
+                              ? cachedBadge(item.rows[0]) ||
+                                (item.rows[0].pr
+                                  ? describePR(item.rows[0].pr)
+                                  : "")
+                              : ""
+                          }
+                          collapsed={folded(item.repoRoot)}
+                          selected={cursor() === item.key}
+                          members={[]}
+                          onActivate={() => {
+                            if (props.enabled === false) return;
+                            setCursor(item.key);
+                            if (!searching()) toggleGroup(item.repoRoot);
+                          }}
+                        />
+                      ) : (
+                        renderRow(item)
+                      )
+                    }
+                  </For>
+                </scrollbox>
+              </box>
               <Show when={previewShown()}>
                 <WorktreePreview
                   target={previewTarget()}
@@ -1746,19 +1877,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         {/* The session list's footer, built from the same registry: same
           order, same verbs, the same pinned four. A note (a flash, a scan
           error, the scan still running) leads it without displacing those. */}
-        <Show
-          when={props.embedded}
-          fallback={
-            <HintLine
-              view="worktrees"
-              narrowed={scope() !== null}
-              width={width()}
-              sidebar={props.compact}
-              note={footerNote()}
-              noteColor={note() || scanError() ? theme.yellow : theme.subtext}
-            />
-          }
-        >
+        <Show when={props.embedded} fallback={footerLine()}>
           {/* While a dialog, help or a confirmation owns the keys, the bar's two
             rows go back to App's footer, which shows THAT surface's keys; the
             panel ends two rows higher, so its list keeps its height. */}
@@ -1766,17 +1885,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             <FooterBar>
               <Show
                 when={phase() === "confirm" || phase() === "dirty"}
-                fallback={
-                  <HintLine
-                    view="worktrees"
-                    narrowed={scope() !== null}
-                    width={width()}
-                    note={footerNote()}
-                    noteColor={
-                      note() || scanError() ? theme.yellow : theme.subtext
-                    }
-                  />
-                }
+                fallback={footerLine()}
               >
                 <Text fg={theme.subtext}>
                   {phase() === "dirty"

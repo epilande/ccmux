@@ -4,6 +4,7 @@ import {
   ACTIONS,
   PALETTE_ONLY,
   PALETTE_SECTION,
+  VIEWS,
   filterPalette,
   helpGroups,
   keySequence,
@@ -29,11 +30,11 @@ describe("paletteCommands", () => {
   it("offers only what the view handles", () => {
     const worktrees = paletteCommands("worktrees").map((c) => c.label);
     expect(worktrees).not.toContain("Fork session");
-    expect(worktrees).not.toContain("Search");
     expect(worktrees).not.toContain("Group by directory");
     // Every view has a preview now.
     expect(worktrees).toContain("Toggle preview");
-    expect(paletteCommands("start").map((c) => c.label)).toContain("Search");
+    for (const view of VIEWS)
+      expect(paletteCommands(view).map((c) => c.label)).toContain("Search");
   });
 
   it("leaves review out where it is not installed", () => {

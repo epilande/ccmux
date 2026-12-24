@@ -45,6 +45,9 @@ export interface BranchPR {
   stale?: boolean;
   id: string;
   href: string;
+  /** What the Worktrees search matches beside the number. Only the repo
+   *  facts carry it, and not from a daemon older than the field. */
+  title?: string;
   /**
    * PR review verdict (`gh pr list --json reviewDecision`). Note it is
    * `null` on branches without REQUIRED reviews even when approvals exist,

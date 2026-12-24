@@ -207,6 +207,7 @@ export class RepoFactsCache {
               const value = associated.value.map((pr) => ({
                 id: String(pr.number),
                 href: pr.url,
+                title: pr.title,
                 ciStatus: pr.ciStatus,
                 reviewDecision: pr.reviewDecision,
               }));

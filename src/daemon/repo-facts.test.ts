@@ -287,6 +287,10 @@ describe("branch facts", () => {
     expect(
       cache.snapshot(["/repo"])[0]?.branchPRs?.feature?.value.map((p) => p.id),
     ).toEqual(["2", "3"]);
+    // What the Worktrees search matches beside the number.
+    expect(
+      cache.snapshot(["/repo"])[0]?.branchPRs?.feature?.value[0]?.title,
+    ).toBe("change");
   });
   it("looks beyond a capped repository snapshot, retains stale branch results, then clears a closed PR", async () => {
     let now = 0;
