@@ -12,8 +12,8 @@ import type { BranchPR, EnrichedSession } from "../../types/session";
 
 /**
  * How many rows `view` has across `facts`, or in `repoRoot` alone. The strip
- * and the narrowed group headers both count with it, so they agree. A repo
- * that never answered (no GitHub remote, say) adds nothing rather than
+ * counts with it, and the narrowed group headers take their total from it.
+ * A repo that never answered (no GitHub remote, say) adds nothing rather than
  * blanking the total for every other repo; undefined when none did.
  */
 export function factsCount(

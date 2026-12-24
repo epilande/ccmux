@@ -10,8 +10,8 @@ import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { dotColor } from "./Header";
 
 /** Board-wide signals the strip carries at its right edge. Every field is
- *  optional and silent when healthy, so the default strip is just the views
- *  and the scope. */
+ *  optional and silent when healthy, so the default strip is just the
+ *  views. */
 export interface StripStatus {
   connectionState?: ConnectionState;
   /** Daemon scans have been failing long enough to serve stale state. */
@@ -50,7 +50,7 @@ function tabDressing(view: View): number {
   return view === VIEWS[0] ? TAB_DRESSING - TAB_STUB : TAB_DRESSING;
 }
 /** Rule cells kept between the tabs and the right end, so the two never
- *  run together as `PRs & issues  in api-server`. */
+ *  run together as `PRs & issues  api-server`. */
 const MIN_FILL = 1;
 
 /** What the last tab becomes when the signals need its columns. */
