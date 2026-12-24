@@ -1218,7 +1218,12 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     const armedZ = pendingZ;
     pendingZ = false;
     if (key !== "g") pendingG = false;
-    if (phase() === "running") return;
+    if (phase() === "running") {
+      // The one key that is live: what follows it is typed, and the removal
+      // may end before the typing does.
+      if (key === "/") setFiltering(true);
+      return;
+    }
     if (phase() === "dirty") {
       if (key === "y" || key === "Y") answerDirty(true);
       else if (key === "n" || key === "N") answerDirty(false);

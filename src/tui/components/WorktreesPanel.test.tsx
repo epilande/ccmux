@@ -2082,6 +2082,63 @@ describe("Worktrees search", () => {
     expect(h.memory()?.collapsed).toHaveLength(2);
   });
 
+  // `x` `y` typed after the removal ends would ask for, and answer, another.
+  for (const [ending, respond, shown] of [
+    ["finishes", () => Response.json(runResult([outcome()])), "xray-nav+"],
+    [
+      "keeps one",
+      () =>
+        Response.json(
+          runResult([outcome({ removed: false, error: "worktree is busy" })]),
+        ),
+      "worktree is busy",
+    ],
+    [
+      "fails",
+      () => Response.json({ error: "recheck refused" }, { status: 409 }),
+      "recheck refused",
+    ],
+  ] as const)
+    it(`keeps typing when the removal it was opened during ${ending}`, async () => {
+      let finish: (response: Response) => void = () => {};
+      const run = new Promise<Response>((done) => {
+        finish = done;
+      });
+      const navigated: string[] = [];
+      const h = await open({
+        run: () => run,
+        onNavigate: (event) => {
+          navigated.push(event.name);
+          return false;
+        },
+      });
+      h.keys.pressKey("x");
+      await h.frame();
+      h.keys.pressKey("y");
+      await h.frame();
+      navigated.length = 0;
+      await search(h, "x");
+      expect(await h.frame()).toContain("Removing worktrees…");
+      h.keys.pressEnter();
+      finish(respond());
+      await h.frame();
+      expect(await h.frame()).toContain(shown);
+      // One at a time, each one a shortcut or an answer on some screen.
+      for (const key of "ray-navyhlqrRnXs") {
+        h.keys.pressKey(key);
+        expect(await h.frame()).not.toContain("Remove worktrees?");
+      }
+      expect(await h.frame()).toContain("/ xray-navyhlqrRnXs");
+      expect(h.posts).toHaveLength(1);
+      expect(navigated).toEqual([]);
+      expect(h.jumps).toEqual([]);
+      expect(h.newDirs).toEqual([]);
+      expect(h.kills).toEqual([]);
+      expect(h.scopes).toEqual([]);
+      expect(h.copies).toEqual([]);
+      expect(h.closes()).toBe(0);
+    });
+
   it("keeps its place when an arrow is pressed on an empty result", async () => {
     const h = await open();
     await search(h, "zzz");
