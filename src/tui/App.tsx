@@ -1626,15 +1626,14 @@ export function App(props: AppProps) {
     }
   }
   /** `W`, `N` and the group menu's Worktrees: open the view on `repo`, or on
-   *  every repo, saying `why`, when there is none to narrow to. */
-  function openOnRepo(
-    next: "worktrees" | "start",
-    repo: string | null,
-    why = "No git repo here, showing all repos",
-  ) {
+   *  every repo, saying so, when there is none to narrow to. The message has
+   *  to hold for every such row: a plain folder, a synthetic header, a bare
+   *  repo's worktree, an empty list. */
+  function openOnRepo(next: "worktrees" | "start", repo: string | null) {
     if (next === "worktrees") store.actions.showWorktrees(repo);
     else store.actions.showSourcePicker(repo);
-    if (!repo) store.actions.showToast(why, 3_000);
+    if (!repo)
+      store.actions.showToast("No repo selected, showing all", 3_000);
   }
   function refreshAll() {
     void repoFacts.refresh(true);
@@ -1888,7 +1887,7 @@ export function App(props: AppProps) {
     // arbitrary pick.
     const header = store.selectedGroupHeader();
     if (header && isSyntheticGroupKey(header.groupKey)) {
-      openOnRepo(next, null, "This group spans repos, showing all");
+      openOnRepo(next, null);
       return;
     }
     openOnRepo(

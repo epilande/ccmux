@@ -3744,7 +3744,7 @@ describe("App kill/restart dispatch routing", () => {
         await press(...move);
         const wide = await press(key);
         expect(wide).not.toContain("scope: ");
-        expect(wide).toContain("This group spans repos, showing all");
+        expect(wide).toContain("No repo selected, showing all");
         await press("q");
       }
       // A real row still scopes to its own repo.
@@ -12031,7 +12031,7 @@ describe("repo scope across views", () => {
     await frame();
     for (const key of ["W", "N"]) {
       expect(await strip(key)).not.toContain("scope: ");
-      expect(await frame()).toContain("No git repo here, showing all repos");
+      expect(await frame()).toContain("No repo selected, showing all");
       await strip("q");
     }
   });
