@@ -1244,7 +1244,9 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     if (phase() === "done") {
       if (key === "j" || key === "down") resultsBox?.scrollBy(1);
       if (key === "k" || key === "up") resultsBox?.scrollBy(-1);
-      if (key === "return" || key === "enter") load();
+      if (key === "return" || key === "enter" || key === "/") load();
+      // What `/` searches is the list, so it goes back there as Enter does.
+      if (key === "/") setFiltering(true);
       return;
     }
     if (key === "/") {

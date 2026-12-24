@@ -2073,6 +2073,22 @@ describe("Worktrees search", () => {
     expect(h.newDirs).toEqual([]);
   });
 
+  it("goes back to the list to search from the removal results", async () => {
+    const h = await open({
+      run: async () =>
+        Response.json({
+          outcomes: [outcome({ removed: false, error: "worktree is busy" })],
+          state: [],
+          dryRun: false,
+        }),
+    });
+    h.keys.pressKey("x");
+    await h.frame();
+    h.keys.pressKey("y");
+    expect(await h.frame()).toContain("worktree is busy");
+    expect(listed(await search(h, "cache"))).toEqual(["cache"]);
+  });
+
   it("moves with the arrows and ctrl-n/ctrl-p while typing", async () => {
     const h = await open({ cursor: paths[0] });
     await search(h, "orbit-web");
