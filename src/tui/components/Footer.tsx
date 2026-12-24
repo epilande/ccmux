@@ -212,13 +212,24 @@ export function hintLine(
   } = {},
 ): { note: string; hints: string } {
   const all = footerHints(view, opts);
-  if (!opts.note) return { note: "", hints: fitHints(all, width) };
+  const mark = all.find((s) => s.text.startsWith("a "));
+  // `a mark removable` outranks shorter hints. Where it does not fit either,
+  // fit without it, so it never costs a hint it is not shown in place of.
+  const fit = (room: number) => {
+    const line = fitHints(all, room);
+    if (!mark || line.includes(mark.text)) return line;
+    return fitHints(
+      all.filter((s) => s !== mark),
+      room,
+    );
+  };
+  if (!opts.note) return { note: "", hints: fit(width) };
   const pinned = all.filter((s) => s.rank === PINNED);
   const full = pinned.map((s) => s.text).join(HINT_SEPARATOR);
   const keys = pinned.map((s) => s.short ?? s.text).join(HINT_SEPARATOR);
   const noted = displayWidth(opts.note) + NOTE_GAP.length;
   if (noted + displayWidth(full) <= width)
-    return { note: opts.note + NOTE_GAP, hints: fitHints(all, width - noted) };
+    return { note: opts.note + NOTE_GAP, hints: fit(width - noted) };
   if (noted + displayWidth(keys) <= width)
     return {
       note: opts.note + NOTE_GAP,
@@ -226,7 +237,7 @@ export function hintLine(
     };
   const room = width - displayWidth(keys) - NOTE_GAP.length;
   // Below a few columns a note is only an ellipsis, which says nothing.
-  if (room < 6) return { note: "", hints: fitHints(all, width) };
+  if (room < 6) return { note: "", hints: fit(width) };
   return { note: truncateText(opts.note, room) + NOTE_GAP, hints: keys };
 }
 

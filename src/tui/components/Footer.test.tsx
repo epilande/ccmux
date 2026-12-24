@@ -104,9 +104,7 @@ describe("Footer", () => {
       markedCount: 3,
       width: 40,
     });
-    const line = frame
-      .split("\n")
-      .find((l) => l.includes("marked"));
+    const line = frame.split("\n").find((l) => l.includes("marked"));
     expect(line).toContain("3 marked · V/esc done");
     // Whole segments only: the tail drops rather than clipping mid-word.
     expect(line?.trim()).toBe("3 marked · V/esc done · j/k extend");
@@ -391,20 +389,17 @@ describe("footerHints", () => {
 
   it("offers a in Worktrees only while something is removable, without costing x or /", () => {
     const line = (width: number, narrowed = false) =>
-      fitHints(
-        footerHints("worktrees", { removable: true, narrowed }),
-        width - 2,
-      );
+      hintLine("worktrees", width - 2, { removable: true, narrowed }).hints;
     for (const narrowed of [false, true])
       for (const hint of ["a mark removable", "x remove", "/ search"])
         expect(line(120, narrowed)).toContain(hint);
-    // Narrower, it goes before the two it must not push off.
-    expect(line(110)).toBe(
-      "j/k nav · h/l views · enter go · s this repo · / search · x remove · : more · ? help · q back",
-    );
+    // Narrower, it goes before the two it must not push off, and takes no
+    // other hint with it.
     for (let width = 40; width <= 200; width++)
       if (line(width).includes("a mark removable"))
         expect(line(width)).toContain("/ search");
+      else expect(line(width)).toBe(hintLine("worktrees", width - 2).hints);
+    expect(line(110)).toContain("n new");
     const keys = (view: (typeof VIEWS)[number], removable?: boolean) =>
       footerHints(view, { removable }).map((s) => keyOf(s.text));
     expect(keys("worktrees")).not.toContain("a");
