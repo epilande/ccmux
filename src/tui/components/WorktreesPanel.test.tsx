@@ -353,6 +353,7 @@ async function mount(
     embedded?: boolean;
     activeSessionId?: string;
     compact?: boolean;
+    showPreview?: boolean;
     memory?: ViewMemory;
     onNavigate?: WorktreesPanelProps["onNavigate"];
   } = {},
@@ -411,6 +412,7 @@ async function mount(
         embedded={opts.embedded}
         enabled={opts.enabled}
         compact={opts.compact}
+        showPreview={opts.showPreview}
         memory={opts.memory}
         onRemember={(value) => (memory = value)}
         onNavigate={opts.onNavigate}
@@ -2087,6 +2089,18 @@ describe("Worktrees search", () => {
     h.keys.pressKey("y");
     expect(await h.frame()).toContain("worktree is busy");
     expect(listed(await search(h, "cache"))).toEqual(["cache"]);
+  });
+
+  it("leaves the preview where it is when nothing matches", async () => {
+    const h = await open({ embedded: true, showPreview: true, width: 120 });
+    const line = (frame: string) =>
+      frame.split("\n").findIndex((l) => l.includes("│"));
+    const before = line(await search(h, "xray"));
+    expect(before).toBeGreaterThan(-1);
+    await h.keys.typeText("zzz");
+    const frame = await h.frame();
+    expect(frame).toContain("Nothing matches");
+    expect(line(frame)).toBe(before);
   });
 
   it("moves with the arrows and ctrl-n/ctrl-p while typing", async () => {

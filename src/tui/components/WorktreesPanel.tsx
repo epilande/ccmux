@@ -1786,71 +1786,73 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             </scrollbox>
           </Show>
           <Show when={["list", "confirm", "dirty"].includes(phase())}>
-            <Show when={searching() && !items().length}>
-              <box paddingTop={1} flexShrink={0}>
-                <Text fg={theme.subtext} width={listWidth()}>
-                  {noMatchText(filter(), scope() && basename(scope()!))}
-                </Text>
-              </box>
-            </Show>
             <box flexDirection="row" flexGrow={1}>
-              <scrollbox
-                flexGrow={1}
-                paddingRight={previewShown() ? PREVIEW_GAP : 0}
-                ref={(r: ScrollBoxRenderable) => {
-                  listBox = r;
-                  const bump = () => setMeasured((v) => v + 1);
-                  r.viewport.on("resize", bump);
-                  r.content.on("resize", bump);
-                }}
-              >
-                <For each={items()}>
-                  {(item) =>
-                    item.kind === "header" ? (
-                      <GroupHeader
-                        label={item.repoName}
-                        count={item.rows.length}
-                        total={narrowedTotal(
-                          props.facts?.repos,
-                          "worktrees",
-                          scope(),
-                          item.rows.length,
-                        )}
-                        width={headerWidth()}
-                        flushRight
-                        sharedBranch={groupBranch(item.repoRoot)}
-                        prBadgeColor={
-                          item.rows[0]
-                            ? cachedPRs(item.rows[0]).length
-                              ? badgeColor(cachedPRs(item.rows[0]))
-                              : item.rows[0].pr
-                                ? prColor(item.rows[0].pr)
-                                : undefined
-                            : undefined
-                        }
-                        prBadge={
-                          groupBranch(item.repoRoot) && item.rows[0]
-                            ? cachedBadge(item.rows[0]) ||
-                              (item.rows[0].pr
-                                ? describePR(item.rows[0].pr)
-                                : "")
-                            : ""
-                        }
-                        collapsed={folded(item.repoRoot)}
-                        selected={cursor() === item.key}
-                        members={[]}
-                        onActivate={() => {
-                          if (props.enabled === false) return;
-                          setCursor(item.key);
-                          if (!searching()) toggleGroup(item.repoRoot);
-                        }}
-                      />
-                    ) : (
-                      renderRow(item)
-                    )
-                  }
-                </For>
-              </scrollbox>
+              <box flexDirection="column" flexGrow={1}>
+                <Show when={searching() && !items().length}>
+                  <box paddingTop={1} flexShrink={0}>
+                    <Text fg={theme.subtext} width={listWidth()}>
+                      {noMatchText(filter(), scope() && basename(scope()!))}
+                    </Text>
+                  </box>
+                </Show>
+                <scrollbox
+                  flexGrow={1}
+                  paddingRight={previewShown() ? PREVIEW_GAP : 0}
+                  ref={(r: ScrollBoxRenderable) => {
+                    listBox = r;
+                    const bump = () => setMeasured((v) => v + 1);
+                    r.viewport.on("resize", bump);
+                    r.content.on("resize", bump);
+                  }}
+                >
+                  <For each={items()}>
+                    {(item) =>
+                      item.kind === "header" ? (
+                        <GroupHeader
+                          label={item.repoName}
+                          count={item.rows.length}
+                          total={narrowedTotal(
+                            props.facts?.repos,
+                            "worktrees",
+                            scope(),
+                            item.rows.length,
+                          )}
+                          width={headerWidth()}
+                          flushRight
+                          sharedBranch={groupBranch(item.repoRoot)}
+                          prBadgeColor={
+                            item.rows[0]
+                              ? cachedPRs(item.rows[0]).length
+                                ? badgeColor(cachedPRs(item.rows[0]))
+                                : item.rows[0].pr
+                                  ? prColor(item.rows[0].pr)
+                                  : undefined
+                              : undefined
+                          }
+                          prBadge={
+                            groupBranch(item.repoRoot) && item.rows[0]
+                              ? cachedBadge(item.rows[0]) ||
+                                (item.rows[0].pr
+                                  ? describePR(item.rows[0].pr)
+                                  : "")
+                              : ""
+                          }
+                          collapsed={folded(item.repoRoot)}
+                          selected={cursor() === item.key}
+                          members={[]}
+                          onActivate={() => {
+                            if (props.enabled === false) return;
+                            setCursor(item.key);
+                            if (!searching()) toggleGroup(item.repoRoot);
+                          }}
+                        />
+                      ) : (
+                        renderRow(item)
+                      )
+                    }
+                  </For>
+                </scrollbox>
+              </box>
               <Show when={previewShown()}>
                 <WorktreePreview
                   target={previewTarget()}
@@ -1869,10 +1871,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         {/* The session list's footer, built from the same registry: same
           order, same verbs, the same pinned four. A note (a flash, a scan
           error, the scan still running) leads it without displacing those. */}
-        <Show
-          when={props.embedded}
-          fallback={footerLine()}
-        >
+        <Show when={props.embedded} fallback={footerLine()}>
           {/* While a dialog, help or a confirmation owns the keys, the bar's two
             rows go back to App's footer, which shows THAT surface's keys; the
             panel ends two rows higher, so its list keeps its height. */}
