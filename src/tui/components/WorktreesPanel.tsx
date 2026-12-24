@@ -1620,7 +1620,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           <Show when={phase() === "error" && scope()}>
             <box paddingTop={1}>
               <Text fg={theme.subtext} width={listWidth()}>
-                {`Couldn't read worktrees in ${basename(scope()!)}`}
+                {`${removal() === "error" ? "Removal failed" : "Couldn't read worktrees"} in ${basename(scope()!)}`}
               </Text>
             </box>
           </Show>

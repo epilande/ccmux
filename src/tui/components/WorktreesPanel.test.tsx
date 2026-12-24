@@ -1203,6 +1203,37 @@ describe("Worktrees removal outcomes and cache", () => {
     await h.keys.pressKey("R");
     expect(await h.frame()).toContain("alpha+");
   });
+  for (const width of [120, 40]) {
+    it(`tells a failed removal from a failed read in a narrowed panel at ${width} columns`, async () => {
+      let listFails = false;
+      const h = await mount({
+        repo: "/repo",
+        cursor: row().path,
+        embedded: true,
+        width,
+        run: async () =>
+          Response.json({ error: "recheck refused" }, { status: 409 }),
+        list: async () =>
+          listFails
+            ? new Response("", { status: 500 })
+            : Response.json({
+                repos: [
+                  { repoRoot: "/repo", repoName: "repo", worktrees: [row()] },
+                ],
+              }),
+      });
+      await h.keys.pressKey("x");
+      await h.keys.pressKey("y");
+      const removal = await h.frame();
+      expect(removal).toContain("Removal failed in repo");
+      expect(removal).not.toContain("Couldn't read worktrees");
+      listFails = true;
+      await h.keys.pressKey("R");
+      const read = await h.frame();
+      expect(read).toContain("Couldn't read worktrees in repo");
+      expect(read).not.toContain("Removal failed");
+    });
+  }
   it("sends exact scoped paths, caller context and empty consent for an agent-free clean row", async () => {
     const previous = process.env.TMUX_PANE;
     process.env.TMUX_PANE = "%987";
