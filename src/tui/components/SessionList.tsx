@@ -420,15 +420,15 @@ export const SessionList: Component<SessionListProps> = (props) => {
     if (viewportHeight <= 0 || contentHeight <= 0) return;
 
     const validIndex = index >= 0 && index < items.length;
-    // The rows changed because a line above the list came or went, not the
-    // terminal. Compared only on a change: the terminal's size is known a
+    // One row changed because a line above the list came or went, not the
+    // search box (two rows) or the terminal. Compared only on a change: the terminal's size is known a
     // layout before the viewport's. A cursor already off screen then is one
     // the user scrolled away from, and stays where they left it.
     const terminalHeight = dims().height;
     const keepsUserScroll =
       !!props.topLineComesAndGoes &&
       validIndex &&
-      viewportHeight !== prevViewportHeight &&
+      Math.abs(viewportHeight - prevViewportHeight) === 1 &&
       terminalHeight === prevTerminalHeight &&
       scrollTarget(
         items,

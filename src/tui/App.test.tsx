@@ -12588,6 +12588,16 @@ describe("App with showTabs off", () => {
     expect(after[2]).toBe(before[1]!);
   });
 
+  it("brings a wheeled list back to the cursor for a search, as with the tabs on", async () => {
+    const many = Array.from({ length: 40 }, (_, i) => session(i + 1));
+    await open(120, many);
+    for (let i = 0; i < 12; i++) await setup.mockMouse.scroll(20, 6, "down");
+    expect((await lines()).join("\n")).not.toContain("dev:1.1 ");
+    await press("/");
+    await setup.mockInput.typeText("myapp");
+    expect((await lines()).join("\n")).toContain("dev:1.1 ");
+  });
+
   it("keeps a cursor on the last drawn row in view when the line appears", async () => {
     const many = Array.from({ length: 40 }, (_, i) => session(i + 1));
     await open(120, many);
