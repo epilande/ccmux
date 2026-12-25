@@ -12545,6 +12545,9 @@ describe("App with showTabs off", () => {
     expect(hidden[0]!.trimEnd()).toEndWith(" 1/2 shown · active");
     expect((await press("f"))[0]).not.toContain("shown");
     await press("/");
+    await setup.mockInput.typeText("m");
+    // Every row matches so far, so there is nothing to say.
+    expect((await lines()).join("\n")).not.toContain("shown");
     await setup.mockInput.typeText("nothing-matches");
     const searching = await lines();
     expect(searching[0]!.trimEnd()).toEndWith(" 0/2 shown");

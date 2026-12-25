@@ -334,9 +334,9 @@ export const ViewStrip: Component<
           ? {
               title: "",
               shown:
-                props.total == null
-                  ? undefined
-                  : `${props.sessions}/${props.total}`,
+                props.total != null && props.sessions < props.total
+                  ? `${props.sessions}/${props.total}`
+                  : undefined,
             }
           : { title: viewTitle(props.view, props.scope, dims().width) }
         : {}),
