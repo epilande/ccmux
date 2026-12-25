@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createSignal } from "solid-js";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import { testRender } from "@opentui/solid";
@@ -1126,6 +1126,142 @@ describe("Worktrees removal outcomes and cache", () => {
       scan: () => new Promise(() => {}),
     });
     expect(returned.scanCalls()).toBe(1);
+  });
+  describe("the success note's two seconds", () => {
+    // Only the notes' own timers run on this clock: the renderer needs the
+    // real one.
+    let now = 0;
+    let timers = new Map<object, { due: number; run: () => void }>();
+    let spies: { mockRestore(): void }[] = [];
+    beforeEach(() => {
+      now = 0;
+      timers = new Map();
+      const { setTimeout: realSet, clearTimeout: realClear } = globalThis;
+      spies = [
+        spyOn(globalThis, "setTimeout").mockImplementation(((
+          run: () => void,
+          ms?: number,
+          ...args: unknown[]
+        ) => {
+          if (ms !== 2_000) return realSet(run, ms, ...args);
+          const id = {};
+          timers.set(id, { due: now + ms, run });
+          return id;
+        }) as unknown as typeof setTimeout),
+        spyOn(globalThis, "clearTimeout").mockImplementation(((
+          id: ReturnType<typeof setTimeout>,
+        ) => {
+          if (!timers.delete(id as object)) realClear(id);
+        }) as typeof clearTimeout),
+      ];
+    });
+    afterEach(() => spies.forEach((spy) => spy.mockRestore()));
+
+    /** Removes alpha, up to the note being on screen. */
+    async function removeAlpha(
+      opts: {
+        width?: number;
+        compact?: boolean;
+        reload?: () => Promise<Response>;
+        rescan?: () => Promise<ScanResponse>;
+      } = {},
+    ) {
+      let removed = false;
+      const h = await mount({
+        width: opts.width ?? 120,
+        compact: opts.compact,
+        cursor: row().path,
+        list: async () =>
+          removed
+            ? (opts.reload?.() ??
+              listResponse([mainRow(), row({ path: "/repo/wt/b", name: "b" })]))
+            : listResponse([mainRow(), row()]),
+        scan: () =>
+          removed
+            ? (opts.rescan?.() ??
+              Promise.resolve({ candidates: [], skipped: [] }))
+            : Promise.resolve({ candidates: [candidate()], skipped: [] }),
+        run: async () => {
+          removed = true;
+          return Response.json(runResult([outcome()]));
+        },
+      });
+      await h.keys.pressKey("x");
+      await h.keys.pressKey("y");
+      drawn = h.frame;
+      return h;
+    }
+    let drawn: () => Promise<string>;
+    /** Moves the notes' clock, then draws whatever settled. */
+    async function after(ms: number) {
+      now += ms;
+      for (const [id, timer] of timers)
+        if (timer.due <= now) {
+          timers.delete(id);
+          timer.run();
+        }
+      return drawn();
+    }
+
+    for (const [width, compact] of [
+      [120, false],
+      [80, false],
+      [40, false],
+      [32, true],
+      [30, true],
+    ] as const)
+      it(`leaves for the full hints at ${width} columns`, async () => {
+        const h = await removeAlpha({ width, compact });
+        const noted = await after(0);
+        const note = width < 42 ? "removed 1  " : "removed 1 worktree  ";
+        expect(noted).toContain(note);
+        // The refresh has landed, and the note outlived it.
+        expect(noted).not.toContain("alpha+");
+        expect(h.refreshes()).toBe(1);
+        expect(await after(1_900)).toContain(note);
+        const gone = await after(200);
+        expect(gone).not.toContain("removed");
+        expect(gone).toContain("s ");
+      });
+
+    it("gives way to a newer flash, which gets its own two seconds", async () => {
+      const h = await removeAlpha();
+      await after(1_500);
+      await h.keys.pressKey("o");
+      expect(await after(1_900)).toContain("No GitHub PR on this row");
+      expect(await after(200)).not.toContain("No GitHub PR on this row");
+    });
+
+    it("never takes down a refusal that replaced it", async () => {
+      const h = await removeAlpha();
+      await after(500);
+      await h.keys.pressKey("x");
+      const refused = await after(0);
+      expect(refused).not.toContain("removed 1 worktree");
+      expect(refused).toContain("The main checkout cannot be removed");
+      expect(await after(5_000)).toContain("The main checkout cannot be removed");
+    });
+
+    it("never takes down the error of a reload that failed", async () => {
+      await removeAlpha({
+        reload: async () => new Response("", { status: 500 }),
+      });
+      const failed = await after(0);
+      expect(failed).not.toContain("removed 1 worktree");
+      expect(failed).toContain("500");
+      expect(await after(5_000)).toContain("500");
+    });
+
+    it("uncovers a scan still running, and a scan that failed", async () => {
+      await removeAlpha({ rescan: () => new Promise(() => {}) });
+      expect(await after(0)).toContain("removed 1 worktree");
+      expect(await after(2_100)).toContain("scanning…");
+      destroyPanel();
+      await removeAlpha({ rescan: () => Promise.reject(new Error("no gh")) });
+      expect(await after(0)).toContain("removed 1 worktree");
+      expect(await after(2_100)).toContain("no gh");
+      expect(await after(5_000)).toContain("no gh");
+    });
   });
   for (const result of [
     runResult([]),

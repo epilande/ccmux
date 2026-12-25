@@ -398,7 +398,10 @@ export function pruneFullySucceeded(result: PruneRunResult): boolean {
   );
 }
 
-export function removalNotice(count: number): string {
+/** The success note, down to its count where the footer's pinned keys leave
+ *  no room for the rest: `removed …` would lose the one thing it says. */
+function removalNotice(count: number, width: number): string {
+  if (width < 42) return `removed ${count}`;
   return `removed ${plural(count, "worktree", "worktrees")}`;
 }
 
@@ -804,7 +807,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   const [dirtyQueue, setDirtyQueue] = createSignal<PruneCandidate[]>([]);
   const [dirtyOk, setDirtyOk] = createSignal(new Set<string>());
   const [result, setResult] = createSignal<PruneRunResult | null>(null);
-  const [note, setNote] = createSignal("");
+  const [note, setNoteText] = createSignal("");
   const [measured, setMeasured] = createSignal(0);
   createEffect(() =>
     props.onRemember?.({
@@ -988,13 +991,18 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     );
     if (target !== null) listBox.scrollTo(target);
   });
-  function flash(message: string) {
+  /** A note that stays until something replaces it. Every note goes through
+   *  here, so a flash's timer never outlives its own note. */
+  function setNote(message: string) {
     clearTimeout(noteTimer);
+    setNoteText(message);
+  }
+  /** A note that leaves on its own. */
+  function flash(message: string) {
     setNote(message);
-    noteTimer = setTimeout(() => setNote(""), 2_000);
+    noteTimer = setTimeout(() => setNoteText(""), 2_000);
   }
   function load(refresh = false) {
-    clearTimeout(noteTimer);
     const gen = ++generation;
     const seedFromCache = props.isReturn && !loadedOnce;
     loadedOnce = true;
@@ -1197,8 +1205,9 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       props.onRefresh?.();
       if (pruneFullySucceeded(data)) {
         setRemoval("none");
+        // After the reload, which starts by clearing the note.
         load();
-        setNote(removalNotice(data.outcomes.length));
+        flash(removalNotice(data.outcomes.length, width()));
       } else {
         setResult(data);
         setRemoval("done");
