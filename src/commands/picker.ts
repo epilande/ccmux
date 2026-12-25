@@ -92,6 +92,7 @@ export function createPickerCommand(): Command {
 
         await tui.launchTUI({
           initialPreview: showPreview,
+          showTabs: prefs.showTabs,
           iconStyle,
           previewWidth,
           columns: prefs.columns,

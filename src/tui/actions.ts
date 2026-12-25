@@ -12,7 +12,8 @@ export const VIEW_NAMES: Readonly<Record<View, string>> = {
   start: "PRs & issues",
 };
 
-/** A sidebar overlay's title: the view, and the repo it is narrowed to. */
+/** A view's title where no tabs name it (the sidebar's overlays, the picker
+ *  with `showTabs` off): the view, and the repo it is narrowed to. */
 export function viewTitle(
   view: View,
   scope: string | null,
@@ -531,6 +532,7 @@ export function helpGroups(
   sidebar = false,
   reviewable = true,
   view: View = "sessions",
+  tabs = true,
 ) {
   const groups: { section: string; items: { key: string; desc: string }[] }[] =
     [];
@@ -546,6 +548,8 @@ export function helpGroups(
     if ("views" in action && !action.views.includes(view)) continue;
     // The sidebar's overlays cycle with h/l; its session list does not.
     if (sidebar && view === "sessions" && action.id === "views") continue;
+    // With the tabs off (`showTabs`) the picker's h/l do nothing.
+    if (!sidebar && !tabs && action.id === "views") continue;
     if (sidebar && action.section === "Preview") continue;
     // The sidebar has no palette (the rail is the binding width).
     if (sidebar && action.id === "palette") continue;
@@ -583,11 +587,12 @@ export interface PaletteCommand {
  * Every command the palette offers in `view`: each keyed action's palette
  * entries in registry order, then the palette-only actions. Gated the way
  * help is (a view that does not handle a key does not offer it, review only
- * where it is installed), and empty in the sidebar, which has no palette.
+ * where it is installed, `h`/`l` only with the tabs on), and empty in the
+ * sidebar, which has no palette.
  */
 export function paletteCommands(
   view: View,
-  opts: { sidebar?: boolean; reviewable?: boolean } = {},
+  opts: { sidebar?: boolean; reviewable?: boolean; tabs?: boolean } = {},
 ): PaletteCommand[] {
   if (opts.sidebar) return [];
   const commands: PaletteCommand[] = [];
@@ -595,6 +600,7 @@ export function paletteCommands(
     if (!("palette" in action)) continue;
     if ("views" in action && !action.views.includes(view)) continue;
     if (action.id === "review" && opts.reviewable === false) continue;
+    if (action.id === "views" && opts.tabs === false) continue;
     action.palette.forEach((entry: PaletteEntry, index) => {
       commands.push({
         id: `${action.id}:${index}`,

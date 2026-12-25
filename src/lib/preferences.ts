@@ -381,6 +381,9 @@ export interface Preferences {
   /** Show and refresh GitHub facts in session headers (default true). */
   headerFacts?: { pr?: boolean };
   showPreview?: boolean;
+  /** Draw the picker's row of view tabs (default true). Off, `h`/`l` do
+   *  nothing and `W`/`N` still open the other two views. */
+  showTabs?: boolean;
   iconStyle?: IconStyle;
   previewWidth?: number;
   command?: string;

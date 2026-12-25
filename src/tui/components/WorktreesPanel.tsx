@@ -145,6 +145,8 @@ export interface WorktreesPanelProps {
   memory?: ViewMemory;
   onRemember?: (memory: ViewMemory) => void;
   embedded?: boolean;
+  /** False when `showTabs` is off, so the footer does not offer `h/l`. */
+  tabs?: boolean;
   enabled?: boolean;
   onNavigate?: (event: KeyEvent, repo: string | null) => boolean;
   onScope?: (repo: string | null) => void;
@@ -1508,6 +1510,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         narrowed={scope() !== null}
         width={width()}
         sidebar={props.compact}
+        tabs={props.tabs}
         removable={phase() === "list" && rows().some((r) => r.candidate)}
         note={footerNote()}
         noteColor={note() || scanError() ? theme.yellow : theme.subtext}

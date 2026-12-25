@@ -17,6 +17,7 @@ import { markStartup } from "../lib/startup-timing";
 
 interface TUIOptions {
   initialPreview?: boolean;
+  showTabs?: boolean;
   iconStyle?: IconStyle;
   previewWidth?: number;
   columns?: ColumnsConfig;
@@ -86,6 +87,7 @@ export async function launchTUI(options: TUIOptions = {}): Promise<void> {
     () => (
       <App
         initialPreview={options.initialPreview}
+        showTabs={options.showTabs}
         iconStyle={options.iconStyle}
         previewWidth={options.previewWidth}
         columns={options.columns}

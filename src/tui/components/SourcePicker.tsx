@@ -95,6 +95,8 @@ export interface SourcePickerProps {
   memory?: ViewMemory;
   onRemember?: (memory: ViewMemory) => void;
   embedded?: boolean;
+  /** False when `showTabs` is off, so the footer does not offer `h/l`. */
+  tabs?: boolean;
   /** A dialog opened from this view sits over it: the view stays, dimmed,
    *  so it is still the view the user is in. */
   dimmed?: boolean;
@@ -898,6 +900,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
         narrowed={scope() !== null}
         width={contentWidth()}
         sidebar={props.compact}
+        tabs={props.tabs}
         note={note() ?? sourceNotice() ?? undefined}
         noteColor={note() ? theme.yellow : theme.subtext}
       />

@@ -635,6 +635,14 @@ While narrowed, the line ends with `scope: <repo>`, the counts read `(4/18)`, th
 
 A few signals join the right end only when something needs noticing: `● reconnecting` when the daemon connection drops, `▲ degraded` when daemon scans keep failing, `N invoking` while `ccmux invoke` workers run, `active` while <kbd>f</kbd> hides idle sessions, and `N marked` while session rows are marked. A narrow terminal first drops the `scope:` prefix, then `N invoking` and `active`, then shortens the rest (`✓N`, `●`, `▲`, which always stay), then drops the counts, then cuts the repo's name. The view names stay whole down to 40 columns, where `PRs & issues` becomes `PRs` only to make room for one of those signals.
 
+For a picker that only shows sessions, turn the tabs off:
+
+```bash
+ccmux config set showTabs false
+```
+
+The list then gets the first line, and <kbd>h</kbd>/<kbd>l</kbd> do nothing. <kbd>W</kbd>, <kbd>N</kbd> and the <kbd>:</kbd> palette still open Worktrees and PRs & issues, whose first line then names the view and its repo the way the sidebar does (`Worktrees · orbit-web`), and <kbd>q</kbd> goes back to Sessions. On Sessions the line comes back only while one of the signals above has something to say, with `n/total shown` standing in for the count while <kbd>f</kbd> or a search hides rows. It takes effect the next time the picker opens; the sidebar has no tabs and is unchanged.
+
 Worktrees shows one line per checkout: its name and branch, PR or removal reason, dirty counts, and attached agents. <kbd>Enter</kbd> goes to its agent, or opens a new-session dialog there. <kbd>d</kbd> reviews uncommitted work; <kbd>D</kbd> reviews the branch against its base. <kbd>y</kbd> copies the path; <kbd>o</kbd> opens its PR on GitHub. <kbd>/</kbd> searches by worktree or branch name, repo, and PR number or title, inside the repo filter when one is on and in collapsed repos too.
 
 PRs & issues combines open PRs and issues in one list grouped by repo. Rows stay one line, with compact checks, review, draft, labels and branch metadata; author and age appear where space permits. <kbd>/</kbd> filters both kinds. <kbd>Enter</kbd> starts work from the source or goes to its existing checkout, shown as `→ name`. <kbd>n</kbd> creates a new session here; <kbd>N</kbd> opens PRs & issues from any view.
@@ -742,7 +750,7 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Worktrees             | <kbd>W</kbd>                                                                       | Jump to Worktrees narrowed to the cursor's repo                                                                        |
 | PRs & issues          | <kbd>N</kbd>                                                                       | Open PRs & issues on the cursor's repo                                                                                 |
 | Review and hand back  | <kbd>d</kbd> / <kbd>D</kbd>                                                        | Review with [hunk](https://github.com/modem-dev/hunk), then offer to send notes to the agent (requires `hunk` on PATH) |
-| Change view           | <kbd>h</kbd> / <kbd>l</kbd>                                                        | Previous / next view                                                                                                   |
+| Change view           | <kbd>h</kbd> / <kbd>l</kbd>                                                        | Previous / next view (nothing with `showTabs` off)                                                                     |
 | Scope                 | <kbd>s</kbd>                                                                       | Worktrees, PRs & issues: all repos / cursor's repo                                                                     |
 | Collapse/expand       | <kbd>Enter</kbd> on a header                                                       | Toggle that group                                                                                                      |
 | Mark                  | <kbd>Space</kbd>                                                                   | Mark row / header's group                                                                                              |
@@ -752,7 +760,7 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Move group top/bottom | <kbd><</kbd> / <kbd>></kbd>                                                        | Pin group to top / bottom                                                                                              |
 | Rename group          | <kbd>e</kbd>                                                                       | Rename the header's (or the row's) group; a name another group has merges them                                        |
 | Collapse/expand all   | <kbd>z</kbd><kbd>m</kbd> / <kbd>z</kbd><kbd>r</kbd> or <kbd>-</kbd> / <kbd>=</kbd> | Collapse or expand all groups                                                                                          |
-| Hide idle             | <kbd>f</kbd>                                                                       | Toggle hiding idle sessions (the strip shows `n/total` and `active`); the `needs attention` band stays visible               |
+| Hide idle             | <kbd>f</kbd>                                                                       | Toggle hiding idle sessions (the first line shows `n/total` and `active`); the `needs attention` band stays visible               |
 | Cycle prompt          | <kbd>p</kbd>                                                                       | Prompt display for the `summary`/`prompt` cell: inline → own row → off                                                 |
 | Cycle group-by        | <kbd>b</kbd>                                                                       | Cycle through group-by modes                                                                                           |
 | Command palette       | <kbd>:</kbd>                                                                       | Fuzzy-find any action in the current view, including the ones with no key                                              |
@@ -834,6 +842,7 @@ ccmux config list
 | `attentionBand`              | `true`, `false`                                                              | `true`             | Pin waiting sessions in a `needs attention` band at the top of the list                                                            |
 | `theme`                      | `catppuccin-*`, `tokyo-night*`, `dracula`, `gruvbox-*`, `nord`, `rose-pine*` | `catppuccin-mocha` | TUI color theme (resolved at launch; see [Theme](#-theme))                                                                         |
 | `showPreview`                | `true`, `false`                                                              | auto               | Show preview panel on launch; unset, it opens at 140+ columns                                                                      |
+| `showTabs`                   | `true`, `false`                                                              | `true`             | Show the picker's row of view tabs; <kbd>W</kbd> and <kbd>N</kbd> work either way (see [Views and Worktrees](#views-and-worktrees)) |
 | `previewWidth`               | `20`–`80`                                                                    | `40`               | Preview panel width (percentage)                                                                                                   |
 | `command`                    | any non-blank string                                                         | `claude`           | CLI command used for session restart                                                                                               |
 | `groupBy`                    | `project`, `cwd`, `session`, `window`, `none`                                | `project`          | How sessions are grouped in the TUI                                                                                                |

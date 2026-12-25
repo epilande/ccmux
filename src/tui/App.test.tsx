@@ -12354,6 +12354,252 @@ describe("one footer across views", () => {
   });
 });
 
+describe("App with showTabs off", () => {
+  let original: typeof fetch;
+  beforeEach(() => {
+    original = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.includes("prune-candidates"))
+        return Response.json({ candidates: [], skipped: [] });
+      return Response.json({ repos: [], errors: [], headerPR: true });
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = original;
+  });
+
+  const session = (n: number, project = "myapp") =>
+    mockEnrichedSession({
+      id: `s${n}`,
+      project,
+      cwd: `/code/${project}`,
+      mainRepoRoot: `/code/${project}`,
+      tmuxPane: `%${n}`,
+      tmuxTarget: `dev:1.${n}`,
+    });
+  const lines = async () => {
+    await new Promise((done) => setTimeout(done, 0));
+    await setup.renderOnce();
+    // The list is measured on the first pass and scrolled on the next.
+    await setup.renderOnce();
+    return setup.captureCharFrame().split("\n");
+  };
+  const press = async (key: string) => {
+    setup.mockInput.pressKey(key);
+    return lines();
+  };
+  const open = async (
+    width = 120,
+    sessions = [session(1), session(2), session(3, "other")],
+    props: Record<string, unknown> = {},
+    height = 20,
+  ) => {
+    await renderApp(width, height, {
+      groupBy: "none",
+      showTabs: false,
+      ...props,
+    });
+    sseCallbacks!.onConnectionStateChange!("connected");
+    sseCallbacks!.onInit(sessions, null);
+    return lines();
+  };
+  /** A Claude invoke has no row of its own, only the count. */
+  const invoke = (id: string) =>
+    sseCallbacks!.onInvocationStarted!({
+      type: "invocation_started",
+      invocationId: id,
+      agent: "claude",
+      cwd: "/code/myapp",
+      startedAt: "2024-01-15T12:00:00Z",
+      timestamp: "2024-01-15T12:00:00Z",
+    });
+  const TAB_NAMES = /Sessions|Worktrees|PRs/;
+
+  for (const width of [120, 80, 40]) {
+    it(`gives the list the first line at ${width} columns`, async () => {
+      const on = await open(width, undefined, { showTabs: true });
+      const off = await open(width);
+      expect(on[0]).toStartWith("Sessions ");
+      // Everything under the tabs moves up one, footer aside.
+      expect(off.slice(0, 4)).toEqual(on.slice(1, 5));
+      expect(off.join("\n")).not.toMatch(TAB_NAMES);
+    });
+  }
+
+  it("does nothing on h and l in any view, and offers them nowhere", async () => {
+    const before = await open();
+    expect(before.at(-2)).not.toContain("h/l");
+    for (const key of ["h", "l"]) expect(await press(key)).toEqual(before);
+    for (const [key, title] of [
+      ["W", "Worktrees"],
+      ["N", "PRs & issues"],
+    ] as const) {
+      const view = await press(key);
+      expect(view[0]).toStartWith(`${title} · myapp ─`);
+      expect(view.at(-2)).toContain("q back");
+      expect(view.at(-2)).not.toContain("h/l");
+      expect(await press("h")).toEqual(view);
+      expect(await press("l")).toEqual(view);
+      expect((await press("?")).join("\n")).not.toContain("next view");
+      await press("?");
+      await press("q");
+    }
+    expect((await press("?")).join("\n")).not.toContain("next view");
+    await press("?");
+    // The palette replays keys, so it must not offer the two dead ones.
+    setup.mockInput.pressKey(":");
+    await setup.mockInput.typeText("view");
+    const palette = (await lines()).join("\n");
+    expect(palette).not.toContain("Next view");
+    expect(palette).not.toContain("Previous view");
+  });
+
+  it("opens W and N on the cursor's repo, names it, and goes back to Sessions", async () => {
+    const list = await open();
+    for (const keys of [["W"], ["N"], ["W", "N"], ["N", "W"]]) {
+      let view: string[] = [];
+      for (const key of keys) view = await press(key);
+      const name = keys.at(-1) === "W" ? "Worktrees" : "PRs & issues";
+      expect(view[0]).toStartWith(`${name} · myapp ─`);
+      expect(view.at(-2)).toContain("s all repos");
+      expect(await press("q")).toEqual(list);
+    }
+  });
+
+  it("flips the repo filter with s, and the title says which", async () => {
+    await open();
+    expect((await press("N"))[0]).toStartWith("PRs & issues · myapp ─");
+    expect((await press("s"))[0]).toStartWith("PRs & issues ─");
+  });
+
+  it("reaches both views from the palette", async () => {
+    await open();
+    for (const name of ["Worktrees", "PRs & issues"]) {
+      setup.mockInput.pressKey(":");
+      await lines();
+      await setup.mockInput.typeText(name);
+      await lines();
+      setup.mockInput.pressEnter();
+      await lines();
+      expect((await lines())[0]).toStartWith(`${name} · myapp ─`);
+      await press("q");
+    }
+  });
+
+  it("brings the line back for each signal and no longer", async () => {
+    const list = await open();
+    const expectLine = async (text: string) => {
+      const now = await lines();
+      expect(now[0]).toMatch(/^─+ /);
+      expect(now[0]!.trimEnd()).toEndWith(` ${text}`);
+      expect(now[0]).not.toMatch(TAB_NAMES);
+      // The rows only moved down one.
+      expect(now[1]!.slice(4)).toBe(list[0]!.slice(4));
+    };
+    const health = (degraded: boolean) =>
+      sseCallbacks!.onDaemonHealth!(
+        degraded
+          ? { degraded, reason: "ps failed", since: "2024-01-15T12:00:00Z" }
+          : { degraded },
+      );
+
+    sseCallbacks!.onConnectionStateChange!("reconnecting");
+    await expectLine("● reconnecting");
+    sseCallbacks!.onConnectionStateChange!("connected");
+    expect(await lines()).toEqual(list);
+
+    health(true);
+    await expectLine("▲ degraded");
+    health(false);
+    expect(await lines()).toEqual(list);
+
+    invoke("inv_x");
+    await expectLine("1 invoking");
+    sseCallbacks!.onInvocationFinished!({
+      type: "invocation_finished",
+      timestamp: "2024-01-15T12:00:01Z",
+      invocationId: "inv_x",
+      agent: "claude",
+      status: "succeeded",
+      durationMs: 1000,
+    });
+    expect(await lines()).toEqual(list);
+
+    // A `V` range counts its marks as it grows.
+    await press("V");
+    await expectLine("1 marked");
+    await press("j");
+    await expectLine("2 marked");
+    await press("V");
+    await press("A");
+    expect((await lines())[0]!.slice(4)).toBe(list[0]!.slice(4));
+  });
+
+  it("says how many rows f and a search hide", async () => {
+    await open(120, [
+      session(1),
+      mockEnrichedSession({ ...session(2), status: "working" }),
+    ]);
+    const hidden = await press("f");
+    expect(hidden[0]!.trimEnd()).toEndWith(" 1/2 shown · active");
+    expect((await press("f"))[0]).not.toContain("shown");
+    await press("/");
+    await setup.mockInput.typeText("nothing-matches");
+    const searching = await lines();
+    expect(searching[0]!.trimEnd()).toEndWith(" 0/2 shown");
+    expect(searching[1]).toContain("nothing-matches");
+  });
+
+  it("keeps the cursor's session and the click target when the line comes and goes", async () => {
+    // Persistent, so picking a row does not end the process.
+    await open(120, undefined, { persistent: true });
+    await press("j");
+    const rowOf = async (target: string) =>
+      (await lines()).findIndex((line) => line.includes(target));
+    const home = await rowOf("dev:1.2");
+    for (const state of ["reconnecting", "connected"] as const) {
+      sseCallbacks!.onConnectionStateChange!(state);
+      switchToPaneSpy.mockClear();
+      const y = await rowOf("dev:1.2");
+      expect(y).toBe(state === "connected" ? home : home + 1);
+      setup.mockInput.pressEnter();
+      await lines();
+      expect(switchToPaneSpy.mock.calls.map((c) => c[0])).toEqual(["%2"]);
+      switchToPaneSpy.mockClear();
+      await setup.mockMouse.click(20, y);
+      await lines();
+      expect(switchToPaneSpy.mock.calls.map((c) => c[0])).toEqual(["%2"]);
+    }
+  });
+
+  it("does not scroll a wheeled list back to the cursor when the line appears", async () => {
+    const many = Array.from({ length: 40 }, (_, i) => session(i + 1));
+    await open(120, many);
+    for (let i = 0; i < 12; i++) await setup.mockMouse.scroll(20, 6, "down");
+    const before = await lines();
+    expect(before.join("\n")).not.toContain("dev:1.1 ");
+    invoke("inv_x");
+    const after = await lines();
+    expect(after[0]).toContain("1 invoking");
+    expect(after[2]).toBe(before[1]!);
+  });
+
+  it("changes nothing in the sidebar", async () => {
+    const opts = { sidebar: true };
+    const tour = async (showTabs: boolean) => {
+      const seen = [await open(40, undefined, { ...opts, showTabs })];
+      for (const key of ["l", "W", "l", "l", "h", "?"])
+        seen.push(await press(key));
+      return seen;
+    };
+    const off = await tour(false);
+    expect(off).toEqual(await tour(true));
+    expect(off[2]!.join("\n")).toContain("Worktrees · myapp");
+    expect(off[3]!.join("\n")).toContain("PRs & issues · myapp");
+  });
+});
+
 describe("App group rename and merge (#42)", () => {
   const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
   const press = async (key: string, modifiers?: { ctrl?: boolean }) => {

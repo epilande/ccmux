@@ -87,6 +87,9 @@ interface SessionListProps {
    * leaves nothing to label.
    */
   columnHeader?: boolean;
+  /** The picker with its tabs off, whose top line exists only while it has a
+   *  signal: its coming or going must not undo the user's own scroll. */
+  topLineComesAndGoes?: boolean;
   /** Prompt display mode (cycled by the `p` key): inline, own row, or off. */
   promptDisplay?: PromptDisplay;
   /** Height of the wrapped prompt block, in lines. 0 (the default) is off. */
@@ -371,6 +374,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
 
   let initialScrollDone = false;
   let prevViewportHeight = 0;
+  let prevTerminalHeight = 0;
   let prevLayout: ResolvedColumns | undefined;
   let prevBlockKey = "";
   let prevItems: FlatItem[] | undefined;
@@ -414,6 +418,16 @@ export const SessionList: Component<SessionListProps> = (props) => {
     const viewportHeight = scrollboxRef.viewport?.height ?? 0;
     const contentHeight = scrollboxRef.content?.height ?? 0;
     if (viewportHeight <= 0 || contentHeight <= 0) return;
+
+    // The rows changed because a line above the list came or went, not the
+    // terminal. Compared only on a change: the terminal's size is known a
+    // layout before the viewport's.
+    const terminalHeight = dims().height;
+    const lineAboveMoved =
+      viewportHeight !== prevViewportHeight &&
+      terminalHeight === prevTerminalHeight;
+    if (viewportHeight !== prevViewportHeight)
+      prevTerminalHeight = terminalHeight;
 
     const validIndex = index >= 0 && index < items.length;
     const selectedKey = validIndex ? flatItemIdentity(items[index]!) : null;
@@ -477,7 +491,9 @@ export const SessionList: Component<SessionListProps> = (props) => {
 
     const isInitialLayout = !initialScrollDone;
     const viewportResized =
-      !isInitialLayout && viewportHeight !== prevViewportHeight;
+      !isInitialLayout &&
+      viewportHeight !== prevViewportHeight &&
+      !(props.topLineComesAndGoes && lineAboveMoved && userScrolled);
     const layoutChanged =
       !isInitialLayout &&
       (currentLayout !== prevLayout || currentBlockKey !== prevBlockKey);

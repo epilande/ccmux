@@ -178,6 +178,8 @@ const SERVER_INFO_RECHECK_MS = 5000;
 
 interface AppProps {
   initialPreview?: boolean;
+  /** The picker's row of view tabs (default true); the sidebar has none. */
+  showTabs?: boolean;
   iconStyle?: IconStyle;
   previewWidth?: number;
   columns?: ColumnsConfig;
@@ -370,6 +372,9 @@ export function App(props: AppProps) {
   // Both operands are fixed for the component's lifetime, so this is a plain
   // constant, not a reactive accessor.
   const reviewEnabled = !props.sidebar && hunkAtLaunch;
+  /** False only in a picker with `showTabs` off. The sidebar never had tabs
+   *  and keeps its overlays' own `h`/`l`. */
+  const tabs = props.sidebar || props.showTabs !== false;
   const store = createTUIStore({
     initialPreview: props.initialPreview,
     // Read once: the preview's width-based default is a launch decision.
@@ -1715,7 +1720,7 @@ export function App(props: AppProps) {
         } else if (view() === "worktrees")
           store.actions.showSourcePicker(store.state.scope);
         else store.actions.showWorktrees(store.state.scope);
-      } else switchMainView(nextView(view(), key === "h" ? -1 : 1));
+      } else if (tabs) switchMainView(nextView(view(), key === "h" ? -1 : 1));
     } else if (action?.id === "worktrees") openOnRepo("worktrees", repo);
     else if (action?.id === "start") openOnRepo("start", repo);
     else if (action?.id === "help") store.actions.toggleHelp();
@@ -1740,6 +1745,7 @@ export function App(props: AppProps) {
       paletteCommands(view(), {
         sidebar: props.sidebar,
         reviewable: reviewEnabled,
+        tabs,
       }),
       open.query,
     );
@@ -4921,7 +4927,7 @@ export function App(props: AppProps) {
       case "l":
         if (event.meta && store.state.showPreview)
           store.actions.resizePreview(key === "h" ? 5 : -5);
-        else if (!event.meta && !props.sidebar)
+        else if (!event.meta && !props.sidebar && tabs)
           switchMainView(nextView(view(), key === "h" ? -1 : 1));
         event.preventDefault();
         break;
@@ -4998,6 +5004,7 @@ export function App(props: AppProps) {
           when={props.sidebar}
           fallback={
             <ViewStrip
+              tabs={tabs}
               view={view()}
               scope={store.state.scope}
               sessions={store.filteredSessions().length}
@@ -5091,6 +5098,7 @@ export function App(props: AppProps) {
             columns={store.state.columns}
             ageFadeAfter={store.state.ageFadeAfter}
             columnHeader={showColumnHeader(store.state.columnHeader)}
+            topLineComesAndGoes={!tabs}
             promptLines={store.state.promptLines}
             // The same "a query is narrowing the list" the flat items are
             // built from, so the block yields exactly when rows carry
@@ -5205,6 +5213,7 @@ export function App(props: AppProps) {
             paletteMode={store.state.palette !== null}
             renameMode={store.state.palette?.rename !== undefined}
             view={view()}
+            tabs={tabs}
           />
         </Show>
 
@@ -5228,6 +5237,7 @@ export function App(props: AppProps) {
                 worktreeMemory = value;
               }}
               embedded={!props.sidebar}
+              tabs={tabs}
               enabled={panelOwnsKeys()}
               onNavigate={navigateView}
               onScope={store.actions.setScope}
@@ -5291,6 +5301,7 @@ export function App(props: AppProps) {
                 sourceMemory = value;
               }}
               embedded={!props.sidebar}
+              tabs={tabs}
               enabled={panelOwnsKeys()}
               onNavigate={navigateView}
               onScope={store.actions.setScope}
@@ -5442,6 +5453,7 @@ export function App(props: AppProps) {
             sidebar={props.sidebar}
             reviewable={reviewEnabled}
             view={view()}
+            tabs={tabs}
             onScrollboxRef={(ref) => (helpScrollbox = ref)}
           />
         </Show>

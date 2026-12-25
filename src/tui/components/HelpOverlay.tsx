@@ -146,6 +146,8 @@ interface HelpOverlayProps {
   reviewable?: boolean;
   /** The view the help describes; keys other views do not handle are left out. */
   view?: View;
+  /** False when `showTabs` is off, so `h`/`l` are not listed. */
+  tabs?: boolean;
   onScrollboxRef?: (ref: ScrollBoxRenderable) => void;
 }
 
@@ -153,7 +155,12 @@ export const HelpOverlay: Component<HelpOverlayProps> = (props) => {
   const dims = useSharedTerminalDimensions();
 
   const grouped = () =>
-    helpGroups(props.sidebar, props.reviewable === true, props.view);
+    helpGroups(
+      props.sidebar,
+      props.reviewable === true,
+      props.view,
+      props.tabs,
+    );
 
   const groups = () => grouped().filter((g) => !RIGHT_SECTIONS.has(g.section));
 
