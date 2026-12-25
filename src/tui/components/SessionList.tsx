@@ -419,17 +419,26 @@ export const SessionList: Component<SessionListProps> = (props) => {
     const contentHeight = scrollboxRef.content?.height ?? 0;
     if (viewportHeight <= 0 || contentHeight <= 0) return;
 
+    const validIndex = index >= 0 && index < items.length;
     // The rows changed because a line above the list came or went, not the
     // terminal. Compared only on a change: the terminal's size is known a
-    // layout before the viewport's.
+    // layout before the viewport's. A cursor already off screen then is one
+    // the user scrolled away from, and stays where they left it.
     const terminalHeight = dims().height;
-    const lineAboveMoved =
+    const keepsUserScroll =
+      !!props.topLineComesAndGoes &&
+      validIndex &&
       viewportHeight !== prevViewportHeight &&
-      terminalHeight === prevTerminalHeight;
+      terminalHeight === prevTerminalHeight &&
+      scrollTarget(
+        items,
+        index,
+        scrollboxRef.scrollTop,
+        prevViewportHeight,
+        sessionLines,
+      ) !== null;
     if (viewportHeight !== prevViewportHeight)
       prevTerminalHeight = terminalHeight;
-
-    const validIndex = index >= 0 && index < items.length;
     const selectedKey = validIndex ? flatItemIdentity(items[index]!) : null;
     // The lines the selected row occupies. They move on a resort, but also
     // under an unchanged index when rows above it, or the row itself, grow.
@@ -493,7 +502,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
     const viewportResized =
       !isInitialLayout &&
       viewportHeight !== prevViewportHeight &&
-      !(props.topLineComesAndGoes && lineAboveMoved && userScrolled);
+      !keepsUserScroll;
     const layoutChanged =
       !isInitialLayout &&
       (currentLayout !== prevLayout || currentBlockKey !== prevBlockKey);

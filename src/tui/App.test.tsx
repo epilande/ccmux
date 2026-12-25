@@ -12585,6 +12585,19 @@ describe("App with showTabs off", () => {
     expect(after[2]).toBe(before[1]!);
   });
 
+  it("keeps a cursor on the last drawn row in view when the line appears", async () => {
+    const many = Array.from({ length: 40 }, (_, i) => session(i + 1));
+    await open(120, many);
+    for (let i = 0; i < 25; i++) await press("j");
+    // Down, then back up until the cursor's row is the last above the footer.
+    for (let i = 0; i < 3; i++) await setup.mockMouse.scroll(20, 6, "down");
+    expect((await lines()).at(-4)).not.toContain("dev:1.26 ");
+    for (let i = 0; i < 3; i++) await setup.mockMouse.scroll(20, 6, "up");
+    expect((await lines()).at(-4)).toContain("dev:1.26 ");
+    invoke("inv_x");
+    expect((await lines()).join("\n")).toContain("dev:1.26 ");
+  });
+
   it("changes nothing in the sidebar", async () => {
     const opts = { sidebar: true };
     const tour = async (showTabs: boolean) => {
