@@ -115,6 +115,55 @@ describe("repo facts", () => {
     expect(h.cache.snapshot(["/repo"])[0]?.prs?.value).toEqual([]);
     expect(h.cache.snapshot(["/repo"])[0]?.prs?.stale).toBe(false);
   });
+  it("settles a repo with no remote, and swaps it with the counts either way", async () => {
+    let now = 0;
+    const none = { ok: false as const, error: "none", noRemote: true as const };
+    type Counts = { prs: number; issues: number };
+    let answer: SourceResult<Counts> = none;
+    const list = async () =>
+      answer.ok ? { ok: true as const, value: [pr] } : answer;
+    const cache = new RepoFactsCache({
+      now: () => now,
+      roots: async () => ["/repo"],
+      headerPR: async () => true,
+      local: async () => ({
+        ...repo,
+        worktrees: [{ path: "/repo", branch: "feature", isMain: true }],
+      }),
+      counts: async () => answer,
+      prs: list,
+      issues: async () => (answer.ok ? { ok: true, value: [] } : answer),
+      associate: async (_root, _branch, prs) => ({ ok: true, value: prs }),
+    });
+    const next = async (result: SourceResult<Counts>) => {
+      answer = result;
+      now += 60_001;
+      await cache.refresh(["/repo"]);
+      return cache.snapshot(["/repo"])[0]!;
+    };
+
+    const settled = await next(none);
+    expect(settled.noRemote).toEqual({
+      value: true,
+      updatedAt: now,
+      stale: false,
+    });
+    expect(settled.counts).toBeUndefined();
+    // A remote was added, and the lookup on it fails: no longer settled.
+    expect((await next(failed)).noRemote?.stale).toBe(true);
+    const counted = await next({ ok: true, value: { prs: 1, issues: 0 } });
+    expect(counted.noRemote).toBeUndefined();
+    expect(counted.counts?.value).toEqual({ prs: 1, issues: 0 });
+    expect(counted.branchPRs?.feature?.value).toHaveLength(1);
+    // The remote was removed: its PRs go rather than turn stale.
+    const removed = await next(none);
+    expect(removed.counts).toBeUndefined();
+    expect(removed.noRemote?.stale).toBe(false);
+    expect(removed.branchPRs?.feature).toMatchObject({
+      value: [],
+      stale: false,
+    });
+  });
   it("joins concurrent refreshes and throttles key repeat", async () => {
     const h = harness();
     await Promise.all([

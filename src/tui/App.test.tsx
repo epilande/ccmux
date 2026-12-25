@@ -12015,6 +12015,7 @@ describe("repo scope across views", () => {
     }
   });
 
+  // What a daemon older than `noRemote` sends: still readable, as before.
   it("names the filter at 40 columns when GitHub gives the repo no rows", async () => {
     const answer = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {

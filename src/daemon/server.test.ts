@@ -10219,6 +10219,8 @@ describe("GET /prs caching", () => {
   // doomed `gh` — which key-repeat on `r` would otherwise do, once per press.
   it("does not let a refresh defeat the failure backoff", async () => {
     const repo = makeRepo();
+    // With no remote it would be a settled answer, which a refresh does re-ask.
+    runFixtureGit(repo, "remote", "add", "origin", "git@github.com:o/r.git");
     const { internals } = createServer();
     const gh = withCountingGh(0, 1);
     try {

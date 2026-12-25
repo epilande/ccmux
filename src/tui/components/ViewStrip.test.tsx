@@ -213,7 +213,7 @@ it("sums the repos that answered and marks the total partial when one never did"
         stale: false,
       },
     },
-    // No GitHub remote: counts never succeed, so the fact stays absent.
+    // Has not answered yet, so the fact is absent.
     { repoRoot: "/local", repoName: "local" },
   ];
   setup = await testRender(
@@ -307,8 +307,8 @@ it("keeps the counts unmarked through a restart and marks only what the deadline
 });
 
 it("keeps a partial total's ~ through a restart that briefly omits a repo with no facts", async () => {
-  // /github answered; /local (no GitHub remote) never did, so its totals
-  // are partial. The new daemon's first answer lists only the caller's repo.
+  // /github answered; /local has not yet, so the totals are partial. The new
+  // daemon's first answer lists only the caller's repo.
   const github: RepoFacts = {
     repoRoot: "/github",
     repoName: "github",
@@ -390,6 +390,39 @@ const strip = async (width: number, extra: Partial<StripProps> = {}) => {
   expect(setup.captureCharFrame().split("\n")[1]?.trim()).toBe("");
   return setup.captureCharFrame().split("\n")[0]!.trimEnd();
 };
+it("counts a repo with no GitHub remote as answered, and any other as not", async () => {
+  const fact = <T,>(value: T, stale = false) => ({
+    value,
+    updatedAt: 1,
+    stale,
+  });
+  const named = (name: string) => ({ repoRoot: `/${name}`, repoName: name });
+  const github = {
+    ...named("github"),
+    counts: fact({ prs: 10, issues: 14 }),
+  };
+  const local = { ...named("local"), noRemote: fact(true as const) };
+  const start = async (facts: RepoFacts[]) =>
+    (await strip(100, { facts })).match(/PRs & issues( \([^)]*\))?/)?.[0];
+
+  expect(await start([local, github])).toBe(await start([github]));
+  expect(await start([local, github])).toBe("PRs & issues (24)");
+  expect(await start([local, github, named("pending")])).toBe(
+    "PRs & issues (24~)",
+  );
+  expect(
+    await start([
+      local,
+      { ...github, counts: { ...github.counts, stale: true } },
+    ]),
+  ).toBe("PRs & issues (24~)");
+  // A remote was added and its first lookup failed.
+  expect(
+    await start([github, { ...local, noRemote: fact(true as const, true) }]),
+  ).toBe("PRs & issues (24~)");
+  expect(await start([local])).toBe("PRs & issues");
+});
+
 const fgOf = (text: string) =>
   setup
     .captureSpans()

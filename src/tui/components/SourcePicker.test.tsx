@@ -157,7 +157,7 @@ async function mount(
               local: false,
             }),
           }}
-          repo={opts.repo ?? "/repo"}
+          repo={opts.repo === undefined ? "/repo" : opts.repo}
           cwd="/repo"
           compact={opts.compact}
           showPreview={opts.showPreview}
@@ -369,6 +369,81 @@ describe("SourcePicker", () => {
     expect(frame).toContain("ccmux daemon restart");
     // And it costs only its own section.
     expect(frame).toContain("#156 park the renderer while hidden");
+  });
+
+  /** A failing or remote-less repo's entry in `errors`. */
+  const local = {
+    repoRoot: "/notes",
+    repoName: "notes",
+    error: "no git remotes found",
+    noRemote: true as const,
+  };
+  const failing = {
+    repoRoot: "/web",
+    repoName: "web",
+    error: "gh: rate limited",
+  };
+  const mountWithErrors = (
+    errors: PRListResponse["errors"],
+    opts: Parameters<typeof mount>[1] = {},
+    rows = [openPR()],
+  ) =>
+    mount(
+      {
+        prs: async () =>
+          json({
+            repos: rows.length
+              ? [{ repoRoot: "/repo", repoName: "repo", prs: rows }]
+              : [],
+            errors,
+          }),
+        issues: async () => json({ repos: [], errors }),
+        worktrees: async () =>
+          json({
+            repos: errors.map((e) => ({
+              repoRoot: e.repoRoot,
+              repoName: e.repoName,
+              worktrees: [],
+            })),
+          }),
+      },
+      opts,
+    );
+
+  it("draws the same view with or without a repo that has no GitHub remote", async () => {
+    const without = await (await mountWithErrors([], { repo: null })).frame();
+    setup!.renderer.destroy();
+    fetchSpy!.mockRestore();
+    const beside = await (
+      await mountWithErrors([local], { repo: null })
+    ).frame();
+    expect(beside).toContain("#156 park the renderer while hidden");
+    expect(beside).toBe(without);
+  });
+
+  it("shows a real failure listed after a repo with no GitHub remote", async () => {
+    const harness = await mountWithErrors([local, failing], {
+      repo: null,
+      width: 120,
+    });
+    expect(await harness.frame()).toContain("gh: rate limited");
+  });
+
+  it("says once, by name, that the narrowed repo has no GitHub remote", async () => {
+    for (const width of [120, 80, 40]) {
+      const harness = await mountWithErrors(
+        [local],
+        { repo: "/notes", width },
+        [],
+      );
+      const frame = await harness.frame();
+      expect(frame.split("notes has no GitHub remote")).toHaveLength(2);
+      expect(frame.match(/remote/g)).toHaveLength(1);
+      expect(frame).not.toContain("Unavailable");
+      expect(frame).toContain("s all repos");
+      setup!.renderer.destroy();
+      fetchSpy!.mockRestore();
+    }
   });
 
   it("marks a PR whose head a worktree holds, by SHA", async () => {

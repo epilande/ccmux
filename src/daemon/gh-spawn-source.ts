@@ -14,7 +14,12 @@
  */
 
 import { localBranchExists, withRepoLock } from "./worktree-create";
-import { listWorktrees, runGit, type GitRun } from "./worktree-git";
+import {
+  hasNoRemote,
+  listWorktrees,
+  runGit,
+  type GitRun,
+} from "./worktree-git";
 
 /**
  * How long a `gh` call may take before it is killed.
@@ -121,7 +126,27 @@ export interface IssueSource {
 
 export type SourceResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /** The repo has no remote at all: a settled answer (it has no PRs or
+       *  issues) rather than a lookup that failed. See {@link settleNoRemote}. */
+      noRemote?: true;
+    };
+
+/**
+ * `result`, marked `noRemote` when it failed in a repo that has no remote.
+ *
+ * Asked only once `gh` has failed, so a repo that answers pays nothing for
+ * it, and asked again on every lookup, so a remote added later is seen.
+ */
+export async function settleNoRemote<T>(
+  cwd: string,
+  result: SourceResult<T>,
+): Promise<SourceResult<T>> {
+  if (result.ok || !(await hasNoRemote(cwd))) return result;
+  return { ...result, noRemote: true };
+}
 
 export function readString(
   row: Record<string, unknown>,

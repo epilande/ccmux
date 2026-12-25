@@ -147,6 +147,18 @@ describe("RepoAnswerCache", () => {
     expect(source.calls()).toBe(1);
   });
 
+  it("lets a refresh ask again about a repo that had no remote", async () => {
+    const subject = cache();
+    const none = { ...bad("no git remotes found"), noRemote: true as const };
+    const source = counting(none, ok("remote added"));
+
+    await subject.answer("/repo", false, source.fetch);
+    expect(await subject.answer("/repo", false, source.fetch)).toEqual(none);
+    expect(await subject.answer("/repo", true, source.fetch)).toEqual(
+      ok("remote added"),
+    );
+  });
+
   it("holds a failure for the failure TTL, not the success TTL", async () => {
     const subject = cache();
     const source = counting(bad("gh: not logged in"), ok("recovered"));

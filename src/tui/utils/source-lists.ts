@@ -50,6 +50,8 @@ const SOURCE_TIMEOUT_MS = 30_000;
 export type SourceSectionStatus =
   | { kind: "pending" }
   | { kind: "ready"; count: number }
+  /** The repo has no GitHub remote: settled, and nothing to list. */
+  | { kind: "no-remote" }
   | { kind: "unavailable"; reason: string | null };
 
 /** The scope both lists take, meaning exactly what it means on `/worktrees`. */

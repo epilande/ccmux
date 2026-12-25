@@ -95,6 +95,7 @@ import {
   preparePRBranch,
   runGh,
   seedPrompt,
+  settleNoRemote,
   type GhRun,
   type PRSource,
 } from "./gh-spawn-source";
@@ -869,7 +870,8 @@ export class DaemonServer {
   private repoFacts = new RepoFactsCache({
     roots: () => this.cachedSessionRepoRoots(),
     local: (root) => listRepoWorktreeInventory(root),
-    counts: (root) => readRepoSourceCounts(root),
+    counts: async (root) =>
+      settleNoRemote(root, await readRepoSourceCounts(root)),
     prs: (root, refresh) => this.openPRsFor(root, refresh),
     branchPRs: (root, branch, refresh) =>
       this.branchPRCache.answer(`${root}\0${branch}`, refresh === true, () =>
@@ -2714,10 +2716,10 @@ export class DaemonServer {
    * all three answers into one list, so a repo one of them can see and
    * another cannot is a section attached to nothing.
    *
-   * A repo's failure is reported per repo and never fails the response. The
-   * commonest one is structural (a checkout with no GitHub remote sitting
-   * beside one that has), and taking every other repo's list down with it
-   * would empty most of the multi-repo view over a fact about one row.
+   * A repo's failure is reported per repo and never fails the response:
+   * taking every other repo's list down with it would empty most of the
+   * multi-repo view over a fact about one row. A repo with no remote at all
+   * rides along as an entry marked `noRemote`, which is not a failure.
    */
   private async handlePRList(
     url: URL,
@@ -2753,7 +2755,12 @@ export class DaemonServer {
         if (result.ok) {
           response.repos.push({ repoRoot, repoName, prs: result.value });
         } else {
-          response.errors.push({ repoRoot, repoName, error: result.error });
+          response.errors.push({
+            repoRoot,
+            repoName,
+            error: result.error,
+            ...(result.noRemote ? { noRemote: true } : {}),
+          });
         }
       }
       response.repos.sort((a, b) => a.repoName.localeCompare(b.repoName));
@@ -2768,8 +2775,8 @@ export class DaemonServer {
 
   /** One repo's open PRs, through the cache that is also the per-repo lock. */
   private openPRsFor(repoRoot: string, refresh = false): Promise<PRListAnswer> {
-    return this.prListCache.answer(repoRoot, refresh, () =>
-      listOpenPRs(repoRoot),
+    return this.prListCache.answer(repoRoot, refresh, async () =>
+      settleNoRemote(repoRoot, await listOpenPRs(repoRoot)),
     );
   }
 
@@ -2816,7 +2823,12 @@ export class DaemonServer {
         if (result.ok) {
           response.repos.push({ repoRoot, repoName, issues: result.value });
         } else {
-          response.errors.push({ repoRoot, repoName, error: result.error });
+          response.errors.push({
+            repoRoot,
+            repoName,
+            error: result.error,
+            ...(result.noRemote ? { noRemote: true } : {}),
+          });
         }
       }
       response.repos.sort((a, b) => a.repoName.localeCompare(b.repoName));
@@ -2834,8 +2846,8 @@ export class DaemonServer {
     repoRoot: string,
     refresh = false,
   ): Promise<IssueListAnswer> {
-    return this.issueListCache.answer(repoRoot, refresh, () =>
-      listOpenIssues(repoRoot),
+    return this.issueListCache.answer(repoRoot, refresh, async () =>
+      settleNoRemote(repoRoot, await listOpenIssues(repoRoot)),
     );
   }
 

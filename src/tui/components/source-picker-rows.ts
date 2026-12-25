@@ -260,7 +260,7 @@ function sectionStatus<T extends { repoRoot: string }>(
   repoRoot: string,
   response: {
     repos: T[];
-    errors: { repoRoot: string; error: string }[];
+    errors: { repoRoot: string; error: string; noRemote?: true }[];
   } | null,
   error: string | null,
   count: (repo: T) => number,
@@ -268,6 +268,7 @@ function sectionStatus<T extends { repoRoot: string }>(
   if (error) return { kind: "unavailable", reason: error };
   if (!response) return { kind: "pending" };
   const failed = response.errors.find((row) => row.repoRoot === repoRoot);
+  if (failed?.noRemote) return { kind: "no-remote" };
   if (failed) return { kind: "unavailable", reason: failed.error };
   const repo = response.repos.find((row) => row.repoRoot === repoRoot);
   return { kind: "ready", count: repo ? count(repo) : 0 };
@@ -425,6 +426,8 @@ export function sectionText(
       return `${label} ${spinner} checking GitHub`.replace(/\s+/g, " ");
     case "ready":
       return `${label} ${status.count}`;
+    case "no-remote":
+      return `${label} none: no GitHub remote`;
     case "unavailable":
       return status.reason
         ? `${label} unavailable: ${oneLine(status.reason)}`
@@ -460,11 +463,17 @@ export function hasRows(repos: SourceRepo[]): boolean {
  * The order is deliberate. A filter that matched nothing is the user's own
  * doing and is the most likely reason, so it is answered first, before any
  * report about GitHub — the query is what they would change.
+ *
+ * A real failure outranks a repo with no GitHub remote wherever either sits
+ * in the list, and the latter is said in the ordinary color: it is an answer.
+ * `width` breaks that line after the repo's name where one line is too long,
+ * which reads better than a wrap that leaves `remote` alone on the second.
  */
 export function emptyStateText(
   repos: SourceRepo[],
   query: string,
   scopeName: string | null = null,
+  width = Infinity,
 ): { text: string; fg: string } {
   if (query.trim()) {
     return { text: noMatchText(query, scopeName), fg: theme.subtext };
@@ -483,6 +492,19 @@ export function emptyStateText(
         ? `Unavailable: ${oneLine(failed.reason)}`
         : "Unavailable",
       fg: theme.red,
+    };
+  }
+  if (sections.every((status) => status.kind === "no-remote")) {
+    if (repos.length > 1)
+      return { text: "No GitHub remotes here", fg: theme.subtext };
+    const { repoName } = repos[0]!;
+    const line = `${repoName} has no GitHub remote`;
+    return {
+      text:
+        displayWidth(line) <= width
+          ? line
+          : `${truncateText(repoName, width)}\nhas no GitHub remote`,
+      fg: theme.subtext,
     };
   }
   return { text: "Nothing open here", fg: theme.subtext };

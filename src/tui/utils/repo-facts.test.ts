@@ -244,6 +244,21 @@ describe("mergeRepoFacts", () => {
       mergeRepoFacts(previous, [warm("/repo")]).map((r) => r.repoRoot),
     ).toEqual(["/repo"]);
   });
+  it("carries a repo's missing remote through a restart, and never beside counts", () => {
+    const local: WireRepoFacts = {
+      ...bare("/repo"),
+      noRemote: { value: true, updatedAt: 1, stale: false },
+    };
+    const held = new Set(suppliedKeys([local]));
+    expect(
+      mergeRepoFacts([local], [bare("/repo")], held)[0]?.noRemote?.stale,
+    ).toBe(false);
+    expect(mergeRepoFacts([local], [bare("/repo")])[0]?.noRemote?.stale).toBe(
+      true,
+    );
+    expect(mergeRepoFacts([local], [warm("/repo")])[0]).toEqual(warm("/repo"));
+    expect(mergeRepoFacts([warm("/repo")], [local])[0]?.counts).toBeUndefined();
+  });
   it("leaves a repo the fresh answer no longer lists out", () => {
     expect(
       mergeRepoFacts([warm("/repo"), warm("/other")], [warm("/repo")]).map(
