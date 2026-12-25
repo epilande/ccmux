@@ -217,6 +217,12 @@ function projectCellParts(
   return { prefix: mode === "full" ? prefix : "", dirname, repoPrefix: false };
 }
 
+/** The name a session's row goes by, without its repo, path or branch: the
+ *  worktree's for a worktree, else the directory's. */
+export function sessionRowName(session: EnrichedSession): string {
+  return projectCellParts(session, "dirname").dirname;
+}
+
 /**
  * The project cell's path parts fit to a width budget. `projectCellParts`
  * has already applied the compact/dirname mode's prefix drop, so whatever

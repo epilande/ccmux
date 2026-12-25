@@ -130,7 +130,7 @@ describe("Footer", () => {
   it("renders preview focused help text", async () => {
     const frame = await renderFooter({ previewFocused: true });
     expect(frame).toContain("tab/esc exit");
-    expect(frame).toContain("→ pane");
+    expect(frame).toContain("typing into pane");
   });
 
   it("draws its hints in subtext, which stays legible on light themes", async () => {
@@ -192,14 +192,14 @@ describe("Footer", () => {
         previewFocusKind: "bound",
         previewFocusName: "web",
       }),
-    ).toContain("→ web · tab/esc exit");
+    ).toContain("typing into web · tab/esc exit");
     setup.renderer.destroy();
     const frame = await renderFooter({
       previewFocused: true,
       view: "worktrees",
     });
     expect(frame).toContain("j/k scroll");
-    expect(frame).not.toContain("→");
+    expect(frame).not.toContain("typing into");
   });
 
   // The pinned states must say what happened to a key in full at the
@@ -207,7 +207,7 @@ describe("Footer", () => {
   it.each([
     ["suspended", "reconnecting · keys held · tab/esc exit"],
     ["lost", "agent gone · ^n/^p next · tab/esc exit"],
-    ["bound", "→ a-very-long-project… · tab/esc exit"],
+    ["bound", "typing into a-very-long-… · tab/esc exit"],
   ] as const)("fits the %s line at 42 columns", async (kind, line) => {
     const frame = await renderFooter({
       previewFocused: true,
@@ -217,6 +217,26 @@ describe("Footer", () => {
     });
     expect(frame).toContain(line);
   });
+
+  // Only the name gives way, measured in columns: a wide glyph takes two.
+  it.each([
+    [200, "fix-login-redirect", "typing into fix-login-redirect · tab/esc"],
+    [47, "fix-login-redirect", "typing into fix-login-redirect · tab/esc exit"],
+    [46, "fix-login-redirect", "typing into fix-login-redire… · tab/esc exit"],
+    [40, "fix-login-redirect", "typing into fix-login-… · tab/esc exit"],
+    [40, "修正ログイン画面", "typing into 修正ログイ… · tab/esc exit"],
+  ] as const)(
+    "keeps the typing line whole at %i columns for %s",
+    async (width, previewFocusName, line) => {
+      const frame = await renderFooter({
+        previewFocused: true,
+        previewFocusKind: "bound",
+        previewFocusName,
+        width,
+      });
+      expect(frame).toContain(line);
+    },
+  );
 
   it("shows the new-session hints in newSessionMode", async () => {
     const frame = await renderFooter({ newSessionMode: true });

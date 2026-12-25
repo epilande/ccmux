@@ -15,7 +15,7 @@ interface FooterProps {
   previewFocused?: boolean;
   /** Which preview focus is on (see `PreviewFocus` in the store). */
   previewFocusKind?: PreviewFocus["kind"];
-  /** The pinned session's name, for the Bound line. */
+  /** The pinned session's name as its row shows it, for the Bound line. */
   previewFocusName?: string;
   groupBy?: GroupBy;
   newSessionMode?: boolean;
@@ -164,30 +164,27 @@ export const PALETTE_HINTS =
 /** The group rename prompt's keys. */
 const RENAME_HINTS = "type a name · enter rename · empty or esc cancels";
 
-/** The longest a pinned session's name may run in the Bound footer, so
- *  the line stays inside a 42-column picker's 40-column footer. */
-const FOCUS_NAME_MAX = 20;
-
 /**
  * A focused preview's footer: what happens to a key, status first so a
  * narrow footer keeps it, and every pinned line short enough for a 42-column
- * picker. A scroll focus (Worktrees, PRs & issues, a header) only scrolls.
+ * picker. Bound fits `width` by cutting the name, never what the keys do or
+ * the way out. A scroll focus (Worktrees, PRs & issues, a header) only
+ * scrolls.
  */
-export function previewFocusHints(
+function previewFocusHints(
   view: View,
   kind: PreviewFocus["kind"] = "bound",
-  name?: string,
+  name: string | undefined,
+  width: number,
 ): string {
   if (view !== "sessions" || kind === "scroll")
     return "j/k scroll · ^d/^u page · g/G ends · tab/esc exit focus";
   if (kind === "suspended") return "reconnecting · keys held · tab/esc exit";
   if (kind === "lost") return "agent gone · ^n/^p next · tab/esc exit";
-  const label = name || "pane";
-  const fitted =
-    label.length > FOCUS_NAME_MAX
-      ? `${label.slice(0, FOCUS_NAME_MAX - 1)}…`
-      : label;
-  return `→ ${fitted} · tab/esc exit`;
+  const lead = "typing into ";
+  const exit = `${HINT_SEPARATOR}tab/esc exit`;
+  const room = Math.max(1, width - displayWidth(lead + exit));
+  return lead + truncateText(name || "pane", room) + exit;
 }
 
 /**
@@ -393,6 +390,7 @@ export const Footer: Component<FooterProps> = (props) => {
               props.view ?? "sessions",
               props.previewFocusKind,
               props.previewFocusName,
+              Math.max(1, dims().width - FOOTER_PADDING),
             )}
           </Text>
         </Match>
