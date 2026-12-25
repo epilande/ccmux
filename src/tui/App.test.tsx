@@ -1164,7 +1164,7 @@ describe("App", () => {
         event: () =>
           sseCallbacks!.onSessionUpdated({ ...web(), status: "idle" }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F2 the hidden caller reappears above the pin",
@@ -1172,7 +1172,7 @@ describe("App", () => {
         active: "%20",
         event: () => sseCallbacks!.onSessionUpdated(api()),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F2 a waiting row leaves the band into a collapsed group",
@@ -1187,7 +1187,7 @@ describe("App", () => {
         event: () =>
           sseCallbacks!.onSessionUpdated({ ...web(), status: "idle" }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F2 another row starts waiting and sorts above the pin",
@@ -1196,7 +1196,7 @@ describe("App", () => {
         event: () =>
           sseCallbacks!.onSessionUpdated({ ...api(), status: "waiting" }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F2 the agent's own session id changes (non-goal: same pane)",
@@ -1208,7 +1208,7 @@ describe("App", () => {
             nativeSessionId: "conv-b",
           }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F2 OpenCode 1 sibling activity moves its aggregate id",
@@ -1224,7 +1224,25 @@ describe("App", () => {
             nativeSessionId: "sibling-b",
           }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
+      },
+      {
+        name: "F2 a worktree is named as its row is, not by its repo",
+        init: [
+          {
+            ...web(),
+            cwd: "/code/web/.claude/worktrees/fix-login-redirect/src",
+            isWorktree: true,
+            mainRepoRoot: "/code/web",
+            worktreeRoot: "/code/web/.claude/worktrees/fix-login-redirect",
+          },
+          api(),
+        ],
+        active: "%10",
+        event: () =>
+          sseCallbacks!.onSessionUpdated({ ...api(), status: "waiting" }),
+        sent: delivered("%10"),
+        footer: "typing into fix-login-redirect · tab/esc exit",
       },
       {
         name: "F3 the pinned session is removed: Lost",
@@ -1268,7 +1286,7 @@ describe("App", () => {
         before: () => sseCallbacks!.onInit([api()], "%10"),
         event: () => sseCallbacks!.onInit([web(), api()], "%10"),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F3 suspended, then back with another pid: Lost",
@@ -1297,7 +1315,7 @@ describe("App", () => {
         before: () => sseCallbacks!.onSessionRemoved("s1"),
         event: () => setup.mockInput.pressKey("n", { ctrl: true }),
         sent: delivered("%20"),
-        footer: "→ api · tab/esc exit",
+        footer: "typing into api · tab/esc exit",
         preview: "/code/api",
       },
       {
@@ -1307,7 +1325,7 @@ describe("App", () => {
         before: () => sseCallbacks!.onInit([api()], "%10"),
         event: () => setup.mockInput.pressKey("n", { ctrl: true }),
         sent: delivered("%20"),
-        footer: "→ api · tab/esc exit",
+        footer: "typing into api · tab/esc exit",
         preview: "/code/api",
       },
       {
@@ -1317,7 +1335,7 @@ describe("App", () => {
         before: () => sseCallbacks!.onInit([api()], "%10"),
         event: () => sseCallbacks!.onSessionCreated(web()),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
         preview: "/code/web",
       },
       {
@@ -1327,7 +1345,7 @@ describe("App", () => {
         before: () => sseCallbacks!.onSessionUpdated({ ...web(), pid: 999 }),
         event: () => setup.mockInput.pressKey("n", { ctrl: true }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F3 the only row changes pid, then Ctrl+P rebinds it",
@@ -1336,7 +1354,7 @@ describe("App", () => {
         before: () => sseCallbacks!.onSessionUpdated({ ...web(), pid: 999 }),
         event: () => setup.mockInput.pressKey("p", { ctrl: true }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F3 Lost never previews a replacement that reuses the id",
@@ -1357,7 +1375,7 @@ describe("App", () => {
         active: "%20",
         event: () => setup.mockInput.pressKey("n", { ctrl: true }),
         sent: delivered("%10"),
-        footer: "→ web · tab/esc exit",
+        footer: "typing into web · tab/esc exit",
       },
       {
         name: "F4 Tab on a group header is a scroll focus",
@@ -1465,7 +1483,9 @@ describe("App", () => {
       expect(sendKeysSpy.mock.calls).toEqual([
         ["%10", expect.objectContaining({ name: "tab", shift: true })],
       ]);
-      expect(setup.captureCharFrame()).toContain("→ web · tab/esc exit");
+      expect(setup.captureCharFrame()).toContain(
+        "typing into web · tab/esc exit",
+      );
       setup.mockInput.pressTab();
       await setup.renderOnce();
       expect(sendKeysSpy).toHaveBeenCalledTimes(1);
