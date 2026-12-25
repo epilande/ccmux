@@ -13,7 +13,7 @@ Sessions always lists every session, in every repo. Worktrees and PRs & issues s
 
 While narrowed, the strip ends with `scope: <repo>`, the repo's header reads `orbit-web (4 of 18)`, the footer offers `s all repos`, and the sidebar's overlay titles name the repo (`Worktrees · orbit-web`).
 
-To see only sessions, `ccmux config set showTabs false` takes the row of tabs away and gives the list its line. `h`/`l` then do nothing, in every view; `W`, `N` and the `:` palette still open the other two views and `q` leaves them. Those views say what they are on the first line, as in the sidebar (`Worktrees · orbit-web`), and `s` still flips the repo filter. On Sessions the line returns only while it has a signal to show: the connection, a degraded daemon, invokes, marks, hide-idle or a search.
+To see only sessions, `ccmux config set showTabs false` takes the picker's row of tabs away the next time it opens and gives the list its line. `h`/`l` then do nothing in any picker view (the sidebar is unchanged); `W`, `N` and the `:` palette still open the other two views and `q` leaves them. Those views say what they are on the first line, as in the sidebar (`Worktrees · orbit-web`), and `s` still flips the repo filter. On Sessions the line returns only while it has a signal to show: the connection, a degraded daemon, invokes, marks, hide-idle or a search that hides rows.
 
 | Previously                                  | Now                                                           |
 | ------------------------------------------- | ------------------------------------------------------------- |
