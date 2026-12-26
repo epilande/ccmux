@@ -51,6 +51,7 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `Ctrl+D`           | The same as `d`                                               | Scroll the preview down. Nothing with no preview                                             |
 | `Alt+H` / `Alt+L`  | The same as `h` / `l`                                         | Resize the preview. Nothing with no preview                                                  |
 | `n`                | Open the Start work list                                      | New session in this worktree. `N` opens PRs & issues                                         |
+| `Ctrl+N`           | The same as `n`                                               | Next row                                                                                     |
 | `r`                | Refresh                                                       | Restart the attached session                                                                 |
 | `R`                | The same as `r`                                               | Refresh                                                                                      |
 
@@ -84,6 +85,7 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `/`               | Worktrees                | Search                                                               |
 | `Enter` on a header | Worktrees, PRs & issues | Collapse or expand that repo                                        |
 | `gg` / `G`, `1`-`9`, `-` / `=`, `zm` / `zr`, `P`, `Ctrl+U`, `?` | Worktrees, PRs & issues | What they do on Sessions |
+| `Ctrl+P`          | Worktrees                | Previous row (PRs & issues already had it)                           |
 | `Ctrl+D`, `Alt+H` / `Alt+L` | PRs & issues   | What they do on Sessions (Worktrees already had them, see above)     |
 
 ## Keys that did not change
