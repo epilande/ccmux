@@ -59,8 +59,6 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `r`       | Refresh | Restart the session on this row's checkout   |
 | `R`       | Refresh | Refresh                                      |
 
-In the sidebar, Worktrees and PRs & issues are still overlays: there `l` moves between the two and `h` returns to Sessions.
-
 ## New keys
 
 | Key               | Where                    | What it does                                                         |
@@ -90,7 +88,7 @@ On Sessions: `j`/`k` and the arrows, `Ctrl+N`/`Ctrl+P`, `gg`/`G`, `1`-`9`, `/`, 
 
 ## The three views
 
-The picker now has three persistent views: Sessions, Worktrees, and PRs & issues. `h`/`l` cycle them. The sidebar keeps compact `W`/`N` overlays without a strip: there `h`/`l` move between the Worktrees and PRs & issues panels and `h` returns to Sessions, and on the sidebar's Sessions list they do nothing.
+The picker now has three persistent views: Sessions, Worktrees, and PRs & issues. `h`/`l` cycle them. The sidebar keeps compact `W`/`N` overlays without a strip: there `l` moves between the Worktrees and PRs & issues panels and `h` returns to Sessions, and on the sidebar's Sessions list they do nothing.
 
 Sessions always lists every session, in every repo. Worktrees and PRs & issues share one repo filter:
 
