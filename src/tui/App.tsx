@@ -107,7 +107,8 @@ import {
   HandoffDialog,
   type HandoffEndpoint,
 } from "./components/HandoffDialog";
-import { agentColorFor, sessionRowName } from "./components/SessionItem";
+import { agentColorFor } from "./components/SessionItem";
+import { sessionName } from "./utils/session-name";
 import { getAgentDisplayName } from "../lib/agents";
 import { applyTurnsKey } from "./turns-selection";
 import { MAX_TURNS, renderTurns } from "../daemon/transcript-read";
@@ -3937,11 +3938,10 @@ export function App(props: AppProps) {
    * keys read the live box of the view on screen, or none.
    */
   const previewBoxes: Partial<Record<View, ScrollBoxRenderable>> = {};
-  /** What the focused footer calls the pinned session: its row's name, not
-   *  `project`, which every worktree of a repo shares. */
-  const focusedRowName = () => {
+  /** What the focused footer calls the pinned session. */
+  const focusedName = () => {
     const session = store.focusedSession();
-    return session ? sessionRowName(session) : undefined;
+    return session ? sessionName(session) : undefined;
   };
   /** A Lost pin's own label, or null while the preview is anything else. */
   const lostPinLabel = () => {
@@ -5210,7 +5210,7 @@ export function App(props: AppProps) {
             helpMode={store.state.showHelp}
             previewFocused={store.state.previewFocused}
             previewFocusKind={store.previewFocus().kind}
-            previewFocusName={focusedRowName()}
+            previewFocusName={focusedName()}
             groupBy={store.state.groupBy}
             newSessionMode={store.state.newSession !== null}
             newSessionOption={newSessionOptionMode()}

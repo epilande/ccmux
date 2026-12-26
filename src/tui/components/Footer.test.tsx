@@ -207,7 +207,7 @@ describe("Footer", () => {
   it.each([
     ["suspended", "reconnecting · keys held · tab/esc exit"],
     ["lost", "agent gone · ^n/^p next · tab/esc exit"],
-    ["bound", "typing into a-very-long-… · tab/esc exit"],
+    ["bound", "typing into a-very…indeed · tab/esc exit"],
   ] as const)("fits the %s line at 42 columns", async (kind, line) => {
     const frame = await renderFooter({
       previewFocused: true,
@@ -222,9 +222,17 @@ describe("Footer", () => {
   it.each([
     [200, "fix-login-redirect", "typing into fix-login-redirect · tab/esc"],
     [47, "fix-login-redirect", "typing into fix-login-redirect · tab/esc exit"],
-    [46, "fix-login-redirect", "typing into fix-login-redire… · tab/esc exit"],
-    [40, "fix-login-redirect", "typing into fix-login-… · tab/esc exit"],
-    [40, "修正ログイン画面", "typing into 修正ログイ… · tab/esc exit"],
+    [46, "fix-login-redirect", "typing into fix-logi…redirect · tab/esc exit"],
+    [40, "fix-login-redirect", "typing into fix-l…irect · tab/esc exit"],
+    [
+      120,
+      "orbit-web/fix-auth",
+      "typing into orbit-web/fix-auth · tab/esc exit",
+    ],
+    [80, "orbit-web/fix-auth", "typing into orbit-web/fix-auth · tab/esc exit"],
+    [40, "orbit-web/fix-auth", "typing into orbit…-auth · tab/esc exit"],
+    [40, "lunar-api/fix-auth", "typing into lunar…-auth · tab/esc exit"],
+    [40, "修正ログイン画面", "typing into 修正…ン画面 · tab/esc exit"],
   ] as const)(
     "keeps the typing line whole at %i columns for %s",
     async (width, previewFocusName, line) => {

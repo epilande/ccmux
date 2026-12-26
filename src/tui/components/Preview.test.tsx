@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, mock } from "bun:test";
 import { mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { createSignal } from "solid-js";
+import { createSignal, type JSX } from "solid-js";
 import { testRender } from "@opentui/solid";
 import {
   RGBA,
@@ -42,6 +42,7 @@ mock.module("../utils/tmux", () => ({
 const { Preview, metadataSegments, trimTrailingBlankLines } = await import(
   "./Preview",
 );
+const { LostPreview } = await import("./PreviewFrame");
 const { setDaemonSocketPath } = await import("../utils/server-guard");
 // After the mock too: store imports utils/tmux, and since Bun 1.5 mocking it
 // re-evaluates a store an earlier test file loaded, so a static import would
@@ -461,7 +462,7 @@ describe("Preview header rows (issue #200)", () => {
     const frame = setup.captureCharFrame();
     const headerRow = frame
       .split("\n")
-      .find((l) => l.includes("ccmux-worktree"));
+      .find((l) => l.includes("…") && l.includes("name-x"));
     expect(headerRow).toBeDefined();
     // Icon and word both intact at the end of the row.
     expect(headerRow!).toMatch(/\S waiting\s*$/);
@@ -469,6 +470,81 @@ describe("Preview header rows (issue #200)", () => {
     expect(headerRow!).toContain("…");
     expect(headerRow!).not.toContain(longProject);
   });
+});
+
+describe("session naming in the preview", () => {
+  const tree = (project: string) =>
+    mockEnrichedSession({
+      project,
+      cwd: `/code/${project}/.worktrees/fix-auth`,
+      gitBranch: "fix-auth",
+      isWorktree: true,
+      mainRepoRoot: `/code/${project}`,
+      worktreeRoot: `/code/${project}/.worktrees/fix-auth`,
+      status: "working",
+      tmuxPane: "%1",
+    });
+  const lines = async (node: () => JSX.Element, width: number) => {
+    const [tick] = createSignal(0);
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick }}>{node()}</TickContext.Provider>
+      ),
+      { width, height: 12 },
+    );
+    await setup.renderOnce();
+    return setup
+      .captureCharFrame()
+      .split("\n")
+      .map((line) => line.replace(/^│/, "").trim());
+  };
+
+  // 30 is the sidebar's width; a 40% preview has 45, 29, 13 and 9 columns.
+  it.each([
+    [120, 40, "orbit-web/fix-auth", "lunar-api/fix-auth"],
+    [80, 40, "orbit-web/fix-auth", "lunar-api/fix-auth"],
+    [40, 70, "orbit-w…ix-auth", "lunar-a…ix-auth"],
+    [40, 40, "o…h", "l…h"],
+    [30, 70, "orbi…uth", "luna…uth"],
+  ])(
+    "tells two repos' fix-auth apart in the header at %i columns, %i%%",
+    async (width, percent, orbit, lunar) => {
+      for (const [repo, name] of [
+        ["orbit-web", orbit],
+        ["lunar-api", lunar],
+      ] as const) {
+        const frame = await lines(
+          () => <Preview session={tree(repo)} width={percent} />,
+          width,
+        );
+        expect(frame[0]).toStartWith(`${name} `);
+        expect(frame[0]).toEndWith(" working");
+        // The next rows keep their places: nothing wrapped.
+        expect(frame[1]).toContain("/cod");
+        expect(frame[2]).toStartWith(`${repo}:`.slice(0, 8));
+        expect(frame[3]).toMatch(/^─+$/);
+        setup.renderer.destroy();
+      }
+    },
+  );
+
+  it.each([
+    [120, 40, ["orbit-web/fix-auth is gone", "keys are held, nothing is sent"]],
+    [80, 40, ["orbit-web/fix-auth is gone", "keys are held, nothing is se…"]],
+    [40, 40, ["orbit-…x-auth", "is gone", "keys are hel…"]],
+    [30, 40, ["orbi…auth", "is gone", "keys are…"]],
+  ])(
+    "names a Lost pin and says it is gone at %i columns, %i%%",
+    async (width, percent, expected) => {
+      const frame = await lines(
+        () => <LostPreview label="orbit-web/fix-auth" width={percent} />,
+        width,
+      );
+      expect(frame.slice(0, expected.length)).toEqual(expected);
+      expect(frame[expected.length]).toStartWith("^n/^p");
+      expect(frame[expected.length + 1]).toBe("");
+    },
+  );
 });
 
 describe("trimTrailingBlankLines", () => {
