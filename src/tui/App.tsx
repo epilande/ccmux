@@ -3962,9 +3962,9 @@ export function App(props: AppProps) {
   let hydrationAbort: AbortController | null = null;
   let helpScrollbox: ScrollBoxRenderable | undefined;
   const [previewRefreshKey, setPreviewRefreshKey] = createSignal(0);
-  /** Types a key into the focused preview's pane, in order. A pin that goes
-   *  Lost drops what is still queued for it, since another process (a shell,
-   *  once the agent has exited) may hold the pane by now. */
+  /** Types a key into the focused preview's pane, in order. A key whose
+   *  turn comes while its pin is Lost is dropped, since another process (a
+   *  shell, once the agent has exited) may hold the pane by now. */
   const forwardKey = createKeySendQueue(async (pane, key) => {
     const focus = store.previewFocus();
     if (focus.kind === "lost" && focus.pane === pane) return;
