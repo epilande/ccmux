@@ -42,6 +42,7 @@ interface TUIOptions {
   theme?: ThemeConfig;
   reviewHandback?: Preferences["reviewHandback"];
   forkableAgents?: string[];
+  onUpgradeNoticeDismissed?: () => void;
 }
 
 export async function launchTUI(options: TUIOptions = {}): Promise<void> {
@@ -111,6 +112,7 @@ export async function launchTUI(options: TUIOptions = {}): Promise<void> {
         lastSpawnAgent={options.lastSpawnAgent}
         reviewHandback={options.reviewHandback}
         forkableAgents={options.forkableAgents}
+        onUpgradeNoticeDismissed={options.onUpgradeNoticeDismissed}
       />
     ),
     renderer,

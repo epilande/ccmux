@@ -25,6 +25,7 @@ import {
   createCompletionCommand,
   createCompleteCommand,
 } from "./commands/completion";
+import { settleFreshInstall } from "./lib/upgrade-notice";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -34,7 +35,10 @@ export function createProgram(): Command {
     .description(
       "Track all your AI coding agents (Claude Code, Codex, Cursor, ...) in tmux and jump to the one that needs you",
     )
-    .version(pkg.version);
+    .version(pkg.version)
+    // Before the command, which may create the files that make a fresh
+    // install look like an old one. Not run for `--version` or `--help`.
+    .hook("preAction", () => settleFreshInstall());
 
   program.addCommand(createDaemonCommand());
   program.addCommand(createShowCommand());
