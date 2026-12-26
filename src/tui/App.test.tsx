@@ -1492,6 +1492,88 @@ describe("App", () => {
       expect(setup.captureCharFrame()).not.toContain("tab/esc exit");
     });
 
+    // Sends that overlap finish in any order, so each waits for the last.
+    // What is still waiting stays with the pane it was typed into, unless
+    // that pane's agent is gone.
+    describe("keys typed faster than tmux takes them", () => {
+      const flush = () => new Promise<void>((done) => setImmediate(done));
+      const sent = () =>
+        sendKeysSpy.mock.calls.map(([pane, key]) => `${pane} ${key.name}`);
+
+      /** Focus web (%10) and type `keys` while the first send is held;
+       *  returns the release for it. */
+      async function typeWhileHeld(...keys: string[]) {
+        await renderApp(120, 20, {
+          groupBy: "none",
+          hideIdle: true,
+          initialPreview: true,
+        });
+        sseCallbacks!.onInit([web(), api()], "%10");
+        await setup.renderOnce();
+        setup.mockInput.pressTab();
+        await setup.renderOnce();
+        sendKeysSpy.mockClear();
+        const first = Promise.withResolvers<boolean>();
+        sendKeysSpy.mockImplementationOnce(() => first.promise);
+        for (const key of keys) setup.mockInput.pressKey(key);
+        await flush();
+        expect(sent()).toEqual([`%10 ${keys[0]}`]);
+        return first;
+      }
+
+      it("sends them one at a time in typed order, past a failed send", async () => {
+        const first = await typeWhileHeld("a", "b");
+        setup.mockInput.pressBackspace();
+        setup.mockInput.pressArrow("left");
+        setup.mockInput.pressEnter();
+        await flush();
+        expect(sent()).toEqual(["%10 a"]);
+        first.reject(new Error("tmux failed"));
+        await flush();
+        expect(sent()).toEqual([
+          "%10 a",
+          "%10 b",
+          "%10 backspace",
+          "%10 left",
+          "%10 return",
+        ]);
+      });
+
+      it("keeps them on their own pane after leaving the preview", async () => {
+        const first = await typeWhileHeld("a", "b");
+        setup.mockInput.pressTab();
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).not.toContain("tab/esc exit");
+        first.resolve(true);
+        await flush();
+        expect(sent()).toEqual(["%10 a", "%10 b"]);
+      });
+
+      it("keeps them on their own pane after Ctrl+N", async () => {
+        const first = await typeWhileHeld("a", "b");
+        setup.mockInput.pressKey("n", { ctrl: true });
+        await setup.renderOnce();
+        setup.mockInput.pressKey("c");
+        first.resolve(true);
+        await flush();
+        expect(sent()).toEqual(["%10 a", "%10 b", "%20 c"]);
+      });
+
+      it("drops them when the agent goes away, and types into the next one", async () => {
+        const first = await typeWhileHeld("a", "b");
+        sseCallbacks!.onSessionRemoved("s1");
+        await setup.renderOnce();
+        first.resolve(false);
+        await flush();
+        expect(sent()).toEqual(["%10 a"]);
+        setup.mockInput.pressKey("n", { ctrl: true });
+        await setup.renderOnce();
+        setup.mockInput.pressKey("c");
+        await flush();
+        expect(sent()).toEqual(["%10 a", "%20 c"]);
+      });
+    });
+
     it("leaves on Shift+Tab when the pin is not Bound", async () => {
       await renderApp(120, 20, {
         groupBy: "none",

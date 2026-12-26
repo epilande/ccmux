@@ -75,6 +75,7 @@ import {
 } from "./utils/tmux";
 import type { SwitchToPaneResult } from "./utils/client-switch";
 import { tmuxArgv } from "../lib/tmux-exec";
+import { createKeySendQueue } from "./utils/key-send-queue";
 import { isSameServerCached, setDaemonSocketPath } from "./utils/server-guard";
 import { useSharedTerminalDimensions } from "./utils/use-shared-dimensions";
 import { getDaemonUrl, resolvedHomeDir, STATE_FILE } from "../lib/config";
@@ -3961,6 +3962,15 @@ export function App(props: AppProps) {
   let hydrationAbort: AbortController | null = null;
   let helpScrollbox: ScrollBoxRenderable | undefined;
   const [previewRefreshKey, setPreviewRefreshKey] = createSignal(0);
+  /** Types a key into the focused preview's pane, in order. A pin that goes
+   *  Lost drops what is still queued for it, since another process (a shell,
+   *  once the agent has exited) may hold the pane by now. */
+  const forwardKey = createKeySendQueue(async (pane, key) => {
+    const focus = store.previewFocus();
+    if (focus.kind === "lost" && focus.pane === pane) return;
+    await sendKeys(pane, key);
+    setPreviewRefreshKey((k) => k + 1);
+  });
   const [initialDataReceived, setInitialDataReceived] = createSignal(false);
 
   onMount(() => {
@@ -4541,8 +4551,7 @@ export function App(props: AppProps) {
       } else if (event.ctrl && (key === "d" || key === "u")) {
         pagePreview(key === "d" ? 1 : -1);
       } else if (focus.kind === "bound" && ensureSameServer()) {
-        sendKeys(focus.pane, event);
-        setPreviewRefreshKey((k) => k + 1);
+        forwardKey(focus.pane, event);
       }
       event.preventDefault();
       return;
