@@ -712,3 +712,67 @@ it("draws a signal that arrives after the first paint ahead of the scope", async
   expect(line()).toMatch(/issues ─+$/);
   expect(line().length).toBe(96);
 });
+
+describe("with the tabs off", () => {
+  const counts = { sessions: " (2)", worktrees: " (4)", start: " (6)" };
+  const all: StripStatus = {
+    connectionState: "reconnecting",
+    daemonDegraded: true,
+    invokeInFlight: 2,
+    hideIdle: true,
+    marked: 3,
+  };
+  const texts = (width: number, title: string, status = all) => {
+    const fit = fitStrip({
+      counts,
+      status,
+      scopeName: "ignored",
+      title,
+      shown: "2/8",
+      width,
+    });
+    return [fit.title, fit.signals.map((s) => s.text).join(fit.sep), fit.scope];
+  };
+
+  it("spends the signals before the title, and never the last three", () => {
+    expect(texts(120, "")).toEqual([
+      "",
+      "● reconnecting · ▲ degraded · 2 invoking · 2/8 shown · active · 3 marked",
+      "",
+    ]);
+    expect(texts(40, "")).toEqual(["", "● reconnecting · ▲ degraded · 3 marked", ""]);
+    const title = "PRs & issues · payments-reconciliation";
+    expect(texts(120, title)[0]).toBe(title);
+    expect(texts(40, title)).toEqual([
+      "PRs & issues · payments-re…",
+      "● · ▲ · ✓3",
+      "",
+    ]);
+  });
+
+  it("fits every width it is given", async () => {
+    for (const view of ["sessions", "worktrees", "start"] as const)
+      for (const width of [120, 80, 40, 20]) {
+        setup = await testRender(
+          () => (
+            <ViewStrip
+              {...all}
+              tabs={false}
+              view={view}
+              scope="/code/payments-reconciliation-service"
+              sessions={2}
+              total={8}
+              facts={[]}
+              onView={() => {}}
+            />
+          ),
+          { width, height: 2 },
+        );
+        await setup.renderOnce();
+        const [line, next] = setup.captureCharFrame().split("\n");
+        expect(line).toMatch(/─ .*●.*▲.*3( marked)?$/);
+        expect(next!.trim()).toBe("");
+        setup.renderer.destroy();
+      }
+  });
+});

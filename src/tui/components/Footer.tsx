@@ -43,6 +43,8 @@ interface FooterProps {
   /** The view whose keys a focused preview takes: Sessions sends them to the
    *  pane, Worktrees and PRs & issues scroll the preview. */
   view?: View;
+  /** False when `showTabs` is off, so `h/l` is not offered. */
+  tabs?: boolean;
 }
 
 /** The box pads one column on each side. */
@@ -118,6 +120,8 @@ export function footerHints(
     narrowed?: boolean;
     /** The list shows a removable row, so `a` has something to mark. */
     removable?: boolean;
+    /** False when `showTabs` is off, so `h/l` is not offered. */
+    tabs?: boolean;
   } = {},
 ): HintSegment[] {
   const segments: HintSegment[] = [];
@@ -129,6 +133,7 @@ export function footerHints(
     // The sidebar's session list does not cycle views, and the rail has no
     // palette.
     if (opts.sidebar && view === "sessions" && action.id === "views") continue;
+    if (action.id === "views" && opts.tabs === false) continue;
     if (opts.sidebar && action.id === "palette") continue;
     if (action.id === "markAll" && !opts.removable) continue;
     const { key } = hint;
@@ -205,6 +210,7 @@ export function hintLine(
     /** The view shows one repo, so `s` goes back to all of them. */
     narrowed?: boolean;
     removable?: boolean;
+    tabs?: boolean;
     note?: string;
   } = {},
 ): { note: string; hints: string } {
@@ -268,6 +274,7 @@ export const HintLine: Component<{
   sidebar?: boolean;
   narrowed?: boolean;
   removable?: boolean;
+  tabs?: boolean;
   note?: string;
   noteColor?: string;
 }> = (props) => {
@@ -439,6 +446,7 @@ export const Footer: Component<FooterProps> = (props) => {
             view="sessions"
             width={Math.max(1, dims().width - FOOTER_PADDING)}
             groupBy={props.groupBy}
+            tabs={props.tabs}
           />
         </Match>
       </Switch>

@@ -87,6 +87,9 @@ interface SessionListProps {
    * leaves nothing to label.
    */
   columnHeader?: boolean;
+  /** The picker with its tabs off, whose top line exists only while it has a
+   *  signal: its coming or going must not undo the user's own scroll. */
+  topLineComesAndGoes?: boolean;
   /** Prompt display mode (cycled by the `p` key): inline, own row, or off. */
   promptDisplay?: PromptDisplay;
   /** Height of the wrapped prompt block, in lines. 0 (the default) is off. */
@@ -371,6 +374,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
 
   let initialScrollDone = false;
   let prevViewportHeight = 0;
+  let prevTerminalHeight = 0;
   let prevLayout: ResolvedColumns | undefined;
   let prevBlockKey = "";
   let prevItems: FlatItem[] | undefined;
@@ -416,6 +420,25 @@ export const SessionList: Component<SessionListProps> = (props) => {
     if (viewportHeight <= 0 || contentHeight <= 0) return;
 
     const validIndex = index >= 0 && index < items.length;
+    // One row changed because a line above the list came or went, not the
+    // search box (two rows) or the terminal. Compared only on a change: the terminal's size is known a
+    // layout before the viewport's. A cursor already off screen then is one
+    // the user scrolled away from, and stays where they left it.
+    const terminalHeight = dims().height;
+    const keepsUserScroll =
+      !!props.topLineComesAndGoes &&
+      validIndex &&
+      Math.abs(viewportHeight - prevViewportHeight) === 1 &&
+      terminalHeight === prevTerminalHeight &&
+      scrollTarget(
+        items,
+        index,
+        scrollboxRef.scrollTop,
+        prevViewportHeight,
+        sessionLines,
+      ) !== null;
+    if (viewportHeight !== prevViewportHeight)
+      prevTerminalHeight = terminalHeight;
     const selectedKey = validIndex ? flatItemIdentity(items[index]!) : null;
     // The lines the selected row occupies. They move on a resort, but also
     // under an unchanged index when rows above it, or the row itself, grow.
@@ -477,7 +500,9 @@ export const SessionList: Component<SessionListProps> = (props) => {
 
     const isInitialLayout = !initialScrollDone;
     const viewportResized =
-      !isInitialLayout && viewportHeight !== prevViewportHeight;
+      !isInitialLayout &&
+      viewportHeight !== prevViewportHeight &&
+      !keepsUserScroll;
     const layoutChanged =
       !isInitialLayout &&
       (currentLayout !== prevLayout || currentBlockKey !== prevBlockKey);

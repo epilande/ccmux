@@ -56,6 +56,13 @@ export const KNOWN_KEYS: Record<
     description: "Show preview panel in picker (true, false)",
     choices: BOOLEAN_CHOICES,
   },
+  showTabs: {
+    validate: (v) => v === "true" || v === "false",
+    parse: (v) => v === "true",
+    description:
+      "Show the row of view tabs in picker; W and N open the views either way (true, false; default true)",
+    choices: BOOLEAN_CHOICES,
+  },
   previewWidth: {
     validate: (v) => {
       const n = Number(v);

@@ -691,6 +691,22 @@ describe("KNOWN_KEYS.attentionBand", () => {
   });
 });
 
+describe("KNOWN_KEYS.showTabs", () => {
+  const spec = KNOWN_KEYS.showTabs!;
+
+  it("accepts booleans only", () => {
+    expect(spec.validate("true")).toBe(true);
+    expect(spec.validate("false")).toBe(true);
+    expect(spec.validate("off")).toBe(false);
+  });
+
+  it("parses to a boolean and completes", () => {
+    expect(spec.parse("false")).toBe(false);
+    expect(completableConfigKeys()).toContain("showTabs");
+    expect(configValueChoices("showTabs")).toEqual(["true", "false"]);
+  });
+});
+
 describe("config set statusBar.*", () => {
   it("merges settings and rejects invalid values without changing preferences", async () => {
     store = { statusBar: { unreadIcon: "*" } };

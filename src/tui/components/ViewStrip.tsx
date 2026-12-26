@@ -1,7 +1,7 @@
 import { createMemo, For, Show, type Component } from "solid-js";
 import type { RepoFacts } from "../../daemon/repo-facts";
 import { factsCount } from "../utils/repo-facts";
-import { VIEWS, VIEW_NAMES, type View } from "../actions";
+import { VIEWS, VIEW_NAMES, viewTitle, type View } from "../actions";
 import { theme } from "../theme";
 import { Text } from "./Text";
 import type { ConnectionState } from "../utils/sse";
@@ -49,6 +49,21 @@ const TAB_STUB = 3;
 function tabDressing(view: View): number {
   return view === VIEWS[0] ? TAB_DRESSING - TAB_STUB : TAB_DRESSING;
 }
+/** Columns the tabs take, dressing included. */
+function tabsWidth(tabs: Record<View, FittedTab>): number {
+  return VIEWS.reduce(
+    (n, v) =>
+      n +
+      tabDressing(v) +
+      displayWidth(tabs[v].name) +
+      displayWidth(tabs[v].count),
+    0,
+  );
+}
+/** Columns the title takes, with the space before the rule. */
+function titleWidth(title: string): number {
+  return title ? displayWidth(title) + 1 : 0;
+}
 /** Rule cells kept between the tabs and the right end, so the two never
  *  run together as `PRs & issues  api-server`. */
 const MIN_FILL = 1;
@@ -71,6 +86,8 @@ export interface FittedTab {
 /** The whole strip as fitted to its width. */
 export interface StripFit {
   tabs: Record<View, FittedTab>;
+  /** What stands in the tabs' place with `showTabs` off, `""` for nothing. */
+  title: string;
   signals: RightSegment[];
   /** Between the items of the right end: ` · `, or a space when tight. */
   sep: string;
@@ -97,6 +114,10 @@ export interface StripFit {
  *
  * The fit is not told which view is active: the active tab differs only in
  * color and weight, so switching views never moves a label.
+ *
+ * With `title` set (the tabs are off) the line is that title and the
+ * signals: `n/total shown` drops first, the other signals give way as in
+ * step 2, then the title is cut, then step 5's separator.
  */
 export function fitStrip(input: {
   /** Each tab's count as drawn after its name (` (6)`), or `""`. */
@@ -104,6 +125,11 @@ export function fitStrip(input: {
   status: StripStatus;
   /** The narrowed repo's name, or `""` for all repos. */
   scopeName: string;
+  /** Replaces the tabs and the scope; `""` leaves only the signals. */
+  title?: string;
+  /** `n/total` while `f` or a search hides sessions, for the line without
+   *  tabs. With them on, the Sessions tab's own count says it. */
+  shown?: string;
   width: number;
 }): StripFit {
   const { status } = input;
@@ -133,6 +159,12 @@ export function fitStrip(input: {
       fg: theme.peach,
       shrink: 0,
     });
+  if (input.shown)
+    signals.push({
+      forms: [`${input.shown} shown`, ""],
+      fg: theme.subtext,
+      shrink: -1,
+    });
   if (status.hideIdle)
     signals.push({ forms: ["active", ""], fg: theme.subtext, shrink: 1 });
   if (status.marked)
@@ -152,17 +184,12 @@ export function fitStrip(input: {
   ) as Record<View, FittedTab>;
   let prefix = SCOPE_PREFIX;
   let sep = SEP;
-  let scope = input.scopeName;
+  const tabless = input.title !== undefined;
+  let title = input.title ?? "";
+  let scope = tabless ? "" : input.scopeName;
 
   const used = () => {
-    const tabCols = VIEWS.reduce(
-      (n, v) =>
-        n +
-        tabDressing(v) +
-        displayWidth(tabs[v].name) +
-        displayWidth(tabs[v].count),
-      0,
-    );
+    const tabCols = tabless ? titleWidth(title) : tabsWidth(tabs);
     const parts = [
       ...shown().map((s) => s.text),
       ...(scope ? [prefix + scope] : []),
@@ -177,16 +204,25 @@ export function fitStrip(input: {
   };
   const fits = () => used() <= input.width;
 
-  const steps: (() => void)[] = [
+  const signalSteps = signals
+    .map((s, i) => ({ i, shrink: s.shrink }))
+    .sort((x, y) => x.shrink - y.shrink)
+    .map(
+      ({ i }) =>
+        () =>
+          (level[i] = signals[i]!.forms.length - 1),
+    );
+  const tablessSteps = [
+    ...signalSteps,
+    () => {
+      const room = input.width - (used() - displayWidth(title));
+      title = room < 1 ? "" : truncateText(title, room);
+    },
+    () => (sep = " "),
+  ];
+  const tabSteps = [
     () => (prefix = ""),
-    ...signals
-      .map((s, i) => ({ i, shrink: s.shrink }))
-      .sort((x, y) => x.shrink - y.shrink)
-      .map(
-        ({ i }) =>
-          () =>
-            (level[i] = signals[i]!.forms.length - 1),
-      ),
+    ...signalSteps,
     () => VIEWS.forEach((v) => (tabs[v].count = "")),
     () => {
       // Below two columns the name would be a lone `…`.
@@ -196,11 +232,18 @@ export function fitStrip(input: {
     () => (tabs.start.name = SHORT_START_NAME),
     () => (sep = " "),
   ];
-  for (const step of steps) {
+  for (const step of tabless ? tablessSteps : tabSteps) {
     if (fits()) break;
     step();
   }
-  return { tabs, signals: shown(), sep, prefix: scope ? prefix : "", scope };
+  return {
+    tabs,
+    title,
+    signals: shown(),
+    sep,
+    prefix: scope ? prefix : "",
+    scope,
+  };
 }
 
 /**
@@ -228,9 +271,16 @@ export function fitStrip(input: {
  * ahead of the scope and joined to it by the same ` · `: `──── ●
  * reconnecting · 1 invoking · scope: orbit-web`. A healthy board draws none
  * of them.
+ *
+ * With the tabs off (`showTabs`), Worktrees and PRs & issues are named the way
+ * the sidebar's overlays name them, `Worktrees · orbit-web ─────`, with the
+ * signals at the right end as ever. Sessions has no title, so there the line
+ * exists only while a signal does, and the list has the row otherwise.
  */
 export const ViewStrip: Component<
   StripStatus & {
+    /** The `showTabs` preference; absent means on. */
+    tabs?: boolean;
     view: View;
     /** The repo Worktrees and PRs & issues are narrowed to, or null. */
     scope: string | null;
@@ -243,6 +293,7 @@ export const ViewStrip: Component<
   }
 > = (props) => {
   const dims = useSharedTerminalDimensions();
+  const tabless = () => props.tabs === false;
   const count = (view: View): number | string | undefined => {
     if (view === "sessions")
       return props.total == null
@@ -278,21 +329,25 @@ export const ViewStrip: Component<
         start: countText("start"),
       },
       status: props,
+      ...(tabless()
+        ? props.view === "sessions"
+          ? {
+              title: "",
+              shown:
+                props.total != null && props.sessions < props.total
+                  ? `${props.sessions}/${props.total}`
+                  : undefined,
+            }
+          : { title: viewTitle(props.view, props.scope, dims().width) }
+        : {}),
       scopeName: props.scope?.split("/").pop() ?? "",
       // No padding either side: the first tab starts at column 0, and the
       // scope's name ends on the last.
       width: dims().width,
     }),
   );
-  const tabsWidth = () =>
-    VIEWS.reduce(
-      (n, v) =>
-        n +
-        tabDressing(v) +
-        displayWidth(fit().tabs[v].name) +
-        displayWidth(fit().tabs[v].count),
-      0,
-    );
+  const leftWidth = () =>
+    tabless() ? titleWidth(fit().title) : tabsWidth(fit().tabs);
   const rightWidth = () => {
     const width = rightNodes()
       .flat()
@@ -316,9 +371,13 @@ export const ViewStrip: Component<
   /** A tab's name and its count, as fitted. */
   const tabLabel = (view: View) =>
     fit().tabs[view].name + fit().tabs[view].count;
-  const fill = () => Math.max(0, dims().width - tabsWidth() - rightWidth());
+  const fill = () => Math.max(0, dims().width - leftWidth() - rightWidth());
+  /** Without tabs or a title, only a signal is worth a line. */
+  const drawn = () =>
+    !tabless() || fit().title !== "" || fit().signals.length > 0;
   return (
     <box
+      visible={drawn()}
       height={1}
       width="100%"
       paddingLeft={0}
@@ -328,7 +387,12 @@ export const ViewStrip: Component<
       {/* On a strip too narrow for everything the tabs are what clips: the
           signals behind them are the ones that must stay. */}
       <box height={1} flexDirection="row" flexShrink={1} overflow="hidden">
-        <For each={VIEWS}>
+        <Show when={fit().title}>
+          <Text fg={theme.text}>
+            <b>{fit().title}</b>{" "}
+          </Text>
+        </Show>
+        <For each={tabless() ? [] : VIEWS}>
           {(view) => (
             <box
               height={1}
