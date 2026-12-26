@@ -37,8 +37,12 @@ export function createProgram(): Command {
     )
     .version(pkg.version)
     // Before the command, which may create the files that make a fresh
-    // install look like an old one. Not run for `--version` or `--help`.
-    .hook("preAction", () => settleFreshInstall());
+    // install look like an old one. Not run for `--version` or `--help`, and
+    // the completion commands write nothing at all (see `completion.ts`).
+    .hook("preAction", (_program, command) => {
+      if (!["completion", "__complete"].includes(command.name()))
+        settleFreshInstall();
+    });
 
   program.addCommand(createDaemonCommand());
   program.addCommand(createShowCommand());

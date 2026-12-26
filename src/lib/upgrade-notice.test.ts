@@ -99,6 +99,15 @@ describe("upgrade notice", () => {
       expect(upgradeNoticeDue(home)).toBe(false);
     });
 
+    for (const args of [
+      ["completion", "zsh"],
+      ["__complete", "zsh", "--", "ccmux", ""],
+    ])
+      it(`writes nothing for ${args.join(" ")}`, () => {
+        run(...args);
+        expect(existsSync(home)).toBe(false);
+      });
+
     it("leaves an upgrade due after a command that is not the picker", () => {
       seed("ccmux.json");
       run("config", "set", "theme", "nord");
