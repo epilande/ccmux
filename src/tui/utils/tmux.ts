@@ -44,6 +44,8 @@ export async function capturePane(
   return output;
 }
 
+const SEND_KEYS_TIMEOUT_MS = 1000;
+
 async function tmuxSendKeys(
   target: string,
   ...args: string[]
@@ -51,6 +53,9 @@ async function tmuxSendKeys(
   const proc = Bun.spawn(tmuxArgv("send-keys", "-t", target, ...args), {
     stdout: "pipe",
     stderr: "pipe",
+    // In copy-mode a key can open a prompt (`f`, `/`), and this process then
+    // waits for someone to answer it. The keys behind it must not.
+    timeout: SEND_KEYS_TIMEOUT_MS,
   });
   return (await proc.exited) === 0;
 }
