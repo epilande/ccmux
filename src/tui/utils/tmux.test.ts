@@ -15,8 +15,13 @@ import { PANE_FIELD_SEP } from "../../lib/tmux-format";
 // reaches this file. A distinct cache entry always gets the implementation,
 // the same trick client-switch.test.ts uses.
 const REAL_TMUX_SPECIFIER = "./tmux" + "?real";
-const { openAgentsWindow, notifyActivePane, flashPane, flashPaneDetached } =
-  (await import(REAL_TMUX_SPECIFIER)) as typeof import("./tmux");
+const {
+  openAgentsWindow,
+  notifyActivePane,
+  flashPane,
+  flashPaneDetached,
+  sendKeys,
+} = (await import(REAL_TMUX_SPECIFIER)) as typeof import("./tmux");
 
 // Note: capturePane isn't unit-tested here. Preview/App tests call
 // `mock.module("../utils/tmux")`, which is process-wide in Bun, so capturePane
@@ -728,6 +733,26 @@ describe("openDedupedCommandWindow client pinning", () => {
       expect(newWindow[target + 1]).toBe("$3");
     } finally {
       stubs.restore();
+    }
+  });
+});
+
+describe("sendKeys", () => {
+  // A copy-mode prompt holds `send-keys` open until it is answered. Only the
+  // spawn's own timeout ends this stand-in.
+  it("gives up on a send that never exits", async () => {
+    const originalSpawn = Bun.spawn;
+    Bun.spawn = ((_argv: string[], options: { timeout?: number }) => ({
+      exited: options.timeout ? Promise.resolve(143) : new Promise(() => {}),
+    })) as unknown as typeof Bun.spawn;
+    try {
+      const gaveUp = await Promise.race([
+        sendKeys("%1", { name: "f" }),
+        new Promise((done) => setImmediate(() => done("still waiting"))),
+      ]);
+      expect(gaveUp).toBe(false);
+    } finally {
+      Bun.spawn = originalSpawn;
     }
   });
 });
