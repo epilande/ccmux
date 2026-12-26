@@ -24,7 +24,7 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `h`                 | Collapse the group (from a session too)                       | Previous view. Nothing in the sidebar or with `showTabs` off                                      |
 | `l`                 | Expand the group, or step into it                             | Next view. Nothing in the sidebar or with `showTabs` off                                          |
 | `x`                 | Kill the session or the header's group                        | The marked rows when there are any, otherwise the same                                            |
-| `X`                 | Kill every session but background agents, listed or not       | Kill only the sessions listed: not those in collapsed groups or hidden by `f` or a search         |
+| `X`                 | Kill every session but background agents, listed or not       | Kill only the sessions listed, background agents included: not those in collapsed groups or hidden by `f` or a search |
 | `r`                 | Restart the session                                           | The marked rows when there are any, otherwise the same                                            |
 | `R`                 | Reconnect to the daemon                                       | Reconnect, and refresh the GitHub and worktree facts                                              |
 | `W`                 | Open the Worktrees panel                                      | Open the Worktrees view on this repo                                                              |
@@ -48,6 +48,8 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `X`                | The same as `x`                                               | Kill the sessions attached to the listed worktrees                                           |
 | `d`                | Review the branch against its base                            | Review uncommitted work                                                                      |
 | `D`                | Include a worktree with uncommitted work in the removal       | Review the branch against its base. Removal asks about uncommitted work with a Y/N question  |
+| `Ctrl+D`           | The same as `d`                                               | Scroll the preview down. Nothing with no preview                                             |
+| `Alt+H` / `Alt+L`  | The same as `h` / `l`                                         | Resize the preview. Nothing with no preview                                                  |
 | `n`                | Open the Start work list                                      | New session in this worktree. `N` opens PRs & issues                                         |
 | `r`                | Refresh                                                       | Restart the attached session                                                                 |
 | `R`                | The same as `r`                                               | Refresh                                                                                      |
@@ -58,6 +60,7 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | --------- | ------- | -------------------------------------------- |
 | `r`       | Refresh | Restart the session on this row's checkout   |
 | `R`       | Refresh | Refresh                                      |
+| `q` / `Esc` | Back to Worktrees when opened from there, otherwise Sessions | Sessions, wherever it was opened from |
 
 ## New keys
 
@@ -80,11 +83,12 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `Tab`             | PRs & issues             | Focus the preview to scroll it                                       |
 | `/`               | Worktrees                | Search                                                               |
 | `Enter` on a header | Worktrees, PRs & issues | Collapse or expand that repo                                        |
-| `gg` / `G`, `1`-`9`, `-` / `=`, `zm` / `zr`, `P`, `Ctrl+D` / `Ctrl+U`, `Alt+H` / `Alt+L`, `?` | Worktrees, PRs & issues | What they do on Sessions |
+| `gg` / `G`, `1`-`9`, `-` / `=`, `zm` / `zr`, `P`, `Ctrl+U`, `?` | Worktrees, PRs & issues | What they do on Sessions |
+| `Ctrl+D`, `Alt+H` / `Alt+L` | PRs & issues   | What they do on Sessions (Worktrees already had them, see above)     |
 
 ## Keys that did not change
 
-On Sessions: `j`/`k` and the arrows, `Ctrl+N`/`Ctrl+P`, `gg`/`G`, `1`-`9`, `/`, `m`, `y`, `n` on a row, `f`, `F`, `p`, `b`, `d`/`D`, `P`, `Ctrl+D`/`Ctrl+U`, `Alt+H`/`Alt+L`, `J`/`K`, `<`/`>`, `-`/`=`, `zm`/`zr`, `?`, `q`/`Esc`. In Worktrees, `Enter`, `y`, `o` and `q`/`Esc`. In PRs & issues, `Enter`, `/` and `q`/`Esc`. The new-session, Copy and handoff dialogs and the row menus keep all of theirs.
+On Sessions: `j`/`k` and the arrows, `Ctrl+N`/`Ctrl+P`, `gg`/`G`, `1`-`9`, `/`, `m`, `y`, `n` on a row, `f`, `F`, `p`, `b`, `d`/`D`, `P`, `Ctrl+D`/`Ctrl+U`, `Alt+H`/`Alt+L`, `J`/`K`, `<`/`>`, `-`/`=`, `zm`/`zr`, `?`, `q`/`Esc`. In Worktrees, `Enter`, `y`, `o` and `q`/`Esc`. In PRs & issues, `Enter` and `/`. The new-session, Copy and handoff dialogs and the row menus keep all of theirs.
 
 ## The three views
 
