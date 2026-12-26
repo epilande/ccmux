@@ -1252,7 +1252,7 @@ describe("App", () => {
           sseCallbacks!.onSessionUpdated({ ...api(), status: "waiting" }),
         sent: delivered("%10"),
         footer: "typing into web/fix-login-redirect · tab/esc exit",
-        preview: "web/fix-login-redirect ",
+        preview: "│ web/fix-login-redirect ",
       },
       {
         name: "F3 a Lost worktree pin keeps its repo and worktree",
@@ -1284,7 +1284,7 @@ describe("App", () => {
         event: () => setup.mockInput.pressKey("n", { ctrl: true }),
         sent: delivered("%20"),
         footer: "typing into api/fix-auth · tab/esc exit",
-        preview: "api/fix-auth ",
+        preview: "│ api/fix-auth ",
       },
       {
         name: "F3 the pinned session is removed: Lost",
