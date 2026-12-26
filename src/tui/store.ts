@@ -48,6 +48,7 @@ import { slugify } from "../daemon/worktree-create";
 import { normalizePrompt } from "./components/session-columns";
 import { capturePane } from "./utils/tmux";
 import { isSameServerCached } from "./utils/server-guard";
+import { sessionName } from "./utils/session-name";
 import { stripAnsi } from "../lib/strip-ansi";
 import {
   mergedToast,
@@ -1908,11 +1909,17 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const pid = session?.pid ?? null;
     if (pane !== f.pane || (f.pid !== null && pid !== null && pid !== f.pid))
       return setFocus({ ...f, kind: "lost" });
+    // An agent can move into a worktree mid-session, and a Lost pin has to
+    // go by the name its footer last showed.
+    const label = session ? sessionName(session) : f.label;
     if (f.kind === "suspended") {
-      if (f.pid !== null && pid === f.pid) setFocus({ ...f, kind: "bound" });
+      if (f.pid !== null && pid === f.pid)
+        setFocus({ ...f, kind: "bound", label });
       return;
     }
-    if (f.pid === null && pid !== null) setFocus({ ...f, pid });
+    const known = f.pid ?? pid;
+    if (known !== f.pid || label !== f.label)
+      setFocus({ ...f, pid: known, label });
   }
   function bindFocus(session: EnrichedSession | null): boolean {
     if (!session?.tmuxPane) return false;
@@ -1921,7 +1928,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       sessionId: session.id,
       pane: session.tmuxPane,
       pid: session.pid ?? null,
-      label: session.project,
+      label: sessionName(session),
     });
     return true;
   }

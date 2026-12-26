@@ -3,7 +3,7 @@ import { Switch, Match, Show } from "solid-js";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../../lib/preferences";
 import { ACTIONS, PINNED, type FooterHint, type View } from "../actions";
-import { displayWidth, truncateText } from "../utils/format";
+import { displayWidth, truncateMiddle, truncateText } from "../utils/format";
 import { theme } from "../theme";
 import { Text } from "./Text";
 import type { PreviewFocus } from "../store";
@@ -15,7 +15,7 @@ interface FooterProps {
   previewFocused?: boolean;
   /** Which preview focus is on (see `PreviewFocus` in the store). */
   previewFocusKind?: PreviewFocus["kind"];
-  /** The pinned session's name as its row shows it, for the Bound line. */
+  /** The pinned session's name (`sessionName`), for the Bound line. */
   previewFocusName?: string;
   groupBy?: GroupBy;
   newSessionMode?: boolean;
@@ -189,7 +189,7 @@ function previewFocusHints(
   const lead = "typing into ";
   const exit = `${HINT_SEPARATOR}tab/esc exit`;
   const room = Math.max(1, width - displayWidth(lead + exit));
-  return lead + truncateText(name || "pane", room) + exit;
+  return lead + truncateMiddle(name || "pane", room) + exit;
 }
 
 /**
