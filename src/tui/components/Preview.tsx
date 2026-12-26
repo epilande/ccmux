@@ -42,6 +42,7 @@ import {
   truncateMiddle,
   truncateText,
 } from "../utils/format";
+import { sessionName } from "../utils/session-name";
 import { Text } from "./Text";
 import { PreviewFrame, previewContentWidth } from "./PreviewFrame";
 
@@ -503,10 +504,10 @@ export const Preview: Component<PreviewProps> = (props) => {
   };
 
   /**
-   * What the project name may spend on the header's first row.
+   * What the session's name may spend on the header's first row.
    *
    * Both cells of that row used to be unbounded, so Yoga's default shrink
-   * split the overflow between them and a long project name ate the status
+   * split the overflow between them and a long name ate the status
    * badge. The badge is the row's fixed part (it is what the row exists to
    * report), so it keeps its width and the name truncates into whatever is
    * left, one column of gap included. Every other header row is already
@@ -514,7 +515,7 @@ export const Preview: Component<PreviewProps> = (props) => {
    */
   const statusBadge = createMemo(() => `${statusIcon()} ${statusText()}`);
 
-  const projectWidth = createMemo(() =>
+  const nameWidth = createMemo(() =>
     Math.max(1, separatorWidth() - displayWidth(statusBadge()) - 1),
   );
 
@@ -553,7 +554,9 @@ export const Preview: Component<PreviewProps> = (props) => {
           <box flexDirection="row" height={1} flexShrink={0}>
             <box flexGrow={1}>
               <Text fg={theme.text} wrapMode="none">
-                <b>{truncateText(props.session!.project, projectWidth())}</b>
+                <b>
+                  {truncateMiddle(sessionName(props.session!), nameWidth())}
+                </b>
               </Text>
             </box>
             <Text fg={statusColor()} wrapMode="none" flexShrink={0}>

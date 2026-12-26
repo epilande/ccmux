@@ -1,7 +1,8 @@
 import type { Component, JSX } from "solid-js";
+import { For } from "solid-js";
 import { theme } from "../theme";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
-import { truncateText } from "../utils/format";
+import { displayWidth, truncateMiddle, truncateText } from "../utils/format";
 import { Text } from "./Text";
 
 /**
@@ -51,13 +52,25 @@ export const LostPreview: Component<{ label: string; width: number }> = (
   props,
 ) => {
   const dims = useSharedTerminalDimensions();
-  const fit = (text: string) =>
-    truncateText(text, previewContentWidth(dims().width, props.width));
+  const width = () => previewContentWidth(dims().width, props.width);
+  const fit = (text: string) => truncateText(text, width());
+  // A name too long for the sentence takes its own line, so a narrow preview
+  // keeps the room to say which pin it was.
+  const lines = () => {
+    const line = `${props.label} is gone`;
+    return displayWidth(line) <= width()
+      ? [line]
+      : [truncateMiddle(props.label, width()), fit("is gone")];
+  };
   return (
     <PreviewFrame width={props.width}>
-      <Text>
-        <b>{fit(`${props.label} is gone`)}</b>
-      </Text>
+      <For each={lines()}>
+        {(line) => (
+          <Text wrapMode="none">
+            <b>{line}</b>
+          </Text>
+        )}
+      </For>
       <Text fg={theme.subtext}>{fit("keys are held, nothing is sent")}</Text>
       <Text fg={theme.subtext}>{fit("^n/^p picks a live pane")}</Text>
     </PreviewFrame>

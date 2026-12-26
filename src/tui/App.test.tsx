@@ -1127,6 +1127,15 @@ describe("App", () => {
     // into the next.
     const web = () => at("s1", "web", "%10", "working");
     const api = () => at("s2", "api", "%20", "working");
+    /** `project`'s worktree `fix-auth`, a name every repo here uses. */
+    const tree = (project: string, pane: string) =>
+      at(`${project}-tree`, project, pane, "working", {
+        cwd: `/code/${project}/.claude/worktrees/fix-auth`,
+        gitBranch: "fix-auth",
+        isWorktree: true,
+        mainRepoRoot: `/code/${project}`,
+        worktreeRoot: `/code/${project}/.claude/worktrees/fix-auth`,
+      });
     const delivered = (pane: string) => [pane, pane, pane, pane];
     const cases: {
       name: string;
@@ -1227,7 +1236,7 @@ describe("App", () => {
         footer: "typing into web · tab/esc exit",
       },
       {
-        name: "F2 a worktree is named as its row is, not by its repo",
+        name: "F2 a worktree is named with its repo",
         init: [
           {
             ...web(),
@@ -1242,7 +1251,40 @@ describe("App", () => {
         event: () =>
           sseCallbacks!.onSessionUpdated({ ...api(), status: "waiting" }),
         sent: delivered("%10"),
-        footer: "typing into fix-login-redirect · tab/esc exit",
+        footer: "typing into web/fix-login-redirect · tab/esc exit",
+        preview: "│ web/fix-login-redirect ",
+      },
+      {
+        name: "F3 a Lost worktree pin keeps its repo and worktree",
+        init: [tree("web", "%10"), tree("api", "%20")],
+        active: "%10",
+        event: () => sseCallbacks!.onSessionRemoved("web-tree"),
+        sent: [],
+        footer: "agent gone",
+        preview: "web/fix-auth is gone",
+      },
+      {
+        name: "F3 a pin that moved into a worktree is Lost under that name",
+        init: [web(), api()],
+        active: "%10",
+        before: () =>
+          sseCallbacks!.onSessionUpdated({
+            ...tree("web", "%10"),
+            id: "s1",
+          }),
+        event: () => sseCallbacks!.onSessionRemoved("s1"),
+        sent: [],
+        footer: "agent gone",
+        preview: "web/fix-auth is gone",
+      },
+      {
+        name: "F4 Ctrl+N between same-named worktrees changes the repo named",
+        init: [tree("web", "%10"), tree("api", "%20")],
+        active: "%10",
+        event: () => setup.mockInput.pressKey("n", { ctrl: true }),
+        sent: delivered("%20"),
+        footer: "typing into api/fix-auth · tab/esc exit",
+        preview: "│ api/fix-auth ",
       },
       {
         name: "F3 the pinned session is removed: Lost",

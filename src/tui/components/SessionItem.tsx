@@ -2,6 +2,7 @@ import type { Component } from "solid-js";
 import { createMemo, For, Index, Show } from "solid-js";
 import { useTick } from "../store";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
+import { pathTail, worktreeRepoName } from "../utils/session-name";
 import { MouseButton, TextAttributes, type MouseEvent } from "@opentui/core";
 import type { EnrichedSession } from "../../types";
 import type { IconStyle } from "../../lib/icons";
@@ -158,34 +159,6 @@ function formatProjectPath(
   return { prefix, dirname };
 }
 
-/** Last path segment of an absolute path; null for a null/empty path. */
-export function pathTail(path: string | null | undefined): string | null {
-  if (!path) return null;
-  return path.split("/").filter(Boolean).at(-1) ?? null;
-}
-
-/**
- * The repo a worktree row belongs to, for the `<repo>/<worktree>` label.
- * Null for anything that isn't a worktree, for the case where the two
- * segments would read the same (a worktree directory named after its repo),
- * where the plain path parts say more, and for a worktree whose
- * `mainRepoRoot` the daemon couldn't resolve (a worktree of a bare repo).
- *
- * Sourced from `mainRepoRoot` only (git's own answer, via the daemon), with
- * no `project` fallback: `project` is a cwd basename in exactly the cases
- * where `mainRepoRoot` is null, so falling back to it would fabricate a
- * `<repo>/<worktree>` label out of a directory name that isn't a repo.
- */
-function worktreeRepoName(
-  session: EnrichedSession,
-  worktreeName: string,
-): string | null {
-  if (!session.isWorktree) return null;
-  const repo = pathTail(session.mainRepoRoot);
-  if (!repo || repo === worktreeName) return null;
-  return repo;
-}
-
 /**
  * The project cell's path parts for a session. A worktree is labeled by
  * repo identity — `ccmux/parking`, not the `worktrees/parking` its path
@@ -215,12 +188,6 @@ function projectCellParts(
     return { prefix: `${repo}/`, dirname: worktreeName, repoPrefix: true };
   }
   return { prefix: mode === "full" ? prefix : "", dirname, repoPrefix: false };
-}
-
-/** The name a session's row goes by, without its repo, path or branch: the
- *  worktree's for a worktree, else the directory's. */
-export function sessionRowName(session: EnrichedSession): string {
-  return projectCellParts(session, "dirname").dirname;
 }
 
 /**
