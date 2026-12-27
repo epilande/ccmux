@@ -63,6 +63,7 @@ import { copyToClipboard } from "./utils/clipboard";
 import { connectionErrorText, SSEClient } from "./utils/sse";
 import {
   switchToPane,
+  switchToSession,
   sendKeys,
   flashPane,
   flashPaneDetached,
@@ -484,11 +485,11 @@ export function App(props: AppProps) {
     });
   }
 
-  /** Go to a tmux session that has no agent. The target is the session, not a
-   *  pane, so tmux shows whichever window and pane it was last on. */
+  /** Go to a tmux session that has no agent, on the window and pane it was
+   *  last on, or the working pane beside it when that one is ccmux's. */
   function activateOrdinarySession({ id }: OrdinaryTmuxSession) {
     if (!ensureSameServer()) return;
-    switchToPane(id).then(async (result) => {
+    switchToSession(id).then(async (result) => {
       if (result !== true) {
         const toast = SWITCH_REFUSAL_TOAST[result];
         store.actions.showToast(toast.text, toast.ms);

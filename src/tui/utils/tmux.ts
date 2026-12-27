@@ -10,7 +10,7 @@ import {
 import { theme } from "../theme";
 import { tmuxKeyArgs, type ForwardedKey } from "./tmux-keys";
 
-export { switchToPane } from "./client-switch";
+export { switchToPane, switchToSession } from "./client-switch";
 
 /**
  * Capture a pane's visible content. THROWS on failure (spawn error or non-zero

@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { join } from "path";
 import { setPinnedTmuxClientTty } from "../../lib/tmux-client";
+import { tmuxArgvFor } from "../../lib/tmux-exec";
+import { PANE_FIELD_SEP } from "../../lib/tmux-format";
 
 // App.test.tsx process-wide mocks tmux.ts, which re-exports this function.
 // Use a distinct cache entry so this file always exercises the implementation.
 const REAL_CLIENT_SWITCH_SPECIFIER = "./client-switch" + "?real";
-const { switchToPane } = (await import(
+const { switchToPane, workingPaneTarget } = (await import(
   REAL_CLIENT_SWITCH_SPECIFIER
 )) as typeof import("./client-switch");
 
@@ -317,3 +320,148 @@ describe("switchToPane", () => {
     }
   });
 });
+
+describe("workingPaneTarget", () => {
+  /** `window` and `state`: "active", "last" or neither. */
+  const pane = (id: string, window: string, state: string, sidebar = false) =>
+    [
+      window === "active" ? "1" : "0",
+      window === "last" ? "1" : "0",
+      state === "active" ? "1" : "0",
+      state === "last" ? "1" : "0",
+      `@${id}`,
+      "",
+      "123",
+      sidebar ? "ccmux sidebar" : "zsh",
+    ].join(PANE_FIELD_SEP);
+
+  it.each<[string, string[], string | null]>([
+    [
+      "leaves a working active pane alone",
+      [pane("1.%1", "active", "", true), pane("1.%2", "active", "active")],
+      null,
+    ],
+    [
+      "goes back to the pane used before the sidebar",
+      [
+        pane("1.%1", "active", "active", true),
+        pane("1.%2", "active", ""),
+        pane("1.%3", "active", "last"),
+        pane("2.%4", "last", "active"),
+      ],
+      "@1.%3",
+    ],
+    [
+      "takes another pane there when that one is unknown",
+      [
+        pane("2.%4", "last", "active"),
+        pane("1.%1", "active", "active", true),
+        pane("1.%2", "active", ""),
+        pane("1.%3", "active", ""),
+      ],
+      "@1.%2",
+    ],
+    [
+      "leaves a window that is all ccmux for the last one used",
+      [
+        pane("1.%1", "active", "active", true),
+        pane("2.%2", "", "active"),
+        pane("3.%3", "last", "last"),
+        pane("3.%4", "last", "active"),
+      ],
+      "@3.%4",
+    ],
+    [
+      "stays put with nowhere else to go",
+      [pane("1.%1", "active", "active", true)],
+      null,
+    ],
+    ["stays put when nothing was listed", [""], null],
+  ])("%s", (_name, lines, expected) => {
+    expect(workingPaneTarget(lines.join("\n"))).toBe(expected);
+  });
+});
+
+const tmuxBinary = Bun.which("tmux");
+
+it.skipIf(!tmuxBinary)(
+  "lands on a working pane in the session that was picked",
+  async () => {
+    const socket = `/tmp/ccmux-switch-${crypto.randomUUID()}`;
+    const env = {
+      ...process.env,
+      CCMUX_HOME: `${socket}-home`,
+      CCMUX_TMUX_SOCKET: socket,
+      TMUX: "",
+      TMUX_PANE: "",
+    };
+    const tmux = (...args: string[]) => {
+      const result = Bun.spawnSync(
+        tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, ...args),
+        { env },
+      );
+      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+      return result.stdout.toString().trim();
+    };
+    const go = (tty: string, id: string) => {
+      const module = JSON.stringify(join(import.meta.dir, "client-switch.ts"));
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          "-e",
+          `const { switchToSession } = await import(${module});
+           console.log(await switchToSession(${JSON.stringify(id)}));`,
+        ],
+        { env: { ...env, CCMUX_CLIENT_TTY: tty } },
+      );
+      expect(result.stdout.toString().trim()).toBe("true");
+      return tmux("list-clients", "-F", "#{client_session} #{pane_id}");
+    };
+
+    try {
+      const pane = ["-P", "-F", "#{pane_id}"];
+      const session = (name: string, command: string) =>
+        // prettier-ignore
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", name, "-x", "120", "-y", "40", ...pane, command);
+      const split = (target: string) =>
+        tmux("split-window", "-h", "-t", target, ...pane, "cat");
+      const read = (target: string, format: string) =>
+        tmux("display-message", "-p", "-t", target, format);
+
+      session("from", "cat");
+      const first = session("docs", "cat");
+      const id = read("docs:", "#{session_id}");
+      const shell = split(first);
+      // A second session on the same window: a bare pane id could pick it.
+      tmux("new-session", "-d", "-s", "twin", "-t", "docs");
+      const rail = split(shell);
+      const role = `sidebar:${process.pid}:${read(rail, "#{pane_pid}")}`;
+      tmux("set-option", "-p", "-t", rail, "@ccmux_role", role);
+
+      session(
+        "terminal",
+        `env -u TMUX TERM=xterm-256color ${tmuxBinary} -S ${socket} attach -t from`,
+      );
+      let tty = "";
+      for (let i = 0; i < 50 && !tty; i++) {
+        tty = tmux("list-clients", "-F", "#{client_tty}");
+        if (!tty) await Bun.sleep(100);
+      }
+
+      // Left from its sidebar: back to the shell used before it.
+      expect(read(`${id}:`, "#{pane_id}")).toBe(rail);
+      expect(go(tty, id)).toBe(`docs ${shell}`);
+
+      // Left from a working pane: that pane, not the one used before it.
+      tmux("switch-client", "-c", tty, "-t", "from");
+      tmux("select-pane", "-t", first);
+      expect(go(tty, id)).toBe(`docs ${first}`);
+    } finally {
+      Bun.spawnSync(
+        tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"),
+        { env },
+      );
+    }
+  },
+  30000,
+);

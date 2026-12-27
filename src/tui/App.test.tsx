@@ -71,6 +71,9 @@ mock.module("./utils/sse", () => ({
 const switchToPaneSpy = mock(
   async (_target: string): Promise<SwitchToPaneResult> => true,
 );
+const switchToSessionSpy = mock(
+  async (_id: string): Promise<SwitchToPaneResult> => true,
+);
 const sendKeysSpy = mock(
   async (
     _target: string,
@@ -107,6 +110,7 @@ const realTmux = await import("./utils/tmux");
 mock.module("./utils/tmux", () => ({
   ...realTmux,
   switchToPane: switchToPaneSpy,
+  switchToSession: switchToSessionSpy,
   sendKeys: sendKeysSpy,
   capturePane: async () => "",
   flashPane: flashPaneSpy,
@@ -244,6 +248,8 @@ beforeEach(() => {
   sseCallbacks = null;
   switchToPaneSpy.mockClear();
   switchToPaneSpy.mockImplementation(async (_target: string) => true);
+  switchToSessionSpy.mockClear();
+  switchToSessionSpy.mockImplementation(async (_id: string) => true);
   sendKeysSpy.mockClear();
   sendKeysSpy.mockImplementation(async () => true);
   flashPaneSpy.mockReset();
@@ -13416,7 +13422,7 @@ describe("other tmux sessions", () => {
         await press("G");
         setup.mockInput.pressEnter();
         await settle();
-        expect(switchToPaneSpy.mock.calls).toEqual([["$3"]]);
+        expect(switchToSessionSpy.mock.calls).toEqual([["$3"]]);
         expect(exitSpy).toHaveBeenCalledTimes(sidebar ? 0 : 1);
 
         expect(await press("t")).not.toContain("builds");
@@ -13443,7 +13449,7 @@ describe("other tmux sessions", () => {
       expect(lit).toContain("doc");
       setup.mockInput.pressEnter();
       await settle();
-      expect(switchToPaneSpy.mock.calls).toEqual([["$3"]]);
+      expect(switchToSessionSpy.mock.calls).toEqual([["$3"]]);
     } finally {
       restore();
     }
@@ -13452,7 +13458,7 @@ describe("other tmux sessions", () => {
   it("stays open and says why when the switch fails", async () => {
     const { exitSpy, restore } = withExitSpy();
     try {
-      switchToPaneSpy.mockImplementation(async () => "switch-failed");
+      switchToSessionSpy.mockImplementation(async () => "switch-failed");
       await openWithOrdinary({ showOrdinarySessions: true });
       await press("G");
       setup.mockInput.pressEnter();
@@ -13472,7 +13478,7 @@ describe("other tmux sessions", () => {
     expect(before).toContain("No agent in this tmux session");
     for (const key of ["m", "x", "r", "J", "K", "<", ">"])
       expect(await press(key)).toBe(before);
-    expect(switchToPaneSpy).not.toHaveBeenCalled();
+    expect(switchToSessionSpy).not.toHaveBeenCalled();
   });
 
   it("leaves o to Open on GitHub", async () => {
