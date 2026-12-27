@@ -34,6 +34,8 @@ import {
   cachedScanFor,
   describeSessions,
   describeRemoval,
+  fitTwoLineDetail,
+  fitTwoLineName,
   markAllNote,
   removalDetails,
   removalRefusal,
@@ -1531,6 +1533,276 @@ describe("status glyphs", () => {
   });
 });
 
+describe("two-line rows", () => {
+  const NAMES = ["checkout-form", "search-index", "rate-limits", "a11y"];
+  const rows = () => [
+    mainRow(),
+    ...NAMES.map((name, i) =>
+      row({
+        path: `/repo/wt/${name}`,
+        name,
+        branch: `feat/${name}`,
+        dirty: { dirty: true, modified: 2, untracked: 1 },
+        sessions: i === 0 ? [session()] : [],
+      }),
+    ),
+  ];
+  const scan = async (): Promise<ScanResponse> => ({
+    candidates: [],
+    skipped: [],
+    open: NAMES.slice(0, 2).map((name, i) => ({
+      path: `/repo/wt/${name}`,
+      repoRoot: "/repo",
+      branch: `feat/${name}`,
+      pr: {
+        number: 41 + i,
+        state: "OPEN",
+        url: `https://example.test/${41 + i}`,
+        title: "",
+      },
+    })),
+  });
+  /** A row's two lines, found by its name. */
+  const pair = (frame: string, name: string) => {
+    const lines = frame.split("\n");
+    const at = lines.findIndex((l) => l.includes(name));
+    return [lines[at] ?? "", lines[at + 1] ?? ""] as const;
+  };
+
+  for (const embedded of [true, false])
+    for (const width of [30, 35, 40])
+      it(`puts the facts and agent under the name at ${width} columns${embedded ? "" : " in a border"}`, async () => {
+        const h = await mount({
+          width,
+          embedded,
+          compact: !embedded,
+          rows: rows(),
+          scan,
+        });
+        const frame = await h.frame();
+        const [name, detail] = pair(frame, "checkout-form+");
+        expect(name).not.toContain("#41");
+        expect(detail).toContain("#41 open");
+        expect(detail).toContain("3 dirty");
+        // The agent's name gives way before a fact does; its glyph stays.
+        expect(name).toContain("2 ● checkout-form+");
+        if (width >= 40) expect(detail).toContain("Claude");
+        // Nothing pushes the border, or wraps past it.
+        for (const line of frame.split("\n").filter(Boolean)) {
+          expect(Bun.stringWidth(line)).toBeLessThanOrEqual(width);
+          if (!embedded && /^│/.test(line)) expect(line).toMatch(/│$/);
+        }
+        // A short name leaves room for its whole branch.
+        expect(pair(frame, "a11y+")[0]).toContain("feat/a11y");
+        // Nothing to say about the main checkout, so no blank line for it.
+        expect(pair(frame, "main checkout")[1]).toContain("checkout-form+");
+        expect(wheelTraps(setup!.renderer)).toEqual([]);
+      });
+
+  for (const width of [80, 120])
+    it(`keeps one line per row at ${width} columns`, async () => {
+      const h = await mount({ width, embedded: true, rows: rows(), scan });
+      const frame = await h.frame();
+      const lines = frame.split("\n");
+      const at = lines.findIndex((l) => l.includes("checkout-form+"));
+      expect(lines[at]).toContain("feat/checkout");
+      expect(lines[at]).toContain("PR #41 open");
+      expect(lines[at]).toContain("Claude");
+      expect(lines[at + 1]).toContain("search-index+");
+      expect(lines[at + 2]).toContain("rate-limits+");
+    });
+
+  it("follows the list's own width when the preview takes half of 80", async () => {
+    const h = await mount({
+      width: 80,
+      embedded: true,
+      showPreview: true,
+      rows: rows(),
+      scan,
+    });
+    const [name, detail] = pair(await h.frame(), "checkout-form+");
+    expect(name).not.toContain("#41");
+    expect(detail).toContain("#41 open");
+  });
+
+  it("selects the row under a click on either of its lines, scrolled or not", async () => {
+    const h = await mount({
+      width: 35,
+      height: 10,
+      embedded: true,
+      rows: rows(),
+      scan,
+    });
+    for (const [name, line] of [
+      ["checkout-form", 1],
+      ["search-index", 0],
+      ["search-index", 1],
+    ] as const) {
+      const lines = (await h.frame()).split("\n");
+      const at = lines.findIndex((l) => l.includes(`${name}+`));
+      await h.mouse.click(8, at + line);
+      expect(h.memory()?.cursor).toBe(`/repo/wt/${name}`);
+    }
+    h.keys.pressKey("G");
+    await h.frame();
+    const lines = (await h.frame()).split("\n");
+    expect(lines.join("\n")).not.toContain("main checkout");
+    const at = lines.findIndex((l) => l.includes("rate-limits+"));
+    await h.mouse.click(8, at + 1);
+    expect(h.memory()?.cursor).toBe("/repo/wt/rate-limits");
+  });
+
+  for (const height of [10, 11])
+    it(`keeps both lines of the cursor's row on screen at ${height} rows`, async () => {
+      const h = await mount({
+        width: 35,
+        height,
+        embedded: true,
+        rows: rows(),
+        scan,
+      });
+      await h.frame();
+      const steps = [...Array(6).fill("j"), ...Array(6).fill("k")];
+      for (const key of steps) {
+        h.keys.pressKey(key);
+        await h.frame();
+        const frame = await h.frame();
+        const name = h.memory()?.cursor?.split("/").at(-1);
+        if (!name || !NAMES.includes(name)) continue;
+        const [first, second] = pair(frame, `${name}+`);
+        expect(first).toContain(`${name}+`);
+        expect(second).toMatch(/dirty|modified/);
+      }
+    });
+
+  it("keeps the cursor's row whole when its second line arrives late", async () => {
+    let answer!: (value: ScanResponse) => void;
+    const many = Array.from({ length: 12 }, (_, i) =>
+      row({ path: `/repo/wt/w${i}`, name: `w${i}`, branch: `w${i}` }),
+    );
+    const h = await mount({
+      width: 35,
+      height: 12,
+      embedded: true,
+      rows: many,
+      cursor: "/repo/wt/w11",
+      scan: () => new Promise<ScanResponse>((done) => (answer = done)),
+    });
+    await h.frame();
+    answer({
+      candidates: [],
+      skipped: many.map((r) => ({
+        ...candidate(),
+        path: r.path,
+        reason: "branch not pushed",
+      })) as never,
+      open: [],
+    });
+    await h.frame();
+    await h.frame();
+    expect(pair(await h.frame(), "w11+")[1]).toContain("branch not pushed");
+  });
+
+  it("finds and picks the right row while a search is open", async () => {
+    const h = await mount({ width: 35, embedded: true, rows: rows(), scan });
+    h.keys.pressKey("/");
+    await h.frame();
+    await h.keys.typeText("feat/");
+    h.keys.pressArrow("down");
+    h.keys.pressArrow("down");
+    const frame = await h.frame();
+    expect(frame).not.toContain("main checkout");
+    expect(pair(frame, "search-index+")[1]).toContain("#42 open");
+    h.keys.pressEnter();
+    expect(h.newDirs).toEqual([h.memory()?.cursor!]);
+  });
+
+  it("highlights both lines of the cursor's row, and marks both when active", async () => {
+    const h = await mount({
+      width: 40,
+      embedded: true,
+      rows: rows(),
+      cursor: "/repo/wt/checkout-form",
+      activeSessionId: "s1",
+      scan,
+    });
+    const frame = await h.frame();
+    const [name, detail] = pair(frame, "checkout-form+");
+    expect(name).toMatch(/^▎/);
+    expect(detail).toMatch(/^▎/);
+    const at = frame.split("\n").indexOf(name);
+    const spans = setup!.captureSpans().lines;
+    const bg = (line: number) => spans[line]!.spans[0]!.bg.toString();
+    expect(bg(at)).toBe(bg(at + 1));
+    expect(bg(at)).not.toBe(bg(at + 2));
+  });
+});
+
+describe("fitTwoLineName", () => {
+  it("shares the line when both are long, and moves a branch it cannot fit", () => {
+    // 40 columns: twenty for the name, the rest for the branch.
+    expect(fitTwoLineName(29, "feat/some-distinct-branch", 33)).toEqual({
+      name: 20,
+      branch: 11,
+      moved: "",
+    });
+    // 30 columns: the name takes the line.
+    expect(fitTwoLineName(29, "feat/some-distinct-branch", 21)).toEqual({
+      name: 21,
+      branch: 0,
+      moved: "feat/some-distinct-branch",
+    });
+    expect(fitTwoLineName(6, "feat/alpha", 21)).toEqual({
+      name: 6,
+      branch: 10,
+      moved: "",
+    });
+    expect(fitTwoLineName(6, "", 21).moved).toBe("");
+  });
+});
+
+describe("fitTwoLineDetail", () => {
+  const phrases = [
+    { text: "PR #68 merged", short: "#68 merged", fg: "a" },
+    { text: "2 modified", short: "3 dirty", fg: "b" },
+    { text: "1 untracked", short: "", fg: "b" },
+  ];
+  const text = (
+    width: number,
+    agents = { text: "Claude", count: 1 },
+    moved: string | null = null,
+  ) => {
+    const fitted = fitTwoLineDetail(
+      phrases,
+      agents,
+      moved ? { text: moved, fg: "c" } : null,
+      width,
+    );
+    return [fitted.facts.map((f) => f.text).join(""), fitted.agents];
+  };
+  it("shortens the facts, then drops a lone agent's name, never a count", () => {
+    expect(text(46)).toEqual([
+      "PR #68 merged  2 modified  1 untracked",
+      "Claude",
+    ]);
+    expect(text(33)).toEqual(["#68 merged  3 dirty", "Claude"]);
+    expect(text(21)).toEqual(["#68 merged  3 dirty", ""]);
+    expect(text(21, { text: "3 (1■)", count: 3 })).toEqual([
+      "#68 merged",
+      "3 (1■)",
+    ]);
+  });
+  it("gives a moved branch only the room the facts leave", () => {
+    const none = { text: "", count: 0 };
+    expect(text(60, none, "feat/some-distinct-branch")[0]).toBe(
+      "PR #68 merged  2 modified  1 untracked  feat/some-distinct-…",
+    );
+    expect(text(40, none, "feat/some-distinct-branch")[0]).toBe(
+      "PR #68 merged  2 modified  1 untracked",
+    );
+  });
+});
+
 describe("table layout", () => {
   it("lines names, branches and agent counts up down the list", async () => {
     const h = await mount({
@@ -1589,12 +1861,12 @@ describe("table layout", () => {
         scan: async () => ({ candidates: [], skipped: [] }),
       });
       await h.frame();
-      const line = (await h.frame())
-        .split("\n")
-        .find((l) => l.includes("a-very"));
-      expect(line).toBeDefined();
-      expect(line).toContain(`${count} (${count}■)`);
-      expect(line).toMatch(/a-very\S*…/);
+      const lines = (await h.frame()).split("\n");
+      const at = lines.findIndex((l) => l.includes("a-very"));
+      expect(lines[at]).toMatch(/a-very\S*…/);
+      // The branch the name left no room for leads the second line.
+      expect(lines[at + 1]).toMatch(/^│ {5}feat\/\S*…/);
+      expect(lines[at + 1]).toContain(`${count} (${count}■)`);
     });
   }
 

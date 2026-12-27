@@ -67,6 +67,7 @@ import { displayWidth, padStartWidth, truncateText } from "../utils/format";
 import {
   fitSegments,
   orderRepos,
+  type RowSegment,
   scrollTargetFor,
   unhandled,
   type VisualLayout,
@@ -367,6 +368,103 @@ const BRANCH_COLUMN_MIN = 6;
 /** The gap before the branch column, and the spacer before the facts. */
 const BRANCH_GAP = 2;
 const FACTS_GAP = 2;
+
+/** A list narrower than this draws two-line rows: the name and branch, then
+ *  the facts and agents. Above a 40-column terminal, and above the list half
+ *  of a 100-column one with its preview open. */
+const TWO_LINE_BELOW = 50;
+/** Where a row's name starts, and so where its second line does. */
+const DETAIL_INDENT = 5;
+/** On a two-line row the name keeps this much before the branch is given
+ *  any, and the branch asks for this much of what is left. */
+const TWO_LINE_NAME_MIN = 20;
+const TWO_LINE_BRANCH_WANT = 12;
+/** A phrase cut below this says nothing, so it drops whole. */
+const PHRASE_CUT_MIN = 8;
+
+/** One fact about a row, and how it reads when the line is short of room:
+ *  an empty `short` is a fact the phrase before it has taken in. */
+interface RowPhrase extends RowSegment {
+  short?: string;
+}
+
+/** The first line of a two-line row. A branch it has no room for is handed
+ *  to the second line, as `moved`. */
+export function fitTwoLineName(
+  nameWidth: number,
+  branch: string,
+  width: number,
+): { name: number; branch: number; moved: string } {
+  const branchWidth = displayWidth(branch);
+  if (!branchWidth)
+    return { name: Math.min(nameWidth, width), branch: 0, moved: "" };
+  const name = Math.min(
+    nameWidth,
+    width,
+    Math.max(
+      TWO_LINE_NAME_MIN,
+      width - BRANCH_GAP - Math.min(branchWidth, TWO_LINE_BRANCH_WANT),
+    ),
+  );
+  const left = width - name - BRANCH_GAP;
+  if (left >= Math.min(branchWidth, PHRASE_CUT_MIN))
+    return { name, branch: Math.min(branchWidth, left), moved: "" };
+  return { name: Math.min(nameWidth, width), branch: 0, moved: branch };
+}
+
+const segmentsWidth = (segments: RowSegment[]) =>
+  segments.reduce((n, segment) => n + displayWidth(segment.text), 0);
+
+/** `phrases` two columns apart, cut to `width`. The one that straddles the
+ *  edge is cut only where enough of it is left to read. */
+function fitPhrases(phrases: RowSegment[], width: number): RowSegment[] {
+  const kept: RowSegment[] = [];
+  let used = 0;
+  for (const phrase of phrases) {
+    const gap = kept.length ? FACTS_GAP : 0;
+    const room = width - used - gap;
+    const whole = displayWidth(phrase.text);
+    if (whole > room && room < PHRASE_CUT_MIN) break;
+    kept.push({
+      fg: phrase.fg,
+      text: " ".repeat(gap) + truncateText(phrase.text, room),
+    });
+    if (whole > room) break;
+    used += gap + whole;
+  }
+  return kept;
+}
+
+/**
+ * The second line of a two-line row: its facts, then its agents at the right
+ * edge. Short of room, the facts take their short forms, and then a lone
+ * agent's name goes, since the status glyph on the first line already says
+ * one is there. A count of several never does. `moved` is the branch the
+ * first line had no room for: it takes only what the facts leave.
+ */
+export function fitTwoLineDetail(
+  phrases: RowPhrase[],
+  agents: { text: string; count: number },
+  moved: RowSegment | null,
+  width: number,
+): { facts: RowSegment[]; agents: string } {
+  const agentsCell = truncateText(agents.text, Math.floor(width / 2));
+  const beside =
+    width - (agentsCell ? displayWidth(agentsCell) + FACTS_GAP : 0);
+  const short = phrases
+    .map((phrase) => ({ fg: phrase.fg, text: phrase.short ?? phrase.text }))
+    .filter((phrase) => phrase.text);
+  const fits = (facts: RowSegment[], room: number) =>
+    segmentsWidth(facts) + FACTS_GAP * Math.max(0, facts.length - 1) <= room;
+  if (fits(phrases, beside))
+    return {
+      facts: fitPhrases(moved ? [...phrases, moved] : phrases, beside),
+      agents: agentsCell,
+    };
+  if (!fits(short, beside) && agents.count === 1 && fits(short, width))
+    return { facts: fitPhrases(short, width), agents: "" };
+  return { facts: fitPhrases(short, beside), agents: agentsCell };
+}
 
 /** A row's name cell, worktree marker included: `name+`, attached the way
  *  the session list attaches it to a worktree's branch. */
@@ -978,21 +1076,6 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     if (!live.length || live.some((r) => r.key === key)) return;
     setCursor(live.find((r) => r.kind === "worktree")?.key ?? live[0]!.key);
   });
-  createEffect(() => {
-    void measured();
-    const key = cursor();
-    const plan: VisualLayout = new Map(
-      lines().map((r, line) => [r.key, { line, height: 1 }]),
-    );
-    if (!listBox) return;
-    const target = scrollTargetFor(
-      plan,
-      key,
-      listBox.scrollTop,
-      listBox.viewport.height,
-    );
-    if (target !== null) listBox.scrollTo(target);
-  });
   /** A note that stays until something replaces it. Every note goes through
    *  here, so a flash's timer never outlives its own note. */
   function setNote(message: string) {
@@ -1565,6 +1648,106 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       branch = 0;
     return { name, branch, agents, room };
   });
+  /** Everything a row says besides its name, branch and agents. */
+  const rowPhrases = (entry: WorktreePanelRow): RowPhrase[] => {
+    const dirty = dirtyPhrases(entry.row);
+    const { modified, untracked } = entry.row.dirty;
+    const skip = entry.skip?.reason;
+    const pr = (text: string, fg: string) => ({
+      text,
+      short: text.replace(/^PR #/, "#"),
+      fg,
+    });
+    return [
+      ...(entry.candidate
+        ? [pr(describeReason(entry.candidate), theme.yellow)]
+        : !groupBranch(entry.row.repoRoot) && cachedBadge(entry)
+          ? [pr(cachedBadge(entry), badgeColor(cachedPRs(entry)))]
+          : entry.pr && !groupBranch(entry.row.repoRoot)
+            ? [pr(describePR(entry.pr), prColor(entry.pr))]
+            : []),
+      ...(dirty.length
+        ? dirty
+        : entry.candidate?.dirty
+          ? [DIRTY_UNCOUNTED]
+          : []
+      ).map((text, i) => ({
+        text,
+        // Both counts as one, on the first of the two.
+        short: i ? "" : `${modified + untracked || ""} dirty`.trim(),
+        fg: entry.candidate ? theme.yellow : theme.subtext,
+      })),
+      ...(entry.row.locked ? [{ text: "locked", fg: theme.yellow }] : []),
+      ...(skip &&
+      !(entry.row.locked && skip === "locked") &&
+      !(entry.row.detached && skip === "detached HEAD") &&
+      !(rowSessions(entry).length && /^an agent is /.test(skip))
+        ? [
+            {
+              text: skip.replace(/^an agent is /, "agent "),
+              fg: theme.subtext,
+            },
+          ]
+        : []),
+      ...(!entry.candidate && formatTracking(entry.row)
+        ? [{ text: formatTracking(entry.row), fg: theme.blue }]
+        : []),
+    ];
+  };
+  type TwoLineRow = ReturnType<typeof fitTwoLineDetail> & {
+    name: number;
+    branch: number;
+  };
+  /** Every row's two-line layout, by key. Empty when the list is wide enough
+   *  for one-line rows. */
+  const twoLineRows = createMemo(() => {
+    const layouts = new Map<string, TwoLineRow>();
+    if (listWidth() >= TWO_LINE_BELOW) return layouts;
+    const room = Math.max(1, listWidth() - DETAIL_INDENT);
+    for (const entry of rows()) {
+      const { name, branch, moved } = fitTwoLineName(
+        displayWidth(nameText(entry)),
+        branchText(entry),
+        room,
+      );
+      layouts.set(entry.key, {
+        name,
+        branch,
+        ...fitTwoLineDetail(
+          rowPhrases(entry),
+          { text: agentsText(entry), count: rowSessions(entry).length },
+          moved ? { text: moved, fg: theme.subtext } : null,
+          room,
+        ),
+      });
+    }
+    return layouts;
+  });
+  /** Lines a row is drawn on. A two-line row with nothing for its second
+   *  line has none. The scroll layout and the row itself both read this. */
+  const rowHeight = (entry: WorktreePanelRow) => {
+    const layout = twoLineRows().get(entry.key);
+    return layout && (layout.facts.length || layout.agents) ? 2 : 1;
+  };
+  createEffect(() => {
+    void measured();
+    const key = cursor();
+    const plan: VisualLayout = new Map();
+    let line = 0;
+    for (const item of lines()) {
+      const height = item.kind === "worktree" ? rowHeight(item) : 1;
+      plan.set(item.key, { line, height });
+      line += height;
+    }
+    if (!listBox) return;
+    const target = scrollTargetFor(
+      plan,
+      key,
+      listBox.scrollTop,
+      listBox.viewport.height,
+    );
+    if (target !== null) listBox.scrollTo(target);
+  });
   /** The preview's facts line for a row: what the list says beside the
    *  name, without the tracking and dirty counts the preview spells out. */
   const previewFacts = (entry: WorktreePanelRow) => [
@@ -1618,71 +1801,85 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     const glyph = () => (rowSessions(entry).length ? icon() || " " : " ");
     const index = () => rows().findIndex((r) => r.key === entry.key) + 1;
     const facts = () => {
-      const dirty = dirtyPhrases(entry.row);
-      const skip = entry.skip?.reason;
-      const phrases = [
-        ...(entry.candidate
-          ? [{ text: describeReason(entry.candidate), fg: theme.yellow }]
-          : !groupBranch(entry.row.repoRoot) && cachedBadge(entry)
-            ? [{ text: cachedBadge(entry), fg: badgeColor(cachedPRs(entry)) }]
-            : entry.pr && !groupBranch(entry.row.repoRoot)
-              ? [{ text: describePR(entry.pr), fg: prColor(entry.pr) }]
-              : []),
-        ...(dirty.length
-          ? dirty
-          : entry.candidate?.dirty
-            ? [DIRTY_UNCOUNTED]
-            : []
-        ).map((text) => ({
-          text,
-          fg: entry.candidate ? theme.yellow : theme.subtext,
-        })),
-        ...(entry.row.locked ? [{ text: "locked", fg: theme.yellow }] : []),
-        ...(skip &&
-        !(entry.row.locked && skip === "locked") &&
-        !(entry.row.detached && skip === "detached HEAD") &&
-        !(rowSessions(entry).length && /^an agent is /.test(skip))
-          ? [
-              {
-                text: skip.replace(/^an agent is /, "agent "),
-                fg: theme.subtext,
-              },
-            ]
-          : []),
-        ...(!entry.candidate && formatTracking(entry.row)
-          ? [{ text: formatTracking(entry.row), fg: theme.blue }]
-          : []),
-      ];
       const { name, branch, room } = columns();
       return fitSegments(
-        phrases.map((phrase, i) => ({
-          ...phrase,
+        rowPhrases(entry).map((phrase, i) => ({
+          fg: phrase.fg,
           text: `${i ? "  " : ""}${phrase.text}`,
         })),
         Math.max(0, room - name - (branch ? branch + 2 : 0) - 2),
       );
     };
-    return (
-      <box
-        height={1}
-        width="100%"
-        flexDirection="row"
-        backgroundColor={cursor() === entry.key ? theme.surface : undefined}
-        onMouseDown={() => {
-          // Behind a dialog the row under the cursor is the one the dialog
-          // returns to: a stray click must not move it.
-          if (props.enabled !== false) setCursor(entry.key);
-        }}
-      >
-        <Text fg={theme.mauve}>
-          {rowSessions(entry).some((s) => s.id === props.activeSessionId)
-            ? "▎"
-            : " "}
-        </Text>
+    const active = () =>
+      rowSessions(entry).some((s) => s.id === props.activeSessionId);
+    const selected = () => cursor() === entry.key;
+    const select = () => {
+      // Behind a dialog the row under the cursor is the one the dialog
+      // returns to: a stray click must not move it.
+      if (props.enabled !== false) setCursor(entry.key);
+    };
+    const Prefix = () => (
+      <>
+        <Text fg={theme.mauve}>{active() ? "▎" : " "}</Text>
         <Text
           fg={theme.overlay}
         >{`${marks().has(entry.key) ? "✓" : index() <= 9 ? index() : " "} `}</Text>
         <Text fg={getStatusColor(status(), null)}>{glyph()} </Text>
+      </>
+    );
+    const twoLineRow = (layout: () => TwoLineRow) => (
+      <box
+        height={rowHeight(entry)}
+        width="100%"
+        flexDirection="column"
+        backgroundColor={selected() ? theme.surface : undefined}
+        onMouseDown={select}
+      >
+        <box height={1} width="100%" flexDirection="row">
+          <Prefix />
+          <Text
+            fg={entry.row.isMain ? theme.text : theme.blue}
+            wrapMode="none"
+            flexShrink={0}
+          >
+            {fitName(entry, layout().name)}
+          </Text>
+          <Show when={layout().branch}>
+            <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
+              {" ".repeat(BRANCH_GAP) +
+                truncateText(branchText(entry), layout().branch)}
+            </Text>
+          </Show>
+        </box>
+        <Show when={rowHeight(entry) > 1}>
+          <box height={1} width="100%" flexDirection="row">
+            <Text fg={theme.mauve}>
+              {(active() ? "▎" : " ").padEnd(DETAIL_INDENT)}
+            </Text>
+            <For each={layout().facts}>
+              {(segment) => (
+                <Text fg={segment.fg} wrapMode="none" flexShrink={0}>
+                  {segment.text}
+                </Text>
+              )}
+            </For>
+            <box flexGrow={1} />
+            <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
+              {layout().agents}
+            </Text>
+          </box>
+        </Show>
+      </box>
+    );
+    const oneLineRow = () => (
+      <box
+        height={1}
+        width="100%"
+        flexDirection="row"
+        backgroundColor={selected() ? theme.surface : undefined}
+        onMouseDown={select}
+      >
+        <Prefix />
         <box width={columns().name} flexShrink={0}>
           <Text fg={entry.row.isMain ? theme.text : theme.blue}>
             {fitName(entry, columns().name)}
@@ -1713,6 +1910,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           </Text>
         </Show>
       </box>
+    );
+    return (
+      <Show when={twoLineRows().get(entry.key)} fallback={oneLineRow()}>
+        {twoLineRow}
+      </Show>
     );
   };
   /** The group headers' rule, set in to the name column. */
