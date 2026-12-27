@@ -20,7 +20,7 @@ export interface UIState {
    *  `promptDisplay: "off"` until the next `p` press writes `promptDisplay`. */
   showPrompt?: boolean;
   hideIdle?: boolean;
-  /** Whether tmux sessions with no agent in them are listed (the `o` key). */
+  /** Whether tmux sessions with no agent in them are listed (the `t` key). */
   showOrdinarySessions?: boolean;
   groupBy?: GroupBy;
   /** Group names the user gave, per groupBy mode: raw group key to name
