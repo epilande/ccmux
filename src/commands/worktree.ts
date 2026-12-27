@@ -121,13 +121,16 @@ function printRemovals(result: PruneRunResult): void {
   lines.forEach((line, i) => {
     // The confirmation named the ignored files. The directories are named
     // nowhere else, and a gitignored `notes/` is as gone as they are.
-    const outcome = result.outcomes[i];
-    const ignored = outcome?.removed
-      ? outcome.steps
-          .filter((s) => s.step === "deleting ignored")
-          .map((s) => `; deleted ${s.detail}`)
-          .join("")
-      : "";
+    // A delete that failed partway may have taken them too.
+    const { removed, steps } = result.outcomes[i]!;
+    const partway = steps.some((s) => s.step === "remove in place");
+    const ignored =
+      removed || partway
+        ? steps
+            .filter((s) => s.step === "deleting ignored")
+            .map((s) => `; ${removed ? "" : "may have "}deleted ${s.detail}`)
+            .join("")
+        : "";
     console.log(
       `  ${PRUNE_MARKS[line.state]} ${padCell(line.name, width)}  ${line.text}${ignored}`,
     );
@@ -138,6 +141,8 @@ function printResult(result: PruneRunResult): void {
   if (result.dryRun) printPlan(result);
   // A `--state` run may have had no worktree to remove.
   else if (result.outcomes.length > 0) printRemovals(result);
+  else if (result.state.length === 0)
+    console.log("\nNo state entries to clean.");
   for (const state of result.state) {
     if (state.error) {
       console.log(

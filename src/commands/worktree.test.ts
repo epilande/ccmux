@@ -539,11 +539,22 @@ describe("runPruneCommand results", () => {
       outcomes: [
         removed({ steps: [ignored] }),
         removed({ removed: false, error: "busy", steps: [ignored] }),
+        removed({
+          removed: false,
+          error: "partly deleted",
+          steps: [ignored, { step: "remove in place", ok: false, detail: "" }],
+        }),
       ],
     });
     const lines = resultOf(output).split("\n").slice(2);
     expect(lines[0]).toEndWith("; deleted 1 ignored dir (notes/)");
     expect(lines[1]).toEndWith("not removed: busy");
+    expect(lines[2]).toEndWith("; may have deleted 1 ignored dir (notes/)");
+  });
+
+  it("says when --state had nothing to clean", async () => {
+    const { output } = await runCommand({ state: true }, [], ["y"]);
+    expect(output).toEndWith("No state entries to clean.");
   });
 
   it("keeps a dry run's plan step by step", async () => {
