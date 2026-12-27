@@ -105,6 +105,36 @@ describe("summarizePrune", () => {
     expect(summarizePrune([outcome()], true)[0]!.name).toBe("repo/alpha");
   });
 
+  it("uses the path when two worktrees share a name", () => {
+    const twin = outcome({ path: "/repo/other/alpha" });
+    const third = outcome({ path: "/repo/wt/bravo" });
+    expect(summarizePrune([outcome(), twin, third]).map((l) => l.name)).toEqual(
+      ["/repo/wt/alpha", "/repo/other/alpha", "bravo"],
+    );
+  });
+
+  it("reads the wording of a git older than 2.43", () => {
+    const step = failed(
+      "delete branch",
+      "feat/alpha kept: error: The branch 'feat/alpha' is not fully merged.",
+    );
+    expect(one(outcome({ branchDeleted: false, steps: [step] })).text).toBe(
+      "removed; branch feat/alpha kept: not fully merged",
+    );
+  });
+
+  it("names every process that would not stop, and an unreadable status", () => {
+    const stuck = (pid: number) =>
+      failed("stop agent", `claude pid ${pid} did not exit`);
+    expect(one(refused("stuck", stuck(4), stuck(5))).text).toBe(
+      "not removed: stuck (claude pid 4, claude pid 5)",
+    );
+    const blind = failed("refused", "0 modified, 0 untracked appeared");
+    expect(one(refused("became dirty", blind)).text).toBe(
+      "not removed: became dirty (git status could not be read)",
+    );
+  });
+
   it("adds the counts and the process a refusal's error leaves out", () => {
     expect(
       one(
@@ -145,7 +175,7 @@ describe("summarizePrune", () => {
         ),
       ).text,
     ).toBe(
-      "not removed: became dirty after it was listed (0 modified, 1 untracked); its agent was already stopped",
+      "not removed: became dirty after it was listed (0 modified, 1 untracked); an agent was already stopped",
     );
   });
 
@@ -154,6 +184,13 @@ describe("summarizePrune", () => {
       one(
         refused(
           `EACCES: permission denied, rename '/repo/wt/alpha' -> '${TRASH}' (nothing was deleted)`,
+        ),
+      ).text,
+    ).toBe("not removed: EACCES: permission denied");
+    expect(
+      one(
+        refused(
+          "EACCES: permission denied, rename '/o'brien/a' -> '/o'brien/b'",
         ),
       ).text,
     ).toBe("not removed: EACCES: permission denied");
@@ -201,14 +238,19 @@ describe("summarizePrune", () => {
     const text = (step: string, detail: string) =>
       one(outcome({ branchDeleted: false, steps: [failed(step, detail)] }))
         .text;
-    expect(text("live-pane check skipped", "tmux could not be listed")).toBe(
-      "removed; tmux could not be checked for running panes",
+    expect(
+      text(
+        "live-pane check skipped",
+        "tmux could not be listed (no server); removal proceeded unchecked",
+      ),
+    ).toBe(
+      "removed; running panes were not checked: tmux could not be listed (no server)",
     );
     expect(text("close pane", "main:2.1")).toBe(
       "removed; pane main:2.1 could not be closed",
     );
     expect(text("move aside", "EXDEV: cross-device link")).toBe(
-      "removed; deleted in place",
+      "removed; deleted in place, could not be moved aside (EXDEV: cross-device link)",
     );
     expect(text("git worktree prune", "fatal: bad object\nmore")).toBe(
       "removed; git worktree prune failed: bad object",

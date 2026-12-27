@@ -24,15 +24,16 @@ function shortError(text: string): string {
   const line = text.trim().split("\n")[0]?.trim() ?? "";
   return line
     .replace(/^(?:fatal|error): /, "")
-    .replace(/, \w+ '[^']*'(?: -> '[^']*')?/, "");
+    .replace(/^(E[A-Z]+: .*?), \w+ '.*'/, "$1");
 }
 
 /**
- * The fact a refusal's error leaves out, from the step that recorded it: how
- * many files, which pane, which process. A detail in no known shape adds
+ * The facts a refusal's error leaves out, from the steps that recorded them:
+ * how many files, which pane, which processes. A detail in no known shape adds
  * nothing, and the error still stands on its own.
  */
-function refusalFact(steps: PruneStep[]): string | null {
+function refusalFacts(steps: PruneStep[]): string {
+  const facts: string[] = [];
   for (const { ok, step, detail } of steps) {
     if (ok) continue;
     const fact =
@@ -44,9 +45,12 @@ function refusalFact(steps: PruneStep[]): string | null {
         : step === "stop agent"
           ? /^\S+ pid \d+/.exec(detail)?.[0]
           : null;
-    if (fact) return fact;
+    // Dirty with nothing counted is a `git status` that failed.
+    if (fact === "0 modified, 0 untracked")
+      facts.push("git status could not be read");
+    else if (fact) facts.push(fact);
   }
-  return null;
+  return facts.join(", ");
 }
 
 function failureText(outcome: PruneOutcome): string {
@@ -56,12 +60,12 @@ function failureText(outcome: PruneOutcome): string {
   )
     // "not removed" already says it.
     .replace(/(?:; nothing was deleted| \(nothing was deleted\))$/, "");
-  const fact = outcome.error ? refusalFact(outcome.steps) : null;
+  const facts = outcome.error ? refusalFacts(outcome.steps) : "";
   // The one thing a refusal can still have done.
   const stopped = outcome.steps.some((s) => s.step === "stop agent" && s.ok);
   return (
-    `not removed: ${reason}${fact ? ` (${fact})` : ""}` +
-    (stopped ? "; its agent was already stopped" : "")
+    `not removed: ${reason}${facts ? ` (${facts})` : ""}` +
+    (stopped ? "; an agent was already stopped" : "")
   );
 }
 
@@ -72,7 +76,7 @@ function leftover(outcome: PruneOutcome, { step, detail }: PruneStep): string {
       const kept = `${outcome.branch} kept: `;
       const why = shortError(
         detail.startsWith(kept) ? detail.slice(kept.length) : detail,
-      ).replace(/^the branch '.*' is not fully merged.*$/, "not fully merged");
+      ).replace(/^the branch '.*' is not fully merged.*$/i, "not fully merged");
       return `branch ${outcome.branch} kept: ${why}`;
     }
     case "delete trash": {
@@ -83,27 +87,33 @@ function leftover(outcome: PruneOutcome, { step, detail }: PruneStep): string {
       return `files left in ${outcome.trashPath}${why}`;
     }
     case "live-pane check skipped":
-      return "tmux could not be checked for running panes";
+      return `running panes were not checked: ${shortError(detail).replace("; removal proceeded unchecked", "")}`;
     case "close pane":
       return `pane ${detail} could not be closed`;
     case "move aside":
-      return "deleted in place";
+      return `deleted in place, could not be moved aside (${shortError(detail)})`;
     default:
       return `${step} failed: ${shortError(detail)}`;
   }
 }
 
-/** Names carry their repo only when the run spans several. */
+/**
+ * Names carry their repo only when the run spans several, and are the whole
+ * path when two worktrees would still read the same.
+ */
 export function summarizePrune(
   outcomes: PruneOutcome[],
   alwaysNameRepo = false,
 ): PruneLine[] {
   const nameRepo =
     alwaysNameRepo || new Set(outcomes.map((o) => o.repoRoot)).size > 1;
-  return outcomes.map((outcome) => {
-    const name =
-      (nameRepo ? `${basename(outcome.repoRoot)}/` : "") +
-      basename(outcome.path);
+  const names = outcomes.map(
+    (o) => (nameRepo ? `${basename(o.repoRoot)}/` : "") + basename(o.path),
+  );
+  return outcomes.map((outcome, i) => {
+    const short = names[i]!;
+    const shared = names.filter((n) => n === short).length > 1;
+    const name = shared ? outcome.path : short;
     if (!outcome.removed)
       return { state: "failed", name, text: failureText(outcome) };
     const left = outcome.steps
