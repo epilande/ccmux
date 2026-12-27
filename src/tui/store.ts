@@ -3333,6 +3333,11 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       this.showToast(next ? "Hide Idle ON" : "Hide Idle OFF");
     },
 
+    /** Write anything the debounce still holds, for a caller about to exit. */
+    flushPendingUIState(): Promise<void> {
+      return flushUIState({});
+    },
+
     toggleOrdinarySessions() {
       const next = !state.showOrdinarySessions;
       batch(() => {
@@ -3343,6 +3348,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
         ) {
           setSelectedHeaderKey(null);
+          broadcastSidebarState();
+        }
         setState("showOrdinarySessions", next);
       });
       persistUIState({ showOrdinarySessions: next });
@@ -3692,6 +3699,11 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
           freshState.showOrdinarySessions !== undefined &&
           !queued("showOrdinarySessions")
         ) {
+          if (
+            !freshState.showOrdinarySessions &&
+            selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
+          )
+            setSelectedHeaderKey(null);
           setState("showOrdinarySessions", freshState.showOrdinarySessions);
         }
         // Only an explicit `promptDisplay` (written by the `p` key) syncs across
@@ -3699,11 +3711,6 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         // default are resolved once at launch (picker.ts / sidebar.ts); re-running
         // the migration on reload without the config default would let a stale
         // `showPrompt: false` clobber a newer config `promptDisplay`.
-          if (
-            !freshState.showOrdinarySessions &&
-            selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
-          )
-            setSelectedHeaderKey(null);
         if (
           freshState.promptDisplay !== undefined &&
           !queued("promptDisplay")

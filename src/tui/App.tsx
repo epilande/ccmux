@@ -484,13 +484,16 @@ export function App(props: AppProps) {
    *  pane, so tmux shows whichever window and pane it was last on. */
   function activateOrdinarySession({ id }: OrdinaryTmuxSession) {
     if (!ensureSameServer()) return;
-    switchToPane(id).then((result) => {
+    switchToPane(id).then(async (result) => {
       if (result !== true) {
         const toast = SWITCH_REFUSAL_TOAST[result];
         store.actions.showToast(toast.text, toast.ms);
         return;
       }
-      if (!props.persistent && !props.sidebar) process.exit(0);
+      if (props.persistent || props.sidebar) return;
+      // `o` then Enter can beat the debounced write of the toggle.
+      await store.actions.flushPendingUIState().catch(() => {});
+      process.exit(0);
     });
   }
 
