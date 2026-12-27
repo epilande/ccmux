@@ -123,6 +123,16 @@ describe("summarizePrune", () => {
     );
   });
 
+  it("finishes the reason for a branch its upstream does not have yet", () => {
+    const step = failed(
+      "delete branch",
+      "feat/alpha kept: warning: not deleting branch 'feat/alpha' that is not yet merged to",
+    );
+    expect(one(outcome({ branchDeleted: false, steps: [step] })).text).toBe(
+      "removed; branch feat/alpha kept: not merged into its upstream",
+    );
+  });
+
   it("names every process that would not stop, and an unreadable status", () => {
     const stuck = (pid: number) =>
       failed("stop agent", `claude pid ${pid} did not exit`);

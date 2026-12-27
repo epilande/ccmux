@@ -76,7 +76,13 @@ function leftover(outcome: PruneOutcome, { step, detail }: PruneStep): string {
       const kept = `${outcome.branch} kept: `;
       const why = shortError(
         detail.startsWith(kept) ? detail.slice(kept.length) : detail,
-      ).replace(/^the branch '.*' is not fully merged.*$/i, "not fully merged");
+      )
+        .replace(/^the branch '.*' is not fully merged.*$/i, "not fully merged")
+        // git wraps this one, and the daemon keeps its first line only.
+        .replace(
+          /^warning: not deleting branch '.*' that is not yet merged to$/,
+          "not merged into its upstream",
+        );
       return `branch ${outcome.branch} kept: ${why}`;
     }
     case "delete trash": {
