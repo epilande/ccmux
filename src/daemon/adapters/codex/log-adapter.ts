@@ -10,6 +10,11 @@ import type {
   SessionMetadata,
 } from "../../log-adapter";
 import {
+  deriveFullJsonlState,
+  deriveIncrementalJsonlState,
+  type JsonlLogFormat,
+} from "../jsonl-log";
+import {
   parseLine,
   parseEntries,
   isSubagentRollout,
@@ -239,6 +244,12 @@ function createInitialCodexState(): SessionState {
   };
 }
 
+const CODEX_LOG_FORMAT: JsonlLogFormat<CodexEntry> = {
+  createInitialState: createInitialCodexState,
+  parseEntries,
+  applyEntries,
+};
+
 /**
  * Codex CLI log adapter.
  *
@@ -304,51 +315,15 @@ export class CodexLogAdapter implements LogAdapter {
     };
   }
 
-  async deriveFullState(path: string): Promise<FullDerivation> {
-    let content = "";
-    let newOffset = 0;
-    try {
-      const file = Bun.file(path);
-      content = await file.text();
-      newOffset = file.size;
-    } catch {
-      return { state: createInitialCodexState(), newOffset: 0, failed: true };
-    }
-    const entries = parseEntries(content);
-    const state = applyEntries(createInitialCodexState(), entries);
-    return { state, newOffset };
+  deriveFullState(path: string): Promise<FullDerivation> {
+    return deriveFullJsonlState(path, CODEX_LOG_FORMAT);
   }
 
-  async deriveIncrementalState(
+  deriveIncrementalState(
     path: string,
     offset: number,
     prev: SessionState,
   ): Promise<IncrementalDerivation> {
-    try {
-      const file = Bun.file(path);
-      const size = file.size;
-      if (offset >= size) {
-        return { state: prev, newOffset: offset, hasNewEntries: false };
-      }
-      const slice = await file.slice(offset).text();
-      const lastNewline = slice.lastIndexOf("\n");
-      if (lastNewline === -1) {
-        return { state: prev, newOffset: offset, hasNewEntries: false };
-      }
-      const completeContent = slice.slice(0, lastNewline + 1);
-      const entries = parseEntries(completeContent);
-      const bytesConsumed = Buffer.byteLength(completeContent, "utf-8");
-      const newOffset = offset + bytesConsumed;
-      if (entries.length === 0) {
-        return { state: prev, newOffset, hasNewEntries: false };
-      }
-      return {
-        state: applyEntries(prev, entries),
-        newOffset,
-        hasNewEntries: true,
-      };
-    } catch {
-      return { state: prev, newOffset: offset, hasNewEntries: false };
-    }
+    return deriveIncrementalJsonlState(path, offset, prev, CODEX_LOG_FORMAT);
   }
 }
