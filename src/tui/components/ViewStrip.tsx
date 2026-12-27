@@ -16,6 +16,10 @@ export interface StripStatus {
   connectionState?: ConnectionState;
   /** Daemon scans have been failing long enough to serve stale state. */
   daemonDegraded?: boolean;
+  /** Sessions waiting for the user, in every repo and whatever `f` or a
+   *  search hides. The same in every view: off Sessions it is the only sign
+   *  that an agent needs an answer. */
+  waiting?: number;
   /** `ccmux invoke` workers in flight. A Claude invoke has no row of its
    *  own, so this count is the only place it shows. */
   invokeInFlight?: number;
@@ -38,23 +42,19 @@ const SCOPE_PREFIX = "scope: ";
  *  rule's fill. Nothing follows the scope's name: the strip ends on it, at
  *  the last column, the way it starts on "Sessions" at the first. */
 const RIGHT_DRESSING = 1;
-/** Columns every tab spends besides its name and count: the `── ` stub and
- *  the space after it. The first tab has no stub (see `tabDressing`). */
-const TAB_DRESSING = 4;
 /** The rule stub drawn before every tab but the first. */
-const TAB_STUB = 3;
+const TAB_STUB = "── ";
+/** The stub when a signal needs the columns, so the names can stay whole. */
+const TIGHT_TAB_STUB = "─ ";
 
-/** What `view`'s tab spends besides its name and count. The first tab starts
- *  flush at column 0, so it pays only for the space after it. */
-function tabDressing(view: View): number {
-  return view === VIEWS[0] ? TAB_DRESSING - TAB_STUB : TAB_DRESSING;
-}
-/** Columns the tabs take, dressing included. */
-function tabsWidth(tabs: Record<View, FittedTab>): number {
+/** Columns the tabs take: each one's stub, name, count and the space after
+ *  it. The first tab starts flush at column 0, so it has no stub. */
+function tabsWidth(tabs: Record<View, FittedTab>, stub: string): number {
   return VIEWS.reduce(
     (n, v) =>
       n +
-      tabDressing(v) +
+      (v === VIEWS[0] ? 0 : stub.length) +
+      1 +
       displayWidth(tabs[v].name) +
       displayWidth(tabs[v].count),
     0,
@@ -86,6 +86,8 @@ export interface FittedTab {
 /** The whole strip as fitted to its width. */
 export interface StripFit {
   tabs: Record<View, FittedTab>;
+  /** The rule drawn before every tab but the first. */
+  stub: string;
   /** What stands in the tabs' place with `showTabs` off, `""` for nothing. */
   title: string;
   signals: RightSegment[];
@@ -101,23 +103,26 @@ export interface StripFit {
  * Fit the strip into `width` columns, giving way in this order until the
  * line fits:
  * 1. The `scope: ` prefix drops.
- * 2. `N invoking` drops, then `active`; then `N marked` shrinks to `✓N` and
- *    the connection and degraded words to `●` and `▲`. Those three forms are
- *    never dropped: `x` still acts on the marks, and a broken connection or
- *    a degraded daemon outranks anything else here.
+ * 2. `N invoking` drops, then `active`; then `N marked` shrinks to `✓N`,
+ *    `N waiting` to `■N`, and the connection and degraded words to `●` and
+ *    `▲`. Those four forms are never dropped: `x` still acts on the marks, an
+ *    agent still needs an answer, and a broken connection or a degraded
+ *    daemon outranks anything else here.
  * 3. Every tab drops its count.
  * 4. The repo's name is cut, then dropped. The group header and the footer
  *    still say what the view is narrowed to.
- * 5. `PRs & issues` becomes `PRs`, then the ` · ` between signals a space.
- *    The three full names fit in 40 columns, so there only a signal can ask
- *    for this.
+ * 5. The rules between tabs lose a cell, which at 40 columns is what lets
+ *    one signal (`■2`) sit beside the three full names.
+ * 6. `PRs & issues` becomes `PRs`, with the rules whole again, then the ` · `
+ *    between signals a space. The three full names fit in 40 columns, so
+ *    there only a signal can ask for this.
  *
  * The fit is not told which view is active: the active tab differs only in
  * color and weight, so switching views never moves a label.
  *
  * With `title` set (the tabs are off) the line is that title and the
  * signals: `n/total shown` drops first, the other signals give way as in
- * step 2, then the title is cut, then step 5's separator.
+ * step 2, then the title is cut, then step 6's separator.
  */
 export function fitStrip(input: {
   /** Each tab's count as drawn after its name (` (6)`), or `""`. */
@@ -145,13 +150,20 @@ export function fitStrip(input: {
     signals.push({
       forms: [`● ${connection}`, "●"],
       fg: dotColor(connection),
-      shrink: 3,
+      shrink: 4,
     });
   if (status.daemonDegraded)
     signals.push({
       forms: [`${WARN} degraded`, WARN],
       fg: theme.yellow,
-      shrink: 4,
+      shrink: 5,
+    });
+  // `■` in red is the mark a waiting row and its group header carry.
+  if (status.waiting)
+    signals.push({
+      forms: [`${status.waiting} waiting`, `■${status.waiting}`],
+      fg: theme.red,
+      shrink: 3,
     });
   if (status.invokeInFlight)
     signals.push({
@@ -184,12 +196,13 @@ export function fitStrip(input: {
   ) as Record<View, FittedTab>;
   let prefix = SCOPE_PREFIX;
   let sep = SEP;
+  let stub = TAB_STUB;
   const tabless = input.title !== undefined;
   let title = input.title ?? "";
   let scope = tabless ? "" : input.scopeName;
 
   const used = () => {
-    const tabCols = tabless ? titleWidth(title) : tabsWidth(tabs);
+    const tabCols = tabless ? titleWidth(title) : tabsWidth(tabs, stub);
     const parts = [
       ...shown().map((s) => s.text),
       ...(scope ? [prefix + scope] : []),
@@ -229,7 +242,11 @@ export function fitStrip(input: {
       const room = input.width - (used() - displayWidth(scope));
       scope = room < 2 ? "" : truncateText(scope, room);
     },
-    () => (tabs.start.name = SHORT_START_NAME),
+    () => (stub = TIGHT_TAB_STUB),
+    () => {
+      tabs.start.name = SHORT_START_NAME;
+      stub = TAB_STUB;
+    },
     () => (sep = " "),
   ];
   for (const step of tabless ? tablessSteps : tabSteps) {
@@ -238,6 +255,7 @@ export function fitStrip(input: {
   }
   return {
     tabs,
+    stub,
     title,
     signals: shown(),
     sep,
@@ -347,7 +365,7 @@ export const ViewStrip: Component<
     }),
   );
   const leftWidth = () =>
-    tabless() ? titleWidth(fit().title) : tabsWidth(fit().tabs);
+    tabless() ? titleWidth(fit().title) : tabsWidth(fit().tabs, fit().stub);
   const rightWidth = () => {
     const width = rightNodes()
       .flat()
@@ -403,7 +421,7 @@ export const ViewStrip: Component<
               {/* The rules BETWEEN tabs, all alike: the first tab has none
                 before it, and no tab gets an accent of its own. */}
               <Show when={view !== VIEWS[0]}>
-                <Text fg={theme.border}>{"── "}</Text>
+                <Text fg={theme.border}>{fit().stub}</Text>
               </Show>
               {/* The label, count included, is one run: accent and bold while
                 active, subtext otherwise. Neither changes its width, so

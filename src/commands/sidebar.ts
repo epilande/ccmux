@@ -1,8 +1,7 @@
 import { Command } from "commander";
-import { ensureDaemon } from "./shared";
+import { ensureDaemon, setPreferencesOrExit } from "./shared";
 import {
   getPreferences,
-  setPreferences,
   DEFAULT_SIDEBAR_WIDTH,
   type Preferences,
 } from "../lib/preferences";
@@ -423,7 +422,7 @@ async function handleApplyWidth(
   // Persist before resizing, so sidebars observing the propagated resize
   // compare their settled width against the new preference and no-op
   // instead of re-propagating.
-  await setPreferences({ sidebar: { ...prefs.sidebar, width } });
+  await setPreferencesOrExit({ sidebar: { ...prefs.sidebar, width } });
 
   const [paneIds, autoOpenRegistered, resizeHookRegistered] = await Promise.all(
     [

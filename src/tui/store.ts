@@ -1493,6 +1493,11 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     },
   );
 
+  /** Sessions waiting for the user, hidden rows included, for the strip. */
+  const waitingCount = createMemo(
+    () => state.sessions.filter((s) => s.status === "waiting").length,
+  );
+
   // Derived: status-filtered sessions (hide idle toggle, keeps unread/read visible)
   const statusFilteredSessions = trackedMemo("statusFilteredSessions", () => {
     const sorted = sortedSessions();
@@ -4062,6 +4067,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   return {
     state,
     sortedSessions,
+    waitingCount,
     filteredSessions,
     flatItems,
     invocationInFlightCount,
