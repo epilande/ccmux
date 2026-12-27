@@ -1361,7 +1361,8 @@ function describeOccupants(occupants: OccupantPane[]): string {
  */
 export type PaneCloseResult = "closed" | "already-gone" | "failed";
 
-/** One recorded action, for the run log both surfaces print. */
+/** One recorded action. The picker lists them behind `d`, the CLI for a dry
+ *  run, and `src/lib/prune-summary.ts` reads them for its one-line results. */
 export interface PruneStep {
   step: string;
   ok: boolean;

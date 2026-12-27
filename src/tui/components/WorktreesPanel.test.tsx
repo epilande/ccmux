@@ -1629,9 +1629,6 @@ describe("table layout", () => {
   });
 });
 
-// OpenTUI 0.8 hands a wheel notch to the innermost scroller that can still
-// move, and a `<text>` wrapped past a `height={1}` box is one: the list stayed
-// at offset 0 for a notch per hidden line while the row walked through them.
 describe("WorktreesPanel removal result", () => {
   const TRASH = "/repo/wt/.ccmux-trash-alpha-2026";
   const mixed = [
@@ -1730,6 +1727,7 @@ describe("WorktreesPanel removal result", () => {
     expect(open).toContain(`✓ move aside: ${TRASH}`);
     // The directories a removal took are named nowhere else.
     expect(open).toContain("1 ignored dir (notes/)");
+    expect(open).toContain("! refused: %7 (nvim) is live in this directory");
     expect(open).toContain("d hide log");
     expect(wheelTraps(setup!.renderer)).toEqual([]);
     await h.keys.pressKey("d");
@@ -1737,6 +1735,9 @@ describe("WorktreesPanel removal result", () => {
   });
 });
 
+// OpenTUI 0.8 hands a wheel notch to the innermost scroller that can still
+// move, and a `<text>` wrapped past a `height={1}` box is one: the list stayed
+// at offset 0 for a notch per hidden line while the row walked through them.
 describe("WorktreesPanel prune results wheel", () => {
   const failure = (name: string) =>
     outcome({
@@ -2175,7 +2176,6 @@ describe("Worktrees search", () => {
   /** The names of the rows on screen. */
   const listed = (frame: string) =>
     ["main checkout", "login-form", "xray-nav", "cache", "limits"].filter(
-
       (name) =>
         frame.includes(name === "main checkout" ? `⌂ ${name}` : `${name}+`),
     );
