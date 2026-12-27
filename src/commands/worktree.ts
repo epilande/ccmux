@@ -121,14 +121,16 @@ function printRemovals(result: PruneRunResult): void {
   lines.forEach((line, i) => {
     // The confirmation named the ignored files. The directories are named
     // nowhere else, and a gitignored `notes/` is as gone as they are.
-    // A delete that failed partway may have taken them too.
+    // A delete that failed partway may or may not have taken them.
     const { removed, steps } = result.outcomes[i]!;
-    const partway = steps.some((s) => s.step === "remove in place");
+    const partway = steps.some(
+      (s) => !s.ok && ["remove in place", "delete trash"].includes(s.step),
+    );
     const ignored =
       removed || partway
         ? steps
             .filter((s) => s.step === "deleting ignored")
-            .map((s) => `; ${removed ? "" : "may have "}deleted ${s.detail}`)
+            .map((s) => `; ${partway ? "may have " : ""}deleted ${s.detail}`)
             .join("")
         : "";
     console.log(

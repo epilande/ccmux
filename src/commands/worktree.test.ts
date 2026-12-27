@@ -544,12 +544,16 @@ describe("runPruneCommand results", () => {
           error: "partly deleted",
           steps: [ignored, { step: "remove in place", ok: false, detail: "" }],
         }),
+        removed({
+          steps: [ignored, { step: "delete trash", ok: false, detail: "" }],
+        }),
       ],
     });
     const lines = resultOf(output).split("\n").slice(2);
     expect(lines[0]).toEndWith("; deleted 1 ignored dir (notes/)");
     expect(lines[1]).toEndWith("not removed: busy");
     expect(lines[2]).toEndWith("; may have deleted 1 ignored dir (notes/)");
+    expect(lines[3]).toEndWith("; may have deleted 1 ignored dir (notes/)");
   });
 
   it("says when --state had nothing to clean", async () => {
