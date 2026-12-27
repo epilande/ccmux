@@ -12478,6 +12478,59 @@ describe("one footer across views", () => {
   });
 });
 
+describe("the waiting count on the view tabs", () => {
+  const waiting = (id: string, status: "waiting" | "idle") =>
+    mockEnrichedSession({ id, status, tmuxPane: `%${id}` });
+
+  it("stays up in every view, counts rows a search hides, and goes with the wait", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({
+        repos: [],
+        errors: [],
+        candidates: [],
+        skipped: [],
+        worktrees: [],
+        headerPR: true,
+      })) as unknown as typeof fetch;
+    try {
+      await renderApp(80, 20, { groupBy: "none" });
+      sseCallbacks!.onConnectionStateChange!("connected");
+      const send = (status: "waiting" | "idle") =>
+        sseCallbacks!.onInit(
+          [waiting("1", status), waiting("2", status), waiting("3", "idle")],
+          null,
+        );
+      const top = async () => {
+        await new Promise((done) => setTimeout(done, 0));
+        await setup.renderOnce();
+        return setup.captureCharFrame().split("\n")[0]!.trimEnd();
+      };
+      send("waiting");
+      // Sessions, Worktrees, PRs & issues, and round to Sessions.
+      for (let i = 0; i < 4; i++) {
+        expect(await top()).toEndWith("─ 2 waiting");
+        setup.mockInput.pressKey("l");
+      }
+      send("idle");
+      for (let i = 0; i < 3; i++) {
+        expect(await top()).not.toContain("waiting");
+        setup.mockInput.pressKey("h");
+      }
+      // The seven steps ended on Worktrees; the count also ignores a search.
+      setup.mockInput.pressKey("q");
+      await top();
+      send("waiting");
+      setup.mockInput.pressKey("/");
+      await setup.mockInput.typeText("nothing-matches");
+      expect(await top()).toContain("Sessions (0/3)");
+      expect(await top()).toEndWith("─ 2 waiting");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
 describe("App with showTabs off", () => {
   let original: typeof fetch;
   beforeEach(() => {
@@ -12649,6 +12702,15 @@ describe("App with showTabs off", () => {
       durationMs: 1000,
     });
     expect(await lines()).toEqual(list);
+
+    // The attention band moves the rows, so only the line is compared.
+    const wait = (status: "waiting" | "idle") =>
+      sseCallbacks!.onInit([{ ...session(1), status }, session(2)], null);
+    wait("waiting");
+    expect((await lines())[0]!.trimEnd()).toEndWith("─ 1 waiting");
+    wait("idle");
+    expect((await lines()).join("\n")).not.toContain("waiting");
+    sseCallbacks!.onInit([session(1), session(2), session(3, "other")], null);
 
     // A `V` range counts its marks as it grows.
     await press("V");

@@ -493,6 +493,51 @@ it("counts marked rows only while there are some", async () => {
   expect(await strip(96, { marked: 0 })).not.toContain("marked");
 });
 
+describe("the waiting count", () => {
+  const views = ["sessions", "worktrees", "start"] as const;
+
+  it("reads the same in every view, in the waiting color", async () => {
+    for (const [width, text] of [
+      [120, "─ 2 waiting"],
+      [80, "─ 2 waiting"],
+      [60, "─ 2 waiting"],
+      [40, "─ ■2"],
+    ] as const) {
+      const lines: string[] = [];
+      for (const view of views) {
+        lines.push(await strip(width, { view, waiting: 2 }));
+        expect(fgOf(text.slice(2))).toEqual(hex(theme.red));
+        setup.renderer.destroy();
+      }
+      expect(lines[0]).toMatch(/^Sessions.* Worktrees.* PRs & issues ─/);
+      expect(lines[0]).toEndWith(text);
+      expect(lines[0]!.length).toBe(width);
+      expect(lines[1]).toBe(lines[0]);
+      expect(lines[2]).toBe(lines[0]);
+    }
+  });
+
+  it("says nothing with no one waiting", async () => {
+    for (const view of views) {
+      const line = await strip(80, { view, waiting: 0 });
+      expect(line).not.toMatch(/waiting|■/);
+      expect(line).toMatch(/issues ─+$/);
+      setup.renderer.destroy();
+    }
+  });
+
+  it("thins the rules between tabs only when a signal needs the columns", async () => {
+    expect(await strip(40, { waiting: 2 })).toBe(
+      "Sessions ─ Worktrees ─ PRs & issues ─ ■2",
+    );
+    setup.renderer.destroy();
+    // Two signals take the short name instead, with the rules whole again.
+    expect(await strip(40, { waiting: 2, marked: 3 })).toBe(
+      "Sessions ── Worktrees ── PRs ─── ■2 · ✓3",
+    );
+  });
+});
+
 it("orders every signal ahead of the scope and keeps the rule edge to edge", async () => {
   const line = await strip(130, {
     scope: "/code/orbit-web",
@@ -585,12 +630,19 @@ describe("fitStrip priority", () => {
   it("never shortens a name for the scope or a droppable signal at 40 columns", () => {
     for (const status of [{}, { invokeInFlight: 2 }, { hideIdle: true }])
       expect(line(40, status)).toBe("Sessions Worktrees PRs & issues | ");
-    for (const status of [
-      { marked: 3 },
-      { daemonDegraded: true },
-      { connectionState: "disconnected" as const },
-    ])
-      expect(line(40, status)).toStartWith("Sessions Worktrees PRs | ");
+  });
+
+  it("keeps the full names beside any one signal at 40 columns, and shortens for two", () => {
+    for (const [status, text] of [
+      [{ waiting: 2 }, "■2"],
+      [{ marked: 3 }, "✓3"],
+      [{ daemonDegraded: true }, "▲"],
+      [{ connectionState: "disconnected" as const }, "●"],
+    ] as const)
+      expect(line(40, status)).toBe(`Sessions Worktrees PRs & issues | ${text}`);
+    expect(line(40, { waiting: 2, marked: 3 })).toBe(
+      "Sessions Worktrees PRs | ■2 · ✓3",
+    );
   });
 });
 
@@ -603,15 +655,16 @@ it("draws the three full names at 40 columns, narrowed or not", async () => {
   }
 });
 
-it("keeps the marked count and both warnings at any width", async () => {
+it("keeps the waiting and marked counts and both warnings at any width", async () => {
   for (const width of [24, 30, 36, 40, 60, 120]) {
     const line = await strip(width, {
       connectionState: "disconnected",
       daemonDegraded: true,
+      waiting: 3,
       marked: 12,
       scope: "/code/some-repo",
     });
-    expect(line).toMatch(/●.*▲.*(12 marked|✓12)/);
+    expect(line).toMatch(/●.*▲.*(3 waiting|■3).*(12 marked|✓12)/);
     expect(line.length).toBeLessThanOrEqual(width);
     setup.renderer.destroy();
   }

@@ -5054,6 +5054,7 @@ export function App(props: AppProps) {
               hideIdle={store.state.hideIdle}
               connectionState={store.state.connectionState}
               daemonDegraded={store.state.daemonHealth.degraded}
+              waiting={store.waitingCount()}
               invokeInFlight={store.invocationInFlightCount()}
               marked={
                 view() === "sessions" ? store.markedTargets().length : 0
