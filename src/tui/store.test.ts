@@ -6908,6 +6908,13 @@ describe("ordinary tmux sessions", () => {
     expect(cursor(store)).toBe("scratch");
     store.actions.setOrdinarySessions([]);
     expect(cursor(store)).toBe("z");
+
+    // The section header leaves with the last session, and stays left.
+    store.actions.setOrdinarySessions(ordinary);
+    store.actions.setSelectedIndex(rows(store).indexOf(SECTION[0]!));
+    store.actions.setOrdinarySessions([]);
+    store.actions.setOrdinarySessions(ordinary);
+    expect(cursor(store)).toBe("z");
   });
 
   it("moves the cursor off the section only when hiding it", () => {
@@ -6920,6 +6927,13 @@ describe("ordinary tmux sessions", () => {
     store.actions.toggleOrdinarySessions();
     store.actions.setSelectedIndex(rows(store).indexOf("docs"));
     store.actions.toggleOrdinarySessions();
+    expect(store.selectedHeaderKey()).toBeNull();
+  });
+
+  it("forgets a row in the section when another instance hides it", () => {
+    const store = open({ showOrdinarySessions: true });
+    store.actions.setSelectedIndex(rows(store).indexOf("docs"));
+    store.actions.reloadUIState({ showOrdinarySessions: false });
     expect(store.selectedHeaderKey()).toBeNull();
   });
 

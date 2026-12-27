@@ -2478,19 +2478,22 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     /**
      * Replace the ordinary tmux sessions. The cursor stays on its session,
      * and when that one is gone (closed, or an agent started in it) moves to
-     * the row above, as it does when an agent session is killed.
+     * the row above, as it does when an agent session is killed. The section
+     * header goes with the last of them.
      */
     setOrdinarySessions(sessions: OrdinaryTmuxSession[]) {
       const selected = selectedFlatItem();
-      const above =
-        selected?.type === "ordinary"
-          ? flatItems().slice(0, selectedIndex()).map(flatItemIdentity)
-          : [];
+      const inSection = selected?.groupKey === ORDINARY_GROUP_KEY;
+      const above = inSection
+        ? flatItems().slice(0, selectedIndex()).map(flatItemIdentity)
+        : [];
       batch(() => {
         setState("ordinarySessions", sessions);
         if (
-          selected?.type !== "ordinary" ||
-          sessions.some((s) => s.id === selected.tmuxSession.id)
+          !inSection ||
+          (selected.type === "ordinary"
+            ? sessions.some((s) => s.id === selected.tmuxSession.id)
+            : sessions.length > 0)
         )
           return;
         setSelectedHeaderKey(null);
@@ -3333,8 +3336,12 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     toggleOrdinarySessions() {
       const next = !state.showOrdinarySessions;
       batch(() => {
-        // Only a cursor inside the section has nowhere to stay.
-        if (selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY)
+        // Only a cursor inside the section has nowhere to stay. Peers are
+        // told, or a sidebar opened later would start from the old row.
+        if (
+          selectedHeaderKey() !== null &&
+          selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
+        ) {
           setSelectedHeaderKey(null);
         setState("showOrdinarySessions", next);
       });
@@ -3692,6 +3699,11 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         // default are resolved once at launch (picker.ts / sidebar.ts); re-running
         // the migration on reload without the config default would let a stale
         // `showPrompt: false` clobber a newer config `promptDisplay`.
+          if (
+            !freshState.showOrdinarySessions &&
+            selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
+          )
+            setSelectedHeaderKey(null);
         if (
           freshState.promptDisplay !== undefined &&
           !queued("promptDisplay")
