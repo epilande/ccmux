@@ -43,7 +43,7 @@ describe("UpgradeNotice", () => {
         "enter   on a group header collapses or expands it",
         "h / l   switch view tabs (they collapsed and expanded)",
         "",
-        "Prefer the simpler 1.4 layout? Optional (reopen after):",
+        "Prefer the 1.4 layout? Optional (reopen after):",
         "ccmux config set showTabs false",
         "ccmux config set columnHeader never",
         "",

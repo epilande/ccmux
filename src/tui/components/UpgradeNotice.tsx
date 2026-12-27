@@ -56,10 +56,9 @@ export const UpgradeNotice: Component<{ onDismiss: () => void }> = (props) => {
       })),
     );
     const settings = [
-      ...wrapped(
-        "Prefer the simpler 1.4 layout? Optional (reopen after):",
-        0,
-      ).map((text): Row => ({ text })),
+      ...wrapped("Prefer the 1.4 layout? Optional (reopen after):", 0).map(
+        (text): Row => ({ text }),
+      ),
       ...SETTINGS.flatMap((command) =>
         wrapped(command, 1).map(
           (line): Row => ({ text: ` ${line}`, accent: true }),
