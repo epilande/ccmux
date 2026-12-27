@@ -69,6 +69,22 @@ function failureText(outcome: PruneOutcome): string {
   );
 }
 
+/**
+ * What happened to the ignored files a `deleting ignored` step names. The
+ * daemon records that step before its last checks, so a refusal after it kept
+ * them all, and a delete that failed partway may or may not have taken them.
+ */
+export function ignoredFate({
+  removed,
+  steps,
+}: PruneOutcome): "deleted" | "may have deleted" | "kept" {
+  const partway = steps.some(
+    (s) => !s.ok && ["remove in place", "delete trash"].includes(s.step),
+  );
+  if (partway) return "may have deleted";
+  return removed ? "deleted" : "kept";
+}
+
 /** What a removal left behind, from a step that failed after or around it. */
 function leftover(outcome: PruneOutcome, { step, detail }: PruneStep): string {
   switch (step) {

@@ -2061,10 +2061,10 @@ describe("WorktreesPanel removal result", () => {
       ],
     }),
   ];
-  async function results(width: number, embedded = true) {
+  async function results(width: number, embedded = true, outcomes = mixed) {
     const h = await mount({
       cursor: row().path,
-      run: async () => Response.json(runResult(mixed)),
+      run: async () => Response.json(runResult(outcomes)),
       width,
       height: 24,
       embedded,
@@ -2124,6 +2124,43 @@ describe("WorktreesPanel removal result", () => {
     expect(wheelTraps(setup!.renderer)).toEqual([]);
     await h.keys.pressKey("d");
     expect(await h.frame()).not.toContain(".ccmux-trash");
+  });
+
+  it("doesn't log ignored files as deleted when the removal was refused", async () => {
+    const ignored = (dir: string) => ({
+      step: "deleting ignored",
+      ok: true,
+      detail: `1 ignored dir (${dir}/)`,
+    });
+    const h = await results(120, true, [
+      outcome({
+        removed: false,
+        error: "something is running in this worktree; nothing was deleted",
+        steps: [
+          ignored("kept"),
+          {
+            step: "refused",
+            ok: false,
+            detail: "%7 (nvim) is live in this directory",
+          },
+        ],
+      }),
+      // A delete that failed partway may have taken them, so it still says so.
+      outcome({
+        path: "/repo/wt/partway",
+        removed: false,
+        error: "EACCES: permission denied",
+        steps: [
+          ignored("partway"),
+          { step: "remove in place", ok: false, detail: "EACCES" },
+        ],
+      }),
+    ]);
+    await h.keys.pressKey("d");
+    const frame = await h.frame();
+    expect(frame).toContain("! refused: %7 (nvim) is live in this directory");
+    expect(frame).not.toContain("(kept/)");
+    expect(frame).toContain("deleting ignored: 1 ignored dir (partway/)");
   });
 });
 

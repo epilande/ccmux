@@ -43,6 +43,7 @@ import { normalizePath } from "../../daemon/worktree-git";
 import type {
   PRState,
   PruneCandidate,
+  PruneOutcome,
   PruneRunResult,
   PruneScan,
   PruneSkip,
@@ -62,6 +63,7 @@ import type {
 
 import {
   PRUNE_MARKS,
+  ignoredFate,
   pruneHeadline,
   summarizePrune,
   type PruneLine,
@@ -1609,6 +1611,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   const resultLines = createMemo(() =>
     summarizePrune(result()?.outcomes ?? []),
   );
+  /** An outcome's log, without the ignored files a refusal went on to keep. */
+  const logSteps = (outcome: PruneOutcome | undefined) =>
+    outcome?.steps.filter(
+      (s) => s.step !== "deleting ignored" || ignoredFate(outcome) !== "kept",
+    ) ?? [];
   /** One name column when every text has room beside it, else none. */
   const resultNameWidth = () => {
     const widest = Math.max(
@@ -2133,7 +2140,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                       </Text>
                     </box>
                     <Show when={resultLog()}>
-                      <For each={result()?.outcomes[i()]?.steps ?? []}>
+                      <For each={logSteps(result()?.outcomes[i()])}>
                         {(step) => (
                           <box paddingLeft={RESULT_INDENT} flexShrink={0}>
                             <Text fg={step.ok ? theme.overlay : theme.yellow}>

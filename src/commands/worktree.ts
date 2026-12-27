@@ -23,6 +23,7 @@ import type {
 } from "../daemon/worktree-list";
 import {
   PRUNE_MARKS,
+  ignoredFate,
   pruneHeadline,
   summarizePrune,
 } from "../lib/prune-summary";
@@ -121,18 +122,15 @@ function printRemovals(result: PruneRunResult): void {
   lines.forEach((line, i) => {
     // The confirmation named the ignored files. The directories are named
     // nowhere else, and a gitignored `notes/` is as gone as they are.
-    // A delete that failed partway may or may not have taken them.
-    const { removed, steps } = result.outcomes[i]!;
-    const partway = steps.some(
-      (s) => !s.ok && ["remove in place", "delete trash"].includes(s.step),
-    );
+    const outcome = result.outcomes[i]!;
+    const fate = ignoredFate(outcome);
     const ignored =
-      removed || partway
-        ? steps
+      fate === "kept"
+        ? ""
+        : outcome.steps
             .filter((s) => s.step === "deleting ignored")
-            .map((s) => `; ${partway ? "may have " : ""}deleted ${s.detail}`)
-            .join("")
-        : "";
+            .map((s) => `; ${fate} ${s.detail}`)
+            .join("");
     console.log(
       `  ${PRUNE_MARKS[line.state]} ${padCell(line.name, width)}  ${line.text}${ignored}`,
     );
