@@ -11,6 +11,7 @@ import { createRoot } from "solid-js";
 import {
   groupKeyOf,
   NEEDS_YOU_GROUP_KEY,
+  ORDINARY_GROUP_KEY,
   SESSIONS_GROUP_KEY,
   type FlatItem,
   type GroupLayouts,
@@ -5536,7 +5537,7 @@ describe("attention band off", () => {
     const keys = store
       .flatItems()
       .map((i) =>
-        i.type === "header" ? i.groupKey : i.filteredSession.session.id,
+        i.type === "session" ? i.filteredSession.session.id : i.groupKey,
       );
     // Status order within the group, as without the band: waiting first.
     expect(keys).toEqual(["alpha", "w", "a", "beta", "b"]);
@@ -5628,9 +5629,9 @@ describe("group rename and merge (#42)", () => {
     const index = store
       .flatItems()
       .findIndex((i) =>
-        i.type === "header"
-          ? i.groupKey === target
-          : i.filteredSession.session.id === target,
+        i.type === "session"
+          ? i.filteredSession.session.id === target
+          : i.groupKey === target,
       );
     expect(index).toBeGreaterThanOrEqual(0);
     store.actions.setSelectedIndex(index);
@@ -6797,5 +6798,137 @@ describe("group rename and merge (#42)", () => {
       store.actions.resetGroupName("Office");
       expectCleared(store);
     });
+  });
+});
+
+describe("ordinary tmux sessions", () => {
+  const ordinary = ["scratch", "docs", "builds"].map((name, i) => ({
+    id: `$${i}`,
+    name,
+  }));
+
+  function open(options: Parameters<typeof _createTUIStore>[0] = {}) {
+    const store = createRoot((dispose) => {
+      storeDisposers.push(dispose);
+      return _createTUIStore({ onPersistState: () => {}, ...options });
+    });
+    store.actions.setSessions([
+      mockEnrichedSession({ id: "z", project: "zeta", tmuxPane: "%1" }),
+      mockEnrichedSession({
+        id: "w",
+        project: "alpha",
+        tmuxPane: "%2",
+        status: "waiting",
+      }),
+    ]);
+    store.actions.setOrdinarySessions(ordinary);
+    return store;
+  }
+  const rows = (store: ReturnType<typeof open>) =>
+    store
+      .flatItems()
+      .map((i) =>
+        i.type === "header"
+          ? `# ${i.label}`
+          : i.type === "ordinary"
+            ? i.tmuxSession.name
+            : i.filteredSession.session.id,
+      );
+  const cursor = (store: ReturnType<typeof open>) =>
+    rows(store)[store.selectedIndex()];
+  const SECTION = ["# Ordinary tmux sessions", "builds", "docs", "scratch"];
+
+  it("hides them until toggled, and then lists them after every agent row", () => {
+    for (const groupBy of ["project", "session", "none"] as const) {
+      const store = open({ groupBy });
+      const agents = rows(store);
+      expect(agents).not.toContain("docs");
+      store.actions.toggleOrdinarySessions();
+      expect(rows(store)).toEqual([...agents, ...SECTION]);
+      store.actions.toggleOrdinarySessions();
+      expect(rows(store)).toEqual(agents);
+    }
+  });
+
+  it("is independent of hide idle", () => {
+    const store = open({ showOrdinarySessions: true });
+    store.actions.toggleHideIdle();
+    expect(rows(store)).toEqual(["# needs attention", "w", ...SECTION]);
+    expect(store.state.showOrdinarySessions).toBe(true);
+    store.actions.toggleOrdinarySessions();
+    expect(store.state.hideIdle).toBe(true);
+  });
+
+  it("saves the toggle, restores it, and follows another instance's", async () => {
+    const saved: unknown[] = [];
+    const store = open({ onPersistState: (u) => void saved.push(u) });
+    store.actions.toggleOrdinarySessions();
+    await Bun.sleep(350);
+    expect(saved).toEqual([{ showOrdinarySessions: true }]);
+    expect(rows(open({ showOrdinarySessions: true }))).toContain("docs");
+
+    store.actions.reloadUIState({ showOrdinarySessions: false });
+    expect(rows(store)).not.toContain("docs");
+    // A toggle still in the debounce outranks the older file.
+    store.actions.toggleOrdinarySessions();
+    store.actions.reloadUIState({ showOrdinarySessions: false });
+    expect(rows(store)).toContain("docs");
+  });
+
+  it("searches the names, and starts the cursor on a row when only they match", () => {
+    const store = open({ showOrdinarySessions: true });
+    store.actions.enterSearchMode();
+    store.actions.setSearchQuery("docs");
+    expect(rows(store)).toEqual(["# Ordinary tmux sessions", "docs"]);
+    expect(cursor(store)).toBe("docs");
+    store.actions.setSearchQuery("zeta");
+    expect(rows(store)).toEqual(["# zeta", "z"]);
+  });
+
+  it("walks onto each row, with no agent session behind any", () => {
+    const store = open({ showOrdinarySessions: true });
+    store.actions.setSelectedIndex(rows(store).indexOf("z"));
+    const seen = SECTION.map(() => {
+      store.actions.moveSelection(1);
+      expect(store.selectedSession()).toBeNull();
+      return cursor(store);
+    });
+    expect(seen).toEqual(SECTION);
+  });
+
+  it("keeps the cursor on its session, or the row above once it is gone", () => {
+    const store = open({ showOrdinarySessions: true });
+    store.actions.setSelectedIndex(rows(store).indexOf("docs"));
+    store.actions.setOrdinarySessions([
+      { id: "$9", name: "aaa" },
+      ...ordinary.map((s) => (s.name === "docs" ? { ...s, name: "zzz" } : s)),
+    ]);
+    expect(cursor(store)).toBe("zzz");
+    store.actions.setOrdinarySessions(ordinary.filter((s) => s.id !== "$1"));
+    expect(cursor(store)).toBe("scratch");
+    store.actions.setOrdinarySessions([]);
+    expect(cursor(store)).toBe("z");
+  });
+
+  it("moves the cursor off the section only when hiding it", () => {
+    const store = open({ groupBy: "none" });
+    store.actions.setSelectedIndex(rows(store).indexOf("z"));
+    store.actions.toggleOrdinarySessions();
+    expect(cursor(store)).toBe("z");
+    store.actions.toggleOrdinarySessions();
+    expect(cursor(store)).toBe("z");
+    store.actions.toggleOrdinarySessions();
+    store.actions.setSelectedIndex(rows(store).indexOf("docs"));
+    store.actions.toggleOrdinarySessions();
+    expect(store.selectedHeaderKey()).toBeNull();
+  });
+
+  it("gives group actions nothing to act on", () => {
+    const store = open({ showOrdinarySessions: true });
+    store.actions.toggleGroupCollapse(ORDINARY_GROUP_KEY);
+    store.actions.showGroupKillDialog(ORDINARY_GROUP_KEY);
+    store.actions.collapseAll();
+    expect(store.state.confirmMode).toBe(false);
+    expect(rows(store).slice(-SECTION.length)).toEqual(SECTION);
   });
 });

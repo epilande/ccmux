@@ -20,6 +20,8 @@ export interface UIState {
    *  `promptDisplay: "off"` until the next `p` press writes `promptDisplay`. */
   showPrompt?: boolean;
   hideIdle?: boolean;
+  /** Whether tmux sessions with no agent in them are listed (the `o` key). */
+  showOrdinarySessions?: boolean;
   groupBy?: GroupBy;
   /** Group names the user gave, per groupBy mode: raw group key to name
    *  (`{ project: { "px-api": "ProjectX" } }`). Always written whole, since

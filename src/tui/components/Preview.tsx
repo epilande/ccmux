@@ -299,6 +299,9 @@ export function metadataSegments(
 
 interface PreviewProps {
   session: EnrichedSession | null;
+  /** What to say with no `session`, when the cursor is on a row that has no
+   *  preview. */
+  emptyText?: string;
   /** Repo facts, for the header's PR badge (the list's own answer). */
   facts?: WireRepoFacts[];
   /** `headerFacts.pr`: false hides PR badges everywhere, here included. */
@@ -543,7 +546,11 @@ export const Preview: Component<PreviewProps> = (props) => {
     <PreviewFrame width={props.width} focused={props.focused}>
       <Show
         when={props.session}
-        fallback={<Text fg={theme.overlay}>Select a session to preview</Text>}
+        fallback={
+          <Text fg={theme.overlay}>
+            {props.emptyText ?? "Select a session to preview"}
+          </Text>
+        }
       >
         {/* Each header field is one locked row. Directory and metadata used
             to wrap inside a title()?5:4 budget; Yoga then shrank the

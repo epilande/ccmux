@@ -24,6 +24,7 @@ To see only sessions, `ccmux config set showTabs false` takes the picker's row o
 | Worktrees: `n` opens the Source picker      | `N` opens PRs & issues; `n` creates a session here            |
 | Worktrees: `d` reviews the branch           | `d` reviews uncommitted work; `D` reviews branch vs base      |
 | Worktrees: `D` consents to dirty deletion   | Dirty deletion is a Y/N question during removal confirmation  |
+| Sessions: `o` opens the PR on GitHub        | `O` opens it; `o` shows or hides ordinary tmux sessions       |
 
 Worktrees keeps each repo's removable worktrees together below the others, under a `─ removable (N) ───` line, as 1.4 did under `├─ removable · N`. Rows have no checkboxes now: a mark is the `✓` in the number column. The group appears once removal classification has arrived, and `a` marks exactly the rows in it.
 

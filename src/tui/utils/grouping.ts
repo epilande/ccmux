@@ -1,4 +1,9 @@
-import type { AttentionType, EnrichedSession } from "../../types";
+import fuzzysort from "fuzzysort";
+import type {
+  AttentionType,
+  EnrichedSession,
+  OrdinaryTmuxSession,
+} from "../../types";
 import { getEffectiveStatus } from "../../daemon/status-machine";
 import { shortenCwd, sliceToWidth } from "./format";
 export type { GroupBy } from "../../lib/preferences";
@@ -98,13 +103,43 @@ export type FlatItem =
       groupKey: string;
       filteredSession: FilteredSession;
       sharedTmuxSession?: string;
+    }
+  | {
+      /** A tmux session with no agent in it. */
+      type: "ordinary";
+      groupKey: string;
+      tmuxSession: OrdinaryTmuxSession;
+      /** The name with a search's matched characters wrapped in `<b>`. */
+      highlight: string | null;
     };
+
+/** The rows agent sessions make: everything but the ordinary tmux sessions. */
+export type AgentFlatItem = Exclude<FlatItem, { type: "ordinary" }>;
 
 /** Stable identity key for a flat list row across list rebuilds and reorders. */
 export function flatItemIdentity(item: FlatItem): string {
+  switch (item.type) {
+    case "header":
+      return `header:${item.groupKey}`;
+    case "ordinary":
+      return `ordinary:${item.tmuxSession.id}`;
+    case "session":
+      return `session:${item.filteredSession.session.id}`;
+  }
+}
+
+/**
+ * What the store and the sidebars' selection sync call a selected row that is
+ * not an agent session: a header's group key, or a key of its own for an
+ * ordinary tmux session. The NUL keeps the two apart, as it does for the
+ * synthetic header keys.
+ */
+export function nonSessionRowKey(
+  item: Exclude<FlatItem, { type: "session" }>,
+): string {
   return item.type === "header"
-    ? `header:${item.groupKey}`
-    : `session:${item.filteredSession.session.id}`;
+    ? item.groupKey
+    : `\0ordinary:${item.tmuxSession.id}`;
 }
 
 /** A group of sessions keyed for sorting */
@@ -479,10 +514,60 @@ export const NEEDS_YOU_GROUP_LABEL = "needs attention";
 export const SESSIONS_GROUP_KEY = "\0sessions";
 export const SESSIONS_GROUP_LABEL = "sessions";
 
+/** The section after every agent group: tmux sessions with no agent in them.
+ *  Its members are not agent sessions, so its header carries none. */
+export const ORDINARY_GROUP_KEY = "\0ordinary";
+export const ORDINARY_GROUP_LABEL = "Ordinary tmux sessions";
+
 /** A header ccmux synthesizes rather than one a real group owns. Group actions
  *  (bulk kill, move, pin, collapse and its persistence) must never reach one. */
 export function isSyntheticGroupKey(key: string): boolean {
-  return key === NEEDS_YOU_GROUP_KEY || key === SESSIONS_GROUP_KEY;
+  return (
+    key === NEEDS_YOU_GROUP_KEY ||
+    key === SESSIONS_GROUP_KEY ||
+    key === ORDINARY_GROUP_KEY
+  );
+}
+
+/**
+ * The ordinary tmux sessions section: its header and one row per session, or
+ * nothing when no name is left. Alphabetical in a search too: relevance ranks
+ * agent rows, and here it would only shuffle a short list of names. The match
+ * reads the name alone, the one thing the row shows.
+ */
+export function buildOrdinaryItems(
+  sessions: readonly OrdinaryTmuxSession[],
+  query: string,
+): FlatItem[] {
+  const highlights = query
+    ? new Map(
+        fuzzysort
+          .go(query, sessions, { key: "name", threshold: 0.3 })
+          .map((result) => [result.obj.id, result.highlight("<b>", "</b>")]),
+      )
+    : null;
+  const shown = sessions
+    .filter((s) => !highlights || highlights.has(s.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (shown.length === 0) return [];
+  return [
+    {
+      type: "header",
+      groupKey: ORDINARY_GROUP_KEY,
+      label: ORDINARY_GROUP_LABEL,
+      count: shown.length,
+      collapsed: false,
+      members: [],
+    },
+    ...shown.map(
+      (tmuxSession): FlatItem => ({
+        type: "ordinary",
+        groupKey: ORDINARY_GROUP_KEY,
+        tmuxSession,
+        highlight: highlights?.get(tmuxSession.id) ?? null,
+      }),
+    ),
+  ];
 }
 
 /**
@@ -543,7 +628,7 @@ export function buildFlatItems(
   pinnedGroups: string[] = [],
   attentionBand = true,
   aliases: GroupAliases = {},
-): FlatItem[] {
+): AgentFlatItem[] {
   const waitingStartedAt = (fs: FilteredSession): number => {
     const parsed = Date.parse(
       fs.session.statusChangedAt ?? fs.session.lastActivityAt ?? "",
@@ -567,7 +652,7 @@ export function buildFlatItems(
         (groupBy === "session" ? compareWindowIndex(a, b) : 0),
     );
   const rest = filtered.filter((fs) => !inBand(fs));
-  const items: FlatItem[] = [];
+  const items: AgentFlatItem[] = [];
   if (waiting.length) {
     items.push({
       type: "header",
@@ -598,7 +683,7 @@ export function buildFlatItems(
     return [
       ...items,
       ...rest.map(
-        (fs): FlatItem => ({
+        (fs): AgentFlatItem => ({
           type: "session",
           groupKey: "",
           filteredSession: fs,
@@ -674,7 +759,7 @@ type SessionLineCount = (
 /**
  * Compute the visual height of a flat item.
  * Headers occupy 1 line: the header draws its own rule, so there is no
- * separate divider line to count.
+ * separate divider line to count. So do ordinary tmux sessions.
  * Session items ask `lineCount`; without one they are assumed to be 2 lines.
  */
 export function itemVisualHeight(

@@ -242,7 +242,17 @@ export const ACTIONS = [
     key: "o",
     desc: "Open on GitHub",
     section: "Actions",
+    views: ["worktrees", "start"] as readonly View[],
     palette: [{ label: "Open on GitHub", keys: "o" }],
+  },
+  {
+    // Shifted in Sessions, where `o` toggles the ordinary tmux sessions.
+    id: "openSession",
+    key: "O",
+    desc: "Open on GitHub",
+    section: "Actions",
+    views: SESSIONS,
+    palette: [{ label: "Open on GitHub", keys: "O" }],
   },
   {
     id: "restart",
@@ -322,6 +332,15 @@ export const ACTIONS = [
     section: "Sessions",
     views: SESSIONS,
     palette: [{ label: "Toggle hide idle", keys: "f" }],
+  },
+  {
+    id: "ordinarySessions",
+    key: "o",
+    desc: "Toggle ordinary tmux sessions",
+    section: "Sessions",
+    views: SESSIONS,
+    // No footer hint, as for `f`: `?` and `:` list it.
+    palette: [{ label: "Toggle ordinary tmux sessions", keys: "o" }],
   },
   {
     id: "group",

@@ -6,6 +6,7 @@ import type {
   InvocationFinishedEvent,
   InvocationSnapshotEntry,
   DaemonHealth,
+  OrdinaryTmuxSession,
 } from "../../types";
 
 /**
@@ -58,6 +59,9 @@ export interface SSECallbacks {
   /** Daemon scan-health, from the `daemon_health` event and the `init` frame
    *  (older daemons omit `init.health`, so init only calls this when present). */
   onDaemonHealth?: (health: DaemonHealth) => void;
+  /** The tmux sessions with no agent in them, on `init` (empty from a daemon
+   *  that predates the field) and whenever the list changes. */
+  onOrdinaryTmuxSessions?: (sessions: OrdinaryTmuxSession[]) => void;
   onConnectionStateChange: (state: ConnectionState) => void;
   onError: (error: string) => void;
 }
@@ -85,6 +89,7 @@ export function dispatchSSEEvent(
       // Older daemons don't send `health` on init; apply it only when present
       // so a connect against one leaves the default healthy state intact.
       if (event.health) callbacks.onDaemonHealth?.(event.health);
+      callbacks.onOrdinaryTmuxSessions?.(event.ordinaryTmuxSessions ?? []);
       break;
     case "session_created":
       callbacks.onSessionCreated(event.session);
@@ -115,6 +120,9 @@ export function dispatchSSEEvent(
       break;
     case "daemon_health":
       callbacks.onDaemonHealth?.(event.health);
+      break;
+    case "ordinary_tmux_sessions":
+      callbacks.onOrdinaryTmuxSessions?.(event.sessions);
       break;
   }
 }

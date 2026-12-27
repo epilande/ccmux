@@ -59,6 +59,19 @@ describe("paletteCommands", () => {
     expect(labels).not.toContain("Review working tree");
   });
 
+  it("opens GitHub on O in Sessions, where o toggles ordinary sessions", () => {
+    const key = (view: "sessions" | "worktrees" | "start", label: string) =>
+      paletteCommands(view)
+        .filter((c) => c.label === label)
+        .map((c) => c.keys);
+    expect(key("sessions", "Open on GitHub")).toEqual(["O"]);
+    expect(key("sessions", "Toggle ordinary tmux sessions")).toEqual(["o"]);
+    for (const view of ["worktrees", "start"] as const) {
+      expect(key(view, "Open on GitHub")).toEqual(["o"]);
+      expect(key(view, "Toggle ordinary tmux sessions")).toEqual([]);
+    }
+  });
+
   it("is empty in the sidebar, which has no palette", () => {
     expect(paletteCommands("sessions", { sidebar: true })).toEqual([]);
   });

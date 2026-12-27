@@ -113,6 +113,7 @@ import type {
   SSEEvent,
   FinishedInvocationStatus,
   DaemonHealth,
+  OrdinaryTmuxSession,
   TmuxSocketError,
 } from "../types";
 import type {
@@ -130,6 +131,7 @@ import { capabilitiesFor } from "./invokers/invoker";
 import type { InvokeInput, InvokeResult } from "./invokers/types";
 import type { HookAdapter } from "./hook-adapter";
 import { PRResolver } from "./pr-resolver";
+import { findOrdinaryTmuxSessions } from "./ordinary-tmux-sessions";
 import {
   deriveProject,
   deriveProjectInfo,
@@ -826,6 +828,11 @@ export class DaemonServer {
   >();
   private prResolver: PRResolver;
   private lastActivePaneId: string | null = null;
+  /** The last completed scan's panes, and the ones an agent process is in. */
+  private scannedPanes: readonly TmuxPane[] = [];
+  private scannedAgentPaneIds: readonly string[] = [];
+  /** What clients were last told (`ordinary_tmux_sessions`). */
+  private ordinaryTmuxSessions: OrdinaryTmuxSession[] = [];
   /**
    * The tmux socket this daemon scans (`#{socket_path}`), resolved lazily and
    * cached. Exposed via `GET /server-info` so consumers can refuse a cross-server
@@ -1054,6 +1061,9 @@ export class DaemonServer {
     this.sessionManager.on("change", (event: SessionEvent) => {
       const sseEvent = this.sessionEventToSSE(event);
       if (sseEvent) this.broadcastEvent(sseEvent);
+      // An agent that starts in an ordinary session takes that session's row
+      // away with it, rather than at the next scan.
+      if (event.session?.tmuxPane) this.syncOrdinaryTmuxSessions();
     });
 
     // Deliver-on-idle, and queue cleanup for a target that goes away. A
@@ -1683,6 +1693,46 @@ export class DaemonServer {
         this.rebroadcastSession(session.id);
       }
     }
+  }
+
+  /** Take a completed scan's view of tmux. Never called for a scan that
+   *  failed, so a tmux hiccup keeps the list clients already have. */
+  noteTmuxScan(
+    panes: readonly TmuxPane[],
+    agentPaneIds: readonly string[],
+  ): void {
+    // A Claude invoke's detached session is ccmux's own, and is briefly a
+    // bare shell before the agent starts in it.
+    this.scannedPanes = panes.filter(
+      (pane) => originInvocationIdFromSessionName(pane.sessionName) === null,
+    );
+    this.scannedAgentPaneIds = agentPaneIds;
+    this.syncOrdinaryTmuxSessions();
+  }
+
+  /** Recompute the ordinary tmux sessions and tell clients if they changed. */
+  private syncOrdinaryTmuxSessions(): void {
+    const agentPaneIds = new Set(this.scannedAgentPaneIds);
+    for (const { tmuxPane } of this.sessionManager.getSessions()) {
+      if (tmuxPane) agentPaneIds.add(tmuxPane);
+    }
+    const next = findOrdinaryTmuxSessions(this.scannedPanes, agentPaneIds);
+    const previous = this.ordinaryTmuxSessions;
+    if (
+      next.length === previous.length &&
+      next.every(
+        ({ id, name }, i) =>
+          id === previous[i]!.id && name === previous[i]!.name,
+      )
+    ) {
+      return;
+    }
+    this.ordinaryTmuxSessions = next;
+    this.broadcastEvent({
+      type: "ordinary_tmux_sessions",
+      timestamp: new Date().toISOString(),
+      sessions: next,
+    });
   }
 
   private async enrichSessions(
@@ -5331,6 +5381,7 @@ export class DaemonServer {
           // Carried on init so a client joining mid-degradation banners it
           // immediately, without waiting for the next transition broadcast.
           health: this.getScanHealth(),
+          ordinaryTmuxSessions: this.ordinaryTmuxSessions,
         };
         this.sendToClient(controller, initEvent);
       },

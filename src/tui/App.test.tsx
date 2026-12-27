@@ -876,12 +876,16 @@ describe("App", () => {
 
       setup.mockInput.pressKey("V");
       await setup.renderOnce();
-      expect(setup.captureCharFrame()).toContain(`1 marked · V/esc done · ${rangeLine}`);
+      expect(setup.captureCharFrame()).toContain(
+        `1 marked · V/esc done · ${rangeLine}`,
+      );
       expect(checks()).toBe(1);
 
       setup.mockInput.pressKey("j");
       await setup.renderOnce();
-      expect(setup.captureCharFrame()).toContain(`2 marked · V/esc done · ${rangeLine}`);
+      expect(setup.captureCharFrame()).toContain(
+        `2 marked · V/esc done · ${rangeLine}`,
+      );
       expect(checks()).toBe(2);
 
       setup.mockInput.pressKey("x");
@@ -1067,7 +1071,9 @@ describe("App", () => {
       await setup.renderOnce();
       const frame = squish(setup.captureCharFrame());
       expect(frame).not.toContain(squish("Restart Session"));
-      expect(frame).toContain(squish("Nothing to restart (1 invoke or no pane)"));
+      expect(frame).toContain(
+        squish("Nothing to restart (1 invoke or no pane)"),
+      );
     });
 
     it("r with no marks still restarts the cursor row alone", async () => {
@@ -13340,6 +13346,117 @@ describe("App interrupt (i)", () => {
       expect(interrupted).toEqual([]);
     } finally {
       restore();
+    }
+  });
+});
+
+describe("ordinary tmux sessions", () => {
+  const settle = () => Bun.sleep(5);
+
+  async function openWithOrdinary(props: Record<string, unknown> = {}) {
+    await renderApp(props.sidebar ? 40 : 120, 20, props);
+    sseCallbacks!.onInit(
+      [mockEnrichedSession({ id: "a", project: "app", tmuxPane: "%1" })],
+      null,
+    );
+    sseCallbacks!.onOrdinaryTmuxSessions!([
+      { id: "$3", name: "docs" },
+      { id: "$4", name: "builds" },
+    ]);
+    await setup.renderOnce();
+  }
+  const press = async (...keys: string[]) => {
+    for (const key of keys) setup.mockInput.pressKey(key);
+    await settle();
+    await setup.renderOnce();
+    return setup.captureCharFrame();
+  };
+
+  for (const sidebar of [false, true]) {
+    it(`o toggles the section and Enter goes to its row (${sidebar ? "sidebar" : "picker"})`, async () => {
+      const { exitSpy, restore } = withExitSpy();
+      try {
+        await openWithOrdinary({ sidebar });
+        expect(setup.captureCharFrame()).not.toContain("docs");
+        const shown = await press("o");
+        // The toast covers the rest of the label in a 40-column rail.
+        expect(shown).toContain(
+          sidebar ? "▾ Ordi" : "▾ Ordinary tmux sessions (2)",
+        );
+        expect(shown.indexOf("builds")).toBeGreaterThan(shown.indexOf("app"));
+        expect(shown.indexOf("docs")).toBeGreaterThan(shown.indexOf("builds"));
+
+        await press("G");
+        setup.mockInput.pressEnter();
+        await settle();
+        // The session itself, so tmux keeps its current window and pane.
+        expect(switchToPaneSpy.mock.calls).toEqual([["$3"]]);
+        expect(exitSpy).toHaveBeenCalledTimes(sidebar ? 0 : 1);
+
+        expect(await press("o")).not.toContain("builds");
+        await Bun.sleep(350);
+        expect(uiStateWrites).toContainEqual({ showOrdinarySessions: false });
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  it("highlights a searched name and goes to it on Enter", async () => {
+    const { restore } = withExitSpy();
+    try {
+      await openWithOrdinary({ showOrdinarySessions: true });
+      const frame = await press("/", "d", "o", "c");
+      expect(frame).toContain("docs");
+      expect(frame).not.toContain("builds");
+      const lit = setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .filter((span) => span.fg.equals(RGBA.fromHex(theme.yellow)))
+        .map((span) => span.text);
+      expect(lit).toContain("doc");
+      setup.mockInput.pressEnter();
+      await settle();
+      expect(switchToPaneSpy.mock.calls).toEqual([["$3"]]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stays open and says why when the switch fails", async () => {
+    const { exitSpy, restore } = withExitSpy();
+    try {
+      switchToPaneSpy.mockImplementation(async () => "switch-failed");
+      await openWithOrdinary({ showOrdinarySessions: true });
+      await press("G");
+      setup.mockInput.pressEnter();
+      expect(squish(await press())).toContain("Failedtoswitch");
+      expect(exitSpy).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("offers an ordinary row none of the agent actions", async () => {
+    await openWithOrdinary({
+      showOrdinarySessions: true,
+      initialPreview: true,
+    });
+    const before = await press("G");
+    expect(before).toContain("No agent in this tmux session");
+    for (const key of ["m", "x", "r", "J", "K", "<", ">"])
+      expect(await press(key)).toBe(before);
+    expect(switchToPaneSpy).not.toHaveBeenCalled();
+  });
+
+  it("opens the row's PR on O, which o used to do", async () => {
+    const openSpy = spyOn(liveEffects, "openUrl").mockReturnValue(true);
+    try {
+      await openWithOrdinary();
+      expect(await press("O")).toContain("No GitHub PR on this row");
+      expect(setup.captureCharFrame()).not.toContain("Ordinary");
+    } finally {
+      openSpy.mockRestore();
     }
   });
 });

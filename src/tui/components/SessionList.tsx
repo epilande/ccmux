@@ -27,6 +27,7 @@ import {
   type FlatItem,
   flatItemIdentity,
   NEEDS_YOU_GROUP_KEY,
+  ORDINARY_GROUP_KEY,
   getSessionIndex,
   groupSources,
   scrollTarget,
@@ -34,6 +35,7 @@ import {
   toVisualLine,
 } from "../utils/grouping";
 import { SessionItem } from "./SessionItem";
+import { OrdinarySessionItem } from "./OrdinarySessionItem";
 import { GroupHeader, type HeaderNotice } from "./GroupHeader";
 import type { HeaderCells, ResolvedColumns } from "./session-columns";
 import {
@@ -281,7 +283,9 @@ export const SessionList: Component<SessionListProps> = (props) => {
       props.items.flatMap((item) =>
         item.type === "session"
           ? [enriched(item)]
-          : item.members.map((fs) => fs.session),
+          : item.type === "header"
+            ? item.members.map((fs) => fs.session)
+            : [],
       ),
     );
   });
@@ -636,7 +640,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
       ? (event: MouseEvent) => props.onContextMenu!(item(), index(), event)
       : undefined;
 
-    // A key never changes type (`header:` vs `session:`), so one check holds.
+    // A key never changes type (its prefix names it), so one check holds.
     if (item().type === "header") {
       const header = () => item() as Extract<FlatItem, { type: "header" }>;
       return (
@@ -658,6 +662,19 @@ export const SessionList: Component<SessionListProps> = (props) => {
             onContextMenu={onContextMenu}
           />
         </>
+      );
+    }
+    if (item().type === "ordinary") {
+      const row = () => item() as Extract<FlatItem, { type: "ordinary" }>;
+      return (
+        <OrdinarySessionItem
+          name={row().tmuxSession.name}
+          highlight={row().highlight}
+          selected={index() === props.selectedIndex}
+          width={effectiveWidth() - viewportInset()}
+          dimmed={props.dimmed}
+          onActivate={onActivate}
+        />
       );
     }
     const row = () => item() as Extract<FlatItem, { type: "session" }>;
@@ -711,6 +728,9 @@ export const SessionList: Component<SessionListProps> = (props) => {
    */
   const headerCells = createMemo(() => {
     if (!props.columnHeader || props.sidebar) return null;
+    // The labels name an agent row's cells; with only ordinary tmux sessions
+    // listed there are none.
+    if (props.items[0]?.groupKey === ORDINARY_GROUP_KEY) return null;
     const md = props.breakpoints?.md ?? DEFAULT_BREAKPOINTS.md;
     // The TERMINAL's width, not the list's: with the preview open the list
     // lays out a smaller breakpoint, whose labels still fit or blank cell by

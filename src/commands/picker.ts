@@ -110,6 +110,7 @@ export function createPickerCommand(): Command {
           groupAliases: uiState.groupAliases,
           groupLayouts: uiState.groupLayouts,
           hideIdle: uiState.hideIdle,
+          showOrdinarySessions: uiState.showOrdinarySessions,
           promptDisplay: resolvePromptDisplay(uiState, prefs.promptDisplay),
           persistent,
           lastSpawnAgent: uiState.lastSpawnAgent,

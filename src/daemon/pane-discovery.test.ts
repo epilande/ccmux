@@ -87,6 +87,7 @@ describe("scanTmuxPanesOrThrow", () => {
       "%7",
       "4242",
       "work",
+      "$3",
       "1",
       "0",
       "/dev/ttys001",
@@ -106,6 +107,7 @@ describe("scanTmuxPanesOrThrow", () => {
       paneId: "%7",
       panePid: 4242,
       target: "work:1.0",
+      sessionId: "$3",
       windowId: "@12",
     });
   });
@@ -118,6 +120,7 @@ describe("scanTmuxPanesOrThrow", () => {
         paneId,
         "4242",
         "work",
+        "$3",
         "1",
         "0",
         "/dev/ttys001",

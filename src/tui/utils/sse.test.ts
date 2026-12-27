@@ -161,3 +161,42 @@ describe("dispatchSSEEvent daemon_health handling", () => {
     expect(received).toEqual({ degraded: false });
   });
 });
+
+describe("dispatchSSEEvent ordinary tmux sessions", () => {
+  const timestamp = "2024-01-15T12:00:00Z";
+  const docs = { id: "$2", name: "docs" };
+  const received = (event: Parameters<typeof dispatchSSEEvent>[0]) => {
+    let sessions: unknown;
+    dispatchSSEEvent(
+      event,
+      makeCallbacks({ onOrdinaryTmuxSessions: (s) => (sessions = s) }),
+    );
+    return sessions;
+  };
+  const init = {
+    type: "init",
+    timestamp,
+    sessions: [],
+    activePaneId: null,
+    invocations: [],
+    health: { degraded: false },
+  } as const;
+
+  it("reads them from init, and none from a daemon that predates them", () => {
+    expect(
+      received({
+        ...init,
+        sessions: [],
+        invocations: [],
+        ordinaryTmuxSessions: [docs],
+      }),
+    ).toEqual([docs]);
+    expect(received({ ...init, sessions: [], invocations: [] })).toEqual([]);
+  });
+
+  it("routes a change", () => {
+    expect(
+      received({ type: "ordinary_tmux_sessions", timestamp, sessions: [docs] }),
+    ).toEqual([docs]);
+  });
+});
