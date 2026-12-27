@@ -1853,7 +1853,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         </box>
         <Show when={rowHeight(entry) > 1}>
           <box height={1} width="100%" flexDirection="row">
-            <Text fg={theme.mauve}>
+            <Text fg={theme.mauve} wrapMode="none" flexShrink={0}>
               {(active() ? "▎" : " ").padEnd(DETAIL_INDENT)}
             </Text>
             <For each={layout().facts}>
@@ -1864,9 +1864,13 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
               )}
             </For>
             <box flexGrow={1} />
-            <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
-              {layout().agents}
-            </Text>
+            {/* An empty text still takes a column, which a full line of
+                facts has none to give. */}
+            <Show when={layout().agents}>
+              <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
+                {layout().agents}
+              </Text>
+            </Show>
           </box>
         </Show>
       </box>

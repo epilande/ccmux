@@ -1695,7 +1695,7 @@ describe("two-line rows", () => {
         ...candidate(),
         path: r.path,
         reason: "branch not pushed",
-      })) as never,
+      })),
       open: [],
     });
     await h.frame();
@@ -1715,6 +1715,29 @@ describe("two-line rows", () => {
     expect(pair(frame, "search-index+")[1]).toContain("#42 open");
     h.keys.pressEnter();
     expect(h.newDirs).toEqual([h.memory()?.cursor!]);
+  });
+
+  it("starts a second line that fills the row under the name", async () => {
+    // Enough rows to show the scrollbar, which takes the spare column.
+    const reason = "a reason long enough to be cut at the edge";
+    const many = Array.from({ length: 12 }, (_, i) =>
+      row({ path: `/repo/wt/w${i}`, name: `w${i}`, branch: `w${i}` }),
+    );
+    const h = await mount({
+      width: 35,
+      height: 12,
+      embedded: true,
+      rows: many,
+      scan: async () => ({
+        candidates: [],
+        skipped: many.map((r) => ({ ...candidate(), path: r.path, reason })),
+        open: [],
+      }),
+    });
+    await h.frame();
+    const [name, detail] = pair(await h.frame(), "w1+");
+    expect(detail.indexOf("a reason")).toBe(name.indexOf("w1+"));
+    expect(detail).toContain("…");
   });
 
   it("highlights both lines of the cursor's row, and marks both when active", async () => {
