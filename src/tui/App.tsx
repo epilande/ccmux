@@ -3452,7 +3452,7 @@ export function App(props: AppProps) {
     };
     setPendingSpawn(pending);
     setTimeout(
-      () => setPendingSpawn((p) => (p === pending ? null : p)),
+      () => setPendingSpawn((p) => (p?.paneId === paneId ? null : p)),
       SPAWN_SELECT_MS,
     );
   }
@@ -4055,7 +4055,19 @@ export function App(props: AppProps) {
         store.actions.setDaemonHealth(health);
       },
       onOrdinaryTmuxSessions: (sessions) => {
-        store.actions.setOrdinarySessions(sessions);
+        batch(() => {
+          store.actions.setOrdinarySessions(sessions);
+          // An agent spawned into the row under the cursor takes that row
+          // away before its own arrives. That is not the user moving.
+          setPendingSpawn(
+            (p) =>
+              p && {
+                ...p,
+                sessionId: store.state.selectedSessionId,
+                headerKey: store.selectedHeaderKey(),
+              },
+          );
+        });
       },
       onConnectionStateChange: (state) => {
         batch(() => {

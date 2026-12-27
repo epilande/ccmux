@@ -11648,6 +11648,36 @@ describe("App worktrees panel (W)", () => {
       }
     });
 
+    // The daemon can see the new agent's process, and drop the ordinary row
+    // it started in, before that agent has a session of its own.
+    it("selects an agent spawned into the ordinary session under the cursor", async () => {
+      const { spawned, restore } = mockSpawnDaemon();
+      try {
+        await renderApp(120, 24, {
+          persistent: true,
+          showOrdinarySessions: true,
+        });
+        sseCallbacks!.onInit([session("s1", "myapp", 1)], null);
+        sseCallbacks!.onOrdinaryTmuxSessions!([{ id: "$3", name: "docs" }]);
+        await frame();
+        setup.mockInput.pressKey("G");
+        await frame();
+        expect(cursorLine()).toContain("docs");
+        setup.mockInput.pressKey("n");
+        await frame();
+        setup.mockInput.pressEnter();
+        await frame();
+        expect(spawned).toHaveLength(1);
+        sseCallbacks!.onOrdinaryTmuxSessions!([]);
+        await frame();
+        arrive("elsewhere");
+        await frame();
+        expect(cursorLine()).toContain("dev:2.1");
+      } finally {
+        restore();
+      }
+    });
+
     // A cursor on a row the list does not draw splits the board: the
     // highlight falls back to the first row while the preview and `x`/`r`
     // read the hidden session.
