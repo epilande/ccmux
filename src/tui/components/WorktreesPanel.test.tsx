@@ -358,6 +358,7 @@ async function mount(
     showPreview?: boolean;
     memory?: ViewMemory;
     onNavigate?: WorktreesPanelProps["onNavigate"];
+    iconStyle?: WorktreesPanelProps["iconStyle"];
   } = {},
 ) {
   const posts: Record<string, unknown>[] = [],
@@ -374,6 +375,7 @@ async function mount(
   let scanCalls = 0,
     refreshes = 0;
   const [repo, setRepo] = createSignal(opts.repo ?? null);
+  const [facts, setFacts] = createSignal(opts.facts);
   const reads: URL[] = [];
   fetchSpy?.mockRestore();
   const worktrees = opts.rows ?? [mainRow(), row()];
@@ -408,7 +410,8 @@ async function mount(
         activeSessionId={opts.activeSessionId}
         repo={repo()}
         isReturn={opts.isReturn}
-        facts={opts.facts}
+        facts={facts()}
+        iconStyle={opts.iconStyle}
         cwd="/repo"
         initialCursor={opts.cursor}
         embedded={opts.embedded}
@@ -468,6 +471,7 @@ async function mount(
     memory: () => memory,
     reads,
     setScope: setRepo,
+    setFacts,
     scanCalls: () => scanCalls,
     refreshes: () => refreshes,
   };
@@ -1708,13 +1712,13 @@ describe("two-line rows", () => {
     h.keys.pressKey("/");
     await h.frame();
     await h.keys.typeText("feat/");
-    h.keys.pressArrow("down");
+    // Typing left the main checkout for the first match.
     h.keys.pressArrow("down");
     const frame = await h.frame();
     expect(frame).not.toContain("main checkout");
     expect(pair(frame, "search-index+")[1]).toContain("#42 open");
     h.keys.pressEnter();
-    expect(h.newDirs).toEqual([h.memory()?.cursor!]);
+    expect(h.newDirs).toEqual(["/repo/wt/search-index"]);
   });
 
   it("starts a second line that fills the row under the name", async () => {
@@ -1738,6 +1742,74 @@ describe("two-line rows", () => {
     const [name, detail] = pair(await h.frame(), "w1+");
     expect(detail.indexOf("a reason")).toBe(name.indexOf("w1+"));
     expect(detail).toContain("…");
+  });
+
+  it("leaves a wheeled list where it is when a facts poll changes nothing", async () => {
+    const facts = (): RepoFactsResponse => ({
+      headerPR: true,
+      repos: [{ repoRoot: "/repo", repoName: "repo" }],
+    });
+    const h = await mount({
+      width: 35,
+      height: 10,
+      embedded: true,
+      rows: rows(),
+      scan,
+      facts: facts(),
+    });
+    await h.frame();
+    const box = findScrollBoxes(setup!.renderer)[0]!;
+    box.scrollTo(3);
+    await h.frame();
+    expect(box.scrollTop).toBe(3);
+    h.setFacts(facts());
+    await h.frame();
+    expect(box.scrollTop).toBe(3);
+  });
+
+  it("starts both lines on one column beside a preview, and with wide icons", async () => {
+    const many = Array.from({ length: 12 }, (_, i) =>
+      row({
+        path: `/repo/wt/w${i}`,
+        name: `w${i}-a-long-worktree-name-to-fill-it`,
+        branch: `feat/w${i}-a-long-branch-name-to-fill-it`,
+        dirty: { dirty: true, modified: 1, untracked: 0 },
+        sessions: [session({ id: `s${i}` })],
+      }),
+    );
+    for (const opts of [
+      { width: 80, showPreview: true },
+      { width: 35, iconStyle: "emoji" },
+    ] as const) {
+      const h = await mount({
+        height: 12,
+        embedded: true,
+        rows: many,
+        scan: async () => ({ candidates: [], skipped: [] }),
+        ...opts,
+      });
+      await h.frame();
+      const [name, detail] = pair(await h.frame(), "w1-a-long");
+      const column = (line: string, text: string) =>
+        Bun.stringWidth(line.slice(0, line.indexOf(text)));
+      expect(column(detail, "1 modified")).toBe(column(name, "w1-a-long"));
+      expect(column(name, "w1-a-long")).toBe("iconStyle" in opts ? 6 : 5);
+      // The branch ends before the gap and the scrollbar's column.
+      if ("showPreview" in opts) expect(name).toMatch(/feat\/\S*… {2}│/);
+      expect(wheelTraps(setup!.renderer)).toEqual([]);
+      setup!.renderer.destroy();
+    }
+  });
+
+  it("keeps a lone agent's name when the icons are off", async () => {
+    const h = await mount({
+      width: 30,
+      embedded: true,
+      iconStyle: "none",
+      rows: rows(),
+      scan,
+    });
+    expect(pair(await h.frame(), "checkout-form+")[1]).toContain("Claude");
   });
 
   it("highlights both lines of the cursor's row, and marks both when active", async () => {
@@ -1792,7 +1864,7 @@ describe("fitTwoLineDetail", () => {
   ];
   const text = (
     width: number,
-    agents = { text: "Claude", count: 1 },
+    agents = { text: "Claude", optional: true },
     moved: string | null = null,
   ) => {
     const fitted = fitTwoLineDetail(
@@ -1810,15 +1882,27 @@ describe("fitTwoLineDetail", () => {
     ]);
     expect(text(33)).toEqual(["#68 merged  3 dirty", "Claude"]);
     expect(text(21)).toEqual(["#68 merged  3 dirty", ""]);
-    expect(text(21, { text: "3 (1■)", count: 3 })).toEqual([
+    // Dropped for the fact it makes room for, even when the last still is cut.
+    expect(
+      fitTwoLineDetail(
+        [...phrases, { text: "↑3 ↓2", fg: "d" }],
+        { text: "Claude", optional: true },
+        null,
+        21,
+      ).facts.map((f) => f.text),
+    ).toEqual(["#68 merged", "  3 dirty"]);
+    expect(text(21, { text: "3 (1■)", optional: false })).toEqual([
       "#68 merged",
       "3 (1■)",
     ]);
   });
   it("gives a moved branch only the room the facts leave", () => {
-    const none = { text: "", count: 0 };
+    const none = { text: "", optional: false };
     expect(text(60, none, "feat/some-distinct-branch")[0]).toBe(
       "PR #68 merged  2 modified  1 untracked  feat/some-distinct-…",
+    );
+    expect(text(32, none, "feat/some-distinct-branch")[0]).toBe(
+      "#68 merged  3 dirty  feat/some-…",
     );
     expect(text(40, none, "feat/some-distinct-branch")[0]).toBe(
       "PR #68 merged  2 modified  1 untracked",
@@ -1859,8 +1943,8 @@ describe("table layout", () => {
   });
 
   // The default sidebar is 30 columns. The name and the agent count are what
-  // a row is for; a branch squeezed to a few columns says nothing, so it is
-  // what gives way, and the gaps beside it count against the row too.
+  // a row is for, so a long name takes the first line and the branch moves to
+  // the second, beside the count.
   for (const [width, count] of [
     [30, 12],
     [26, 2],

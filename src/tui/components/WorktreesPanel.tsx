@@ -95,6 +95,7 @@ import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import {
   DOT_SPINNER_FRAMES,
   getStatusIcon,
+  statusIconWidth,
   type IconStyle,
 } from "../../lib/icons";
 import { getStatusColor } from "./StatusBadge";
@@ -120,6 +121,9 @@ const RUN_TIMEOUT_MS = 10 * 60_000;
 /** The column between the list and the preview's border, so a row's
  *  right-aligned agents cell does not touch it. */
 const PREVIEW_GAP = 1;
+/** The scrollbar's column, which `listWidth` leaves room for only without a
+ *  preview. */
+const SCROLLBAR_GUTTER = 1;
 
 export interface WorktreePanelRow {
   kind: "worktree";
@@ -363,17 +367,16 @@ const LABEL_INDENT = 3;
 /** Widest the name and branch columns grow; longer cells truncate. */
 const NAME_COLUMN_MAX = 28;
 const BRANCH_COLUMN_MAX = 32;
-/** A branch cut below this says nothing, so its column drops instead. */
-const BRANCH_COLUMN_MIN = 6;
 /** The gap before the branch column, and the spacer before the facts. */
 const BRANCH_GAP = 2;
 const FACTS_GAP = 2;
 
 /** A list narrower than this draws two-line rows: the name and branch, then
- *  the facts and agents. Above a 40-column terminal, and above the list half
- *  of a 100-column one with its preview open. */
+ *  the facts and agents. Above a 40-column terminal, and above the list's
+ *  share of an 80-column one with its preview open. */
 const TWO_LINE_BELOW = 50;
-/** Where a row's name starts, and so where its second line does. */
+/** Where a row's name starts, and so where its second line does, with a
+ *  one-column glyph. */
 const DETAIL_INDENT = 5;
 /** On a two-line row the name keeps this much before the branch is given
  *  any, and the branch asks for this much of what is left. */
@@ -437,14 +440,14 @@ function fitPhrases(phrases: RowSegment[], width: number): RowSegment[] {
 
 /**
  * The second line of a two-line row: its facts, then its agents at the right
- * edge. Short of room, the facts take their short forms, and then a lone
- * agent's name goes, since the status glyph on the first line already says
- * one is there. A count of several never does. `moved` is the branch the
- * first line had no room for: it takes only what the facts leave.
+ * edge. Short of room, the facts take their short forms, and then the agents
+ * go if they are `optional`: a lone one the status glyph on the first line
+ * already shows. A count of several never is. `moved` is the branch the first
+ * line had no room for: last, it takes only what the facts leave.
  */
 export function fitTwoLineDetail(
   phrases: RowPhrase[],
-  agents: { text: string; count: number },
+  agents: { text: string; optional: boolean },
   moved: RowSegment | null,
   width: number,
 ): { facts: RowSegment[]; agents: string } {
@@ -456,14 +459,13 @@ export function fitTwoLineDetail(
     .filter((phrase) => phrase.text);
   const fits = (facts: RowSegment[], room: number) =>
     segmentsWidth(facts) + FACTS_GAP * Math.max(0, facts.length - 1) <= room;
+  const lay = (facts: RowSegment[], room: number) =>
+    fitPhrases(moved ? [...facts, moved] : facts, room);
   if (fits(phrases, beside))
-    return {
-      facts: fitPhrases(moved ? [...phrases, moved] : phrases, beside),
-      agents: agentsCell,
-    };
-  if (!fits(short, beside) && agents.count === 1 && fits(short, width))
-    return { facts: fitPhrases(short, width), agents: "" };
-  return { facts: fitPhrases(short, beside), agents: agentsCell };
+    return { facts: lay(phrases, beside), agents: agentsCell };
+  if (!fits(short, beside) && agents.optional)
+    return { facts: lay(short, width), agents: "" };
+  return { facts: lay(short, beside), agents: agentsCell };
 }
 
 /** A row's name cell, worktree marker included: `name+`, attached the way
@@ -1633,19 +1635,10 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         Math.min(NAME_COLUMN_MAX, Math.max(8, Math.floor(room * 0.45))),
       ),
     );
-    const branches = visible.map(branchText);
-    let branch = widest(
-      branches,
+    const branch = widest(
+      visible.map(branchText),
       Math.min(BRANCH_COLUMN_MAX, Math.floor(room * 0.3)),
     );
-    // The branch gives way before the name or the count: it drops when it
-    // does not fit beside the name with its gap, or when the cap cuts it
-    // below what still reads as a branch.
-    if (
-      name + BRANCH_GAP + branch > room ||
-      branch < Math.min(BRANCH_COLUMN_MIN, widest(branches, Infinity))
-    )
-      branch = 0;
     return { name, branch, agents, room };
   });
   /** Everything a row says besides its name, branch and agents. */
@@ -1655,7 +1648,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     const skip = entry.skip?.reason;
     const pr = (text: string, fg: string) => ({
       text,
-      short: text.replace(/^PR #/, "#"),
+      short: text.replace(/\bPR #/g, "#"),
       fg,
     });
     return [
@@ -1695,6 +1688,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     ];
   };
   type TwoLineRow = ReturnType<typeof fitTwoLineDetail> & {
+    indent: number;
     name: number;
     branch: number;
   };
@@ -1703,19 +1697,27 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   const twoLineRows = createMemo(() => {
     const layouts = new Map<string, TwoLineRow>();
     if (listWidth() >= TWO_LINE_BELOW) return layouts;
-    const room = Math.max(1, listWidth() - DETAIL_INDENT);
+    const width = listWidth() - (previewShown() ? SCROLLBAR_GUTTER : 0);
     for (const entry of rows()) {
+      const sessions = rowSessions(entry).length;
+      const indent =
+        DETAIL_INDENT + (sessions ? statusIconWidth(props.iconStyle) - 1 : 0);
+      const room = Math.max(1, width - indent);
       const { name, branch, moved } = fitTwoLineName(
         displayWidth(nameText(entry)),
         branchText(entry),
         room,
       );
       layouts.set(entry.key, {
+        indent,
         name,
         branch,
         ...fitTwoLineDetail(
           rowPhrases(entry),
-          { text: agentsText(entry), count: rowSessions(entry).length },
+          {
+            text: agentsText(entry),
+            optional: sessions === 1 && props.iconStyle !== "none",
+          },
           moved ? { text: moved, fg: theme.subtext } : null,
           room,
         ),
@@ -1729,13 +1731,21 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     const layout = twoLineRows().get(entry.key);
     return layout && (layout.facts.length || layout.agents) ? 2 : 1;
   };
+  /** Every drawn line's height, as text so it compares by value: a facts poll
+   *  that changes no height must not scroll a wheeled list to its cursor. */
+  const heights = createMemo(() =>
+    lines()
+      .map((item) => (item.kind === "worktree" ? rowHeight(item) : 1))
+      .join(""),
+  );
   createEffect(() => {
     void measured();
     const key = cursor();
     const plan: VisualLayout = new Map();
+    const tall = heights();
     let line = 0;
-    for (const item of lines()) {
-      const height = item.kind === "worktree" ? rowHeight(item) : 1;
+    for (const [i, item] of lines().entries()) {
+      const height = Number(tall[i]);
       plan.set(item.key, { line, height });
       line += height;
     }
@@ -1820,11 +1830,21 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     };
     const Prefix = () => (
       <>
-        <Text fg={theme.mauve}>{active() ? "▎" : " "}</Text>
+        <Text fg={theme.mauve} wrapMode="none" flexShrink={0}>
+          {active() ? "▎" : " "}
+        </Text>
         <Text
           fg={theme.overlay}
+          wrapMode="none"
+          flexShrink={0}
         >{`${marks().has(entry.key) ? "✓" : index() <= 9 ? index() : " "} `}</Text>
-        <Text fg={getStatusColor(status(), null)}>{glyph()} </Text>
+        <Text
+          fg={getStatusColor(status(), null)}
+          wrapMode="none"
+          flexShrink={0}
+        >
+          {glyph()}{" "}
+        </Text>
       </>
     );
     const twoLineRow = (layout: () => TwoLineRow) => (
@@ -1854,7 +1874,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         <Show when={rowHeight(entry) > 1}>
           <box height={1} width="100%" flexDirection="row">
             <Text fg={theme.mauve} wrapMode="none" flexShrink={0}>
-              {(active() ? "▎" : " ").padEnd(DETAIL_INDENT)}
+              {(active() ? "▎" : " ").padEnd(layout().indent)}
             </Text>
             <For each={layout().facts}>
               {(segment) => (
