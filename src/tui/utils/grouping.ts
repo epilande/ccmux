@@ -517,7 +517,7 @@ export const SESSIONS_GROUP_LABEL = "sessions";
 /** The section after every agent group: tmux sessions with no agent in them.
  *  Its members are not agent sessions, so its header carries none. */
 export const ORDINARY_GROUP_KEY = "\0ordinary";
-export const ORDINARY_GROUP_LABEL = "Ordinary tmux sessions";
+export const ORDINARY_GROUP_LABEL = "other tmux";
 
 /** A header ccmux synthesizes rather than one a real group owns. Group actions
  *  (bulk kill, move, pin, collapse and its persistence) must never reach one. */

@@ -13380,7 +13380,7 @@ describe("App interrupt (i)", () => {
   });
 });
 
-describe("ordinary tmux sessions", () => {
+describe("other tmux sessions", () => {
   const settle = () => Bun.sleep(5);
 
   async function openWithOrdinary(props: Record<string, unknown> = {}) {
@@ -13403,27 +13403,23 @@ describe("ordinary tmux sessions", () => {
   };
 
   for (const sidebar of [false, true]) {
-    it(`o toggles the section and Enter goes to its row (${sidebar ? "sidebar" : "picker"})`, async () => {
+    it(`t toggles the section and Enter goes to its row (${sidebar ? "sidebar" : "picker"})`, async () => {
       const { exitSpy, restore } = withExitSpy();
       try {
         await openWithOrdinary({ sidebar });
         expect(setup.captureCharFrame()).not.toContain("docs");
-        const shown = await press("o");
-        // The toast covers the rest of the label in a 40-column rail.
-        expect(shown).toContain(
-          sidebar ? "▾ Ordi" : "▾ Ordinary tmux sessions (2)",
-        );
+        const shown = await press("t");
+        expect(shown).toContain("▾ other tmux (2)");
         expect(shown.indexOf("builds")).toBeGreaterThan(shown.indexOf("app"));
         expect(shown.indexOf("docs")).toBeGreaterThan(shown.indexOf("builds"));
 
         await press("G");
         setup.mockInput.pressEnter();
         await settle();
-        // The session itself, so tmux keeps its current window and pane.
         expect(switchToPaneSpy.mock.calls).toEqual([["$3"]]);
         expect(exitSpy).toHaveBeenCalledTimes(sidebar ? 0 : 1);
 
-        expect(await press("o")).not.toContain("builds");
+        expect(await press("t")).not.toContain("builds");
         await Bun.sleep(350);
         expect(uiStateWrites).toContainEqual({ showOrdinarySessions: false });
       } finally {
@@ -13479,15 +13475,20 @@ describe("ordinary tmux sessions", () => {
     expect(switchToPaneSpy).not.toHaveBeenCalled();
   });
 
-  it("opens the row's PR on O, which o used to do", async () => {
-    const openSpy = spyOn(liveEffects, "openUrl").mockReturnValue(true);
-    try {
-      await openWithOrdinary();
-      expect(await press("O")).toContain("No GitHub PR on this row");
-      expect(setup.captureCharFrame()).not.toContain("Ordinary");
-    } finally {
-      openSpy.mockRestore();
-    }
+  it("leaves o to Open on GitHub", async () => {
+    await openWithOrdinary();
+    expect(await press("o")).toContain("No GitHub PR on this row");
+    expect(setup.captureCharFrame()).not.toContain("other tmux");
+  });
+
+  it("fits its whole header in a 30-column sidebar", async () => {
+    await renderApp(30, 30, { sidebar: true, showOrdinarySessions: true });
+    sseCallbacks!.onInit([], null);
+    sseCallbacks!.onOrdinaryTmuxSessions!(
+      Array.from({ length: 12 }, (_, i) => ({ id: `$${i}`, name: `s${i}` })),
+    );
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("▾ other tmux (12)");
   });
 });
 

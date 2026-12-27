@@ -1673,7 +1673,7 @@ describe("buildOrdinaryItems", () => {
     expect(shown("")).toEqual([
       expect.objectContaining({
         type: "header",
-        label: "Ordinary tmux sessions",
+        label: "other tmux",
         count: 3,
       }),
       "builds",

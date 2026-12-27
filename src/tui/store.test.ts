@@ -6836,7 +6836,7 @@ describe("ordinary tmux sessions", () => {
       );
   const cursor = (store: ReturnType<typeof open>) =>
     rows(store)[store.selectedIndex()];
-  const SECTION = ["# Ordinary tmux sessions", "builds", "docs", "scratch"];
+  const SECTION = ["# other tmux", "builds", "docs", "scratch"];
 
   it("hides them until toggled, and then lists them after every agent row", () => {
     for (const groupBy of ["project", "session", "none"] as const) {
@@ -6879,7 +6879,7 @@ describe("ordinary tmux sessions", () => {
     const store = open({ showOrdinarySessions: true });
     store.actions.enterSearchMode();
     store.actions.setSearchQuery("docs");
-    expect(rows(store)).toEqual(["# Ordinary tmux sessions", "docs"]);
+    expect(rows(store)).toEqual(["# other tmux", "docs"]);
     expect(cursor(store)).toBe("docs");
     store.actions.setSearchQuery("zeta");
     expect(rows(store)).toEqual(["# zeta", "z"]);

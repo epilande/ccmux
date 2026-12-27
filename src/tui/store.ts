@@ -3355,10 +3355,10 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       persistUIState({ showOrdinarySessions: next });
       this.showToast(
         !next
-          ? "Ordinary tmux sessions hidden"
+          ? "other tmux hidden"
           : state.ordinarySessions.length === 0
-            ? "No ordinary tmux sessions right now"
-            : "Ordinary tmux sessions shown",
+            ? "No other tmux sessions right now"
+            : "other tmux shown",
       );
     },
 

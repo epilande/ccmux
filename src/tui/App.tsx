@@ -495,7 +495,7 @@ export function App(props: AppProps) {
         return;
       }
       if (props.persistent || props.sidebar) return;
-      // `o` then Enter can beat the debounced write of the toggle.
+      // `t` then Enter can beat the debounced write of the toggle.
       await store.actions.flushPendingUIState().catch(() => {});
       process.exit(0);
     });
@@ -4772,14 +4772,12 @@ export function App(props: AppProps) {
         event.preventDefault();
         break;
 
-      case "O":
+      case "t":
+        store.actions.toggleOrdinarySessions();
+        event.preventDefault();
+        break;
+
       case "o": {
-        // Both spellings of the capital, as for `F`.
-        if (key !== "O" && !event.shift) {
-          store.actions.toggleOrdinarySessions();
-          event.preventDefault();
-          break;
-        }
         const session = store.selectedSession();
         const pr = session ? branchPR(session, repoFacts.data().repos) : null;
         if (pr) liveEffects.openUrl(pr.href);
