@@ -2027,8 +2027,9 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   }
 
   /** Select an item in the flat list by index.
-   *  Batched to prevent transient states where selectedIndex() falls back to 0. */
-  function selectItemAt(index: number) {
+   *  Batched to prevent transient states where selectedIndex() falls back to 0.
+   *  `broadcast` is false for a move every board makes by itself. */
+  function selectItemAt(index: number, broadcast = true) {
     const items = flatItems();
     if (index < 0 || index >= items.length) return;
     const item = items[index];
@@ -2038,14 +2039,14 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         const changed = state.selectedSessionId !== sessionId;
         setState("selectedSessionId", sessionId);
         setSelectedHeaderKey(null);
-        if (changed) broadcastSidebarState();
+        if (changed && broadcast) broadcastSidebarState();
       } else {
         const key = nonSessionRowKey(item);
         const changed =
           state.selectedSessionId !== null || selectedHeaderKey() !== key;
         setState("selectedSessionId", null);
         setSelectedHeaderKey(key);
-        if (changed) broadcastSidebarState();
+        if (changed && broadcast) broadcastSidebarState();
       }
     });
   }
@@ -2464,13 +2465,16 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
 
   /** Select the last of `keys` (rows above one that just left the list) that
    *  is still drawn. False when none is. */
-  function selectLastSurvivor(keys: readonly string[]): boolean {
+  function selectLastSurvivor(
+    keys: readonly string[],
+    broadcast = true,
+  ): boolean {
     const indexByKey = new Map(
       flatItems().map((item, i) => [flatItemIdentity(item), i]),
     );
     const survivor = keys.findLast((key) => indexByKey.has(key));
     if (survivor === undefined) return false;
-    selectItemAt(indexByKey.get(survivor)!);
+    selectItemAt(indexByKey.get(survivor)!, broadcast);
     return true;
   }
 
@@ -2497,7 +2501,9 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         )
           return;
         setSelectedHeaderKey(null);
-        selectLastSurvivor(above);
+        // Every board gets this list and moves its own cursor. Telling the
+        // others would pull one off an agent it just started in that session.
+        selectLastSurvivor(above, false);
       });
     },
 

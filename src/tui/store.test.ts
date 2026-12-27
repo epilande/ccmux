@@ -6917,6 +6917,29 @@ describe("ordinary tmux sessions", () => {
     expect(cursor(store)).toBe("z");
   });
 
+  // Every board gets the list. One telling the others where its cursor went
+  // pulled theirs off an agent just started in the session that left.
+  it("keeps to itself where the cursor went when its session is gone", async () => {
+    const origFetch = globalThis.fetch;
+    let posts = 0;
+    globalThis.fetch = (async () => {
+      posts++;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    try {
+      const store = open({ showOrdinarySessions: true, sidebar: true });
+      store.actions.setSelectedIndex(rows(store).indexOf("docs"));
+      await Bun.sleep(130);
+      expect(posts).toBe(1);
+      store.actions.setOrdinarySessions(ordinary.filter((s) => s.id !== "$1"));
+      expect(cursor(store)).toBe("builds");
+      await Bun.sleep(130);
+      expect(posts).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("moves the cursor off the section only when hiding it", () => {
     const store = open({ groupBy: "none" });
     store.actions.setSelectedIndex(rows(store).indexOf("z"));
