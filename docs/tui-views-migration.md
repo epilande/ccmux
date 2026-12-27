@@ -72,6 +72,7 @@ Both apply to the picker the next time it opens. They change the look, not the k
 | `i`               | Sessions                 | Interrupt the running turn                                           |
 | `e`               | Sessions                 | Rename or merge a group                                              |
 | `o`               | Sessions, PRs & issues   | Open the PR or issue on GitHub (Worktrees already had it)            |
+| `t`               | Sessions                 | Show or hide `other tmux`, the tmux sessions with no agent in them   |
 | `:`               | Every picker view        | Command palette                                                      |
 | `s`               | Worktrees, PRs & issues  | This repo / all repos                                                |
 | `h` / `l`         | PRs & issues             | Previous / next view                                                 |

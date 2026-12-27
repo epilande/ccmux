@@ -20,6 +20,7 @@ import type {
   InvocationSnapshotEntry,
   DaemonHealth,
   TmuxSocketError,
+  OrdinaryTmuxSession,
 } from "../types";
 import type { ConnectionState } from "./utils/sse";
 import type { IconStyle } from "../lib/icons";
@@ -61,6 +62,9 @@ import {
   flatItemIdentity,
   isSyntheticGroupKey,
   NEEDS_YOU_GROUP_KEY,
+  ORDINARY_GROUP_KEY,
+  buildOrdinaryItems,
+  nonSessionRowKey,
   aliasedRawKey,
   groupKeyOf,
   groupSessions,
@@ -727,6 +731,9 @@ interface TUIState {
   columnHeader?: ColumnHeaderMode;
   groupBy: GroupBy;
   hideIdle: boolean;
+  /** The daemon's list of tmux sessions with no agent in them. */
+  ordinarySessions: OrdinaryTmuxSession[];
+  showOrdinarySessions: boolean;
 }
 
 /**
@@ -767,6 +774,7 @@ interface TUIStoreOptions {
   /** Merged-away groups' own layouts (UIState `groupLayouts`). */
   groupLayouts?: GroupLayouts;
   hideIdle?: boolean;
+  showOrdinarySessions?: boolean;
   /** Last agent spawned from the new-session dialog, restored from UIState. */
   lastSpawnAgent?: string;
   sidebar?: boolean;
@@ -1090,6 +1098,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   const [collapsedGroups, setCollapsedGroups] = createSignal<Set<string>>(
     new Set(options.collapsedGroups ?? []),
   );
+  /** The selected row when it is not an agent session: a group header, or an
+   *  ordinary tmux session (see `nonSessionRowKey`). */
   const [selectedHeaderKey, setSelectedHeaderKey] = createSignal<string | null>(
     null,
   );
@@ -1346,6 +1356,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     columnHeader: options.columnHeader,
     groupBy: options.groupBy ?? DEFAULT_GROUP_BY,
     hideIdle: options.hideIdle ?? false,
+    ordinarySessions: [],
+    showOrdinarySessions: options.showOrdinarySessions ?? false,
   });
 
   // Effect: capture pane content for search (debounced)
@@ -1756,6 +1768,13 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     Extract<FlatItem, { type: "header" }>
   >();
 
+  // Its own memo, so agent churn never rebuilds the section's rows.
+  const ordinaryItems = trackedMemo("ordinaryItems", () =>
+    state.showOrdinarySessions
+      ? buildOrdinaryItems(state.ordinarySessions, state.searchQuery.trim())
+      : [],
+  );
+
   const flatItems = trackedMemo("flatItems", () => {
     const isSearching = state.searchQuery.trim().length > 0;
     const rawItems = buildFlatItems(
@@ -1823,7 +1842,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     });
     previousSessionItems = nextSessionItems;
     previousHeaderItems = nextHeaderItems;
-    return stabilized;
+    return [...stabilized, ...ordinaryItems()];
   });
 
   const selectedIndex = trackedMemo("selectedIndex", () => {
@@ -1833,7 +1852,8 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const headerKey = selectedHeaderKey();
     if (headerKey) {
       const idx = items.findIndex(
-        (item) => item.type === "header" && item.groupKey === headerKey,
+        (item) =>
+          item.type !== "session" && nonSessionRowKey(item) === headerKey,
       );
       if (idx !== -1) return idx;
     }
@@ -1848,11 +1868,17 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       if (idx !== -1) return idx;
     }
 
-    // Fall back to the first item, except past the needs-attention header
-    // (drawn only with someone under it): Enter does nothing on it, and the
-    // point of opening the picker is to reach whoever is waiting.
+    // Fall back to the first item, except past a header Enter does nothing
+    // on: the needs-attention one (the point of opening the picker is to
+    // reach whoever is waiting), and the ordinary section's when it is all
+    // there is, as when a search matches nothing else. Neither is ever drawn
+    // without a row under it.
     const [first] = items;
-    if (first?.type === "header" && first.groupKey === NEEDS_YOU_GROUP_KEY)
+    if (
+      first?.type === "header" &&
+      (first.groupKey === NEEDS_YOU_GROUP_KEY ||
+        first.groupKey === ORDINARY_GROUP_KEY)
+    )
       return 1;
     return items.length > 0 ? 0 : -1;
   });
@@ -1998,11 +2024,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
     const cursor = selectedIndex();
     const alive = new Set(state.sessions.map((s) => s.id));
     const next = new Set([...range.baseMarks].filter((id) => alive.has(id)));
-    for (
-      let i = Math.min(anchor, cursor);
-      i <= Math.max(anchor, cursor);
-      i++
-    ) {
+    for (let i = Math.min(anchor, cursor); i <= Math.max(anchor, cursor); i++) {
       const item = items[i];
       if (item?.type === "session") next.add(item.filteredSession.session.id);
     }
@@ -2010,8 +2032,9 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
   }
 
   /** Select an item in the flat list by index.
-   *  Batched to prevent transient states where selectedIndex() falls back to 0. */
-  function selectItemAt(index: number) {
+   *  Batched to prevent transient states where selectedIndex() falls back to 0.
+   *  `broadcast` is false for a move every board makes by itself. */
+  function selectItemAt(index: number, broadcast = true) {
     const items = flatItems();
     if (index < 0 || index >= items.length) return;
     const item = items[index];
@@ -2021,14 +2044,14 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         const changed = state.selectedSessionId !== sessionId;
         setState("selectedSessionId", sessionId);
         setSelectedHeaderKey(null);
-        if (changed) broadcastSidebarState();
+        if (changed && broadcast) broadcastSidebarState();
       } else {
+        const key = nonSessionRowKey(item);
         const changed =
-          state.selectedSessionId !== null ||
-          selectedHeaderKey() !== item.groupKey;
+          state.selectedSessionId !== null || selectedHeaderKey() !== key;
         setState("selectedSessionId", null);
-        setSelectedHeaderKey(item.groupKey);
-        if (changed) broadcastSidebarState();
+        setSelectedHeaderKey(key);
+        if (changed && broadcast) broadcastSidebarState();
       }
     });
   }
@@ -2445,7 +2468,50 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       : null;
   });
 
+  /** Select the last of `keys` (rows above one that just left the list) that
+   *  is still drawn. False when none is. */
+  function selectLastSurvivor(
+    keys: readonly string[],
+    broadcast = true,
+  ): boolean {
+    const indexByKey = new Map(
+      flatItems().map((item, i) => [flatItemIdentity(item), i]),
+    );
+    const survivor = keys.findLast((key) => indexByKey.has(key));
+    if (survivor === undefined) return false;
+    selectItemAt(indexByKey.get(survivor)!, broadcast);
+    return true;
+  }
+
   const actions = {
+    /**
+     * Replace the ordinary tmux sessions. The cursor stays on its session,
+     * and when that one is gone (closed, or an agent started in it) moves to
+     * the row above, as it does when an agent session is killed. The section
+     * header goes with the last of them.
+     */
+    setOrdinarySessions(sessions: OrdinaryTmuxSession[]) {
+      const selected = selectedFlatItem();
+      const inSection = selected?.groupKey === ORDINARY_GROUP_KEY;
+      const above = inSection
+        ? flatItems().slice(0, selectedIndex()).map(flatItemIdentity)
+        : [];
+      batch(() => {
+        setState("ordinarySessions", sessions);
+        if (
+          !inSection ||
+          (selected.type === "ordinary"
+            ? sessions.some((s) => s.id === selected.tmuxSession.id)
+            : sessions.length > 0)
+        )
+          return;
+        setSelectedHeaderKey(null);
+        // Every board gets this list and moves its own cursor. Telling the
+        // others would pull one off an agent it just started in that session.
+        selectLastSurvivor(above, false);
+      });
+    },
+
     setSessions(sessions: EnrichedSession[]) {
       // Preserve client-synthesized subprocess invoke rows. They live only
       // in the TUI (no daemon session), and every `init` (initial connect
@@ -2561,15 +2627,7 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         if (killedIndex <= 0) return;
         const remaining = flatItems();
         if (remaining.length === 0) return;
-        for (let i = previousKeys.length - 1; i >= 0; i--) {
-          const idx = remaining.findIndex(
-            (item) => flatItemIdentity(item) === previousKeys[i],
-          );
-          if (idx !== -1) {
-            selectItemAt(idx);
-            return;
-          }
-        }
+        if (selectLastSurvivor(previousKeys)) return;
         const firstSession = remaining.findIndex(
           (item) => item.type === "session",
         );
@@ -3286,6 +3344,35 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
       this.showToast(next ? "Hide Idle ON" : "Hide Idle OFF");
     },
 
+    /** Write anything the debounce still holds, for a caller about to exit. */
+    flushPendingUIState(): Promise<void> {
+      return flushUIState({});
+    },
+
+    toggleOrdinarySessions() {
+      const next = !state.showOrdinarySessions;
+      batch(() => {
+        // Only a cursor inside the section has nowhere to stay. Peers are
+        // told, or a sidebar opened later would start from the old row.
+        if (
+          selectedHeaderKey() !== null &&
+          selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
+        ) {
+          setSelectedHeaderKey(null);
+          broadcastSidebarState();
+        }
+        setState("showOrdinarySessions", next);
+      });
+      persistUIState({ showOrdinarySessions: next });
+      this.showToast(
+        !next
+          ? "other tmux hidden"
+          : state.ordinarySessions.length === 0
+            ? "No other tmux sessions right now"
+            : "other tmux shown",
+      );
+    },
+
     cycleGroupBy() {
       const currentIdx = VALID_GROUP_BY.indexOf(state.groupBy);
       const nextIdx = (currentIdx + 1) % VALID_GROUP_BY.length;
@@ -3618,6 +3705,17 @@ export function createTUIStore(options: TUIStoreOptions = {}) {
         }
         if (freshState.hideIdle !== undefined && !queued("hideIdle")) {
           setState("hideIdle", freshState.hideIdle);
+        }
+        if (
+          freshState.showOrdinarySessions !== undefined &&
+          !queued("showOrdinarySessions")
+        ) {
+          if (
+            !freshState.showOrdinarySessions &&
+            selectedFlatItem()?.groupKey === ORDINARY_GROUP_KEY
+          )
+            setSelectedHeaderKey(null);
+          setState("showOrdinarySessions", freshState.showOrdinarySessions);
         }
         // Only an explicit `promptDisplay` (written by the `p` key) syncs across
         // instances here. The legacy `showPrompt` migration and the config

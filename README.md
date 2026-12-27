@@ -393,6 +393,7 @@ Press <kbd>/</kbd> in any view to filter its list as you type. While the input i
 
 - **Metadata** (project, branch, path) matches fuzzily, so `ccmx` still finds `ccmux`.
 - **Recent prompts, captured pane content, and live transcripts** match by substring, so a content word matches only where it actually appears.
+- **The `other tmux` section** (while <kbd>t</kbd> shows it) matches fuzzily by name only.
 
 Prompts come from the daemon's in-memory index, which keeps the most recent prompts per session and is tail-bounded after a daemon restart (only recent prompts are re-read from disk). Transcript search closes that gap: it reads each session's transcript file on demand and covers the full session history, including assistant replies (Claude and Codex).
 
@@ -750,6 +751,7 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Worktrees             | <kbd>W</kbd>                                                                       | Jump to Worktrees narrowed to the cursor's repo                                                                        |
 | PRs & issues          | <kbd>N</kbd>                                                                       | Open PRs & issues on the cursor's repo                                                                                 |
 | Review and hand back  | <kbd>d</kbd> / <kbd>D</kbd>                                                        | Review with [hunk](https://github.com/modem-dev/hunk), then offer to send notes to the agent (requires `hunk` on PATH) |
+| Open on GitHub        | <kbd>o</kbd>                                                                       | Open the row's PR or issue in the browser                                                                              |
 | Change view           | <kbd>h</kbd> / <kbd>l</kbd>                                                        | Previous / next view (nothing with `showTabs` off)                                                                     |
 | Scope                 | <kbd>s</kbd>                                                                       | Worktrees, PRs & issues: all repos / cursor's repo                                                                     |
 | Collapse/expand       | <kbd>Enter</kbd> on a header                                                       | Toggle that group                                                                                                      |
@@ -761,6 +763,7 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Rename group          | <kbd>e</kbd>                                                                       | Rename the header's (or the row's) group; a name another group has merges them                                        |
 | Collapse/expand all   | <kbd>z</kbd><kbd>m</kbd> / <kbd>z</kbd><kbd>r</kbd> or <kbd>-</kbd> / <kbd>=</kbd> | Collapse or expand all groups                                                                                          |
 | Hide idle             | <kbd>f</kbd>                                                                       | Toggle hiding idle sessions (the first line shows `n/total` and `active`); the `needs attention` band stays visible               |
+| Other tmux            | <kbd>t</kbd>                                                                       | Sessions: list the tmux sessions with no agent in them under `other tmux`, last (persisted, off by default)            |
 | Cycle prompt          | <kbd>p</kbd>                                                                       | Prompt display for the `summary`/`prompt` cell: inline → own row → off                                                 |
 | Cycle group-by        | <kbd>b</kbd>                                                                       | Cycle through group-by modes                                                                                           |
 | Command palette       | <kbd>:</kbd>                                                                       | Fuzzy-find any action in the current view, including the ones with no key                                              |

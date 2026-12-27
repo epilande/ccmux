@@ -324,6 +324,15 @@ export const ACTIONS = [
     palette: [{ label: "Toggle hide idle", keys: "f" }],
   },
   {
+    id: "ordinarySessions",
+    key: "t",
+    desc: "Toggle other tmux",
+    section: "Sessions",
+    views: SESSIONS,
+    // No footer hint, as for `f`: `?` and `:` list it.
+    palette: [{ label: "Toggle other tmux", keys: "t" }],
+  },
+  {
     id: "group",
     key: "b",
     desc: "Cycle group-by",

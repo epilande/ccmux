@@ -429,6 +429,8 @@ export interface TmuxPane {
   windowId?: string;
   panePid: number;
   sessionName: string;
+  /** The tmux session's `$N` id, stable across renames. */
+  sessionId?: string;
   windowIndex: number;
   paneIndex: number;
   target: string;

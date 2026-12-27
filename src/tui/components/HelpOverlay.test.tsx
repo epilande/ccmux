@@ -237,7 +237,7 @@ describe("HelpOverlay sidebar mode", () => {
   it("renders all sections in narrow viewport", async () => {
     setup = await testRender(() => <HelpOverlay sidebar />, {
       width: 30,
-      height: 70,
+      height: 74,
     });
     await setup.renderOnce();
     const frame = setup.captureCharFrame();

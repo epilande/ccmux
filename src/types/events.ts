@@ -14,6 +14,7 @@ export type SSEEventType =
   | "invocation_started"
   | "invocation_finished"
   | "daemon_health"
+  | "ordinary_tmux_sessions"
   | "heartbeat";
 
 /**
@@ -44,6 +45,17 @@ export interface TmuxSocketError {
    * which reads the same as "no orphaned server".
    */
   orphanedServerPid?: number | null;
+}
+
+/**
+ * A tmux session with no agent in any of its panes. Deliberately only what a
+ * row shows and what a switch needs: with no cwd, title or pane content on the
+ * wire, none of them can decide what a search matches.
+ */
+export interface OrdinaryTmuxSession {
+  /** The tmux session id (`$N`), which a switch targets. */
+  id: string;
+  name: string;
 }
 
 /**
@@ -82,6 +94,8 @@ export interface InitEvent extends BaseSSEEvent {
    * warning immediately, without waiting for the next `daemon_health` event.
    */
   health: DaemonHealth;
+  /** Tmux sessions with no agent in them. Additive: an older daemon omits it. */
+  ordinaryTmuxSessions?: OrdinaryTmuxSession[];
 }
 
 /**
@@ -123,7 +137,7 @@ export interface ActivePaneEvent extends BaseSSEEvent {
 export interface SidebarStateEvent extends BaseSSEEvent {
   type: "sidebar_state";
   selectedSessionId: string | null;
-  /** Group header key when a header row is selected */
+  /** Key of the selected group header or ordinary tmux session row */
   selectedHeaderKey?: string | null;
   /** Vertical scroll offset of the originating sidebar so peers stay aligned */
   scrollTop?: number;
@@ -191,6 +205,14 @@ export interface DaemonHealthEvent extends BaseSSEEvent {
 }
 
 /**
+ * Ordinary tmux sessions event - the whole list, sent when it changes.
+ */
+export interface OrdinaryTmuxSessionsEvent extends BaseSSEEvent {
+  type: "ordinary_tmux_sessions";
+  sessions: OrdinaryTmuxSession[];
+}
+
+/**
  * Heartbeat event
  */
 export interface HeartbeatEvent extends BaseSSEEvent {
@@ -210,4 +232,5 @@ export type SSEEvent =
   | InvocationStartedEvent
   | InvocationFinishedEvent
   | DaemonHealthEvent
+  | OrdinaryTmuxSessionsEvent
   | HeartbeatEvent;

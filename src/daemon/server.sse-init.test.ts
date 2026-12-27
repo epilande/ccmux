@@ -27,7 +27,7 @@ import { BUILTIN_AGENTS } from "../lib/agents";
 import { createTUIStore } from "../tui/store";
 import { dispatchSSEEvent, type SSECallbacks } from "../tui/utils/sse";
 import type { SSEEvent } from "../types";
-import type { EnrichedSession } from "../types/session";
+import type { EnrichedSession, TmuxPane } from "../types/session";
 
 type Internals = {
   handleRequest(req: Request): Promise<Response>;
@@ -1143,4 +1143,82 @@ describe("SSE frames across random interleavings", () => {
       while (cleanups.length) await cleanups.pop()!();
     }
   }, 30_000);
+});
+
+describe("ordinary tmux sessions", () => {
+  const pane = (
+    paneId: string,
+    sessionId: string,
+    sessionName: string,
+  ): TmuxPane => ({
+    paneId,
+    panePid: 1,
+    sessionName,
+    sessionId,
+    windowIndex: 0,
+    paneIndex: 0,
+    target: `${sessionName}:0.0`,
+    tty: null,
+    startTime: null,
+    windowActivity: null,
+    paneTitle: "a title",
+    currentCommand: "zsh",
+    currentPath: "/tmp/ccmux-sse-ordinary",
+  });
+  type Scanned = {
+    noteTmuxScan(panes: TmuxPane[], agentPaneIds: string[]): void;
+  };
+  const lists = (events: SSEEvent[]) =>
+    events.flatMap((e) =>
+      e.type === "init"
+        ? [e.ordinaryTmuxSessions]
+        : e.type === "ordinary_tmux_sessions"
+          ? [e.sessions]
+          : [],
+    );
+
+  it("sends the list on init, then only when it changes, names and ids alone", async () => {
+    const { internals } = startDaemon();
+    const server = internals as unknown as Scanned;
+    const docs = pane("%1", "$1", "docs");
+    const app = pane("%2", "$2", "app");
+    server.noteTmuxScan([docs, app], ["%2"]);
+    const client = await connect(internals);
+    await client.waitFor(1);
+    server.noteTmuxScan([docs, app], ["%2"]);
+    // The agent in `app` has no row yet; its process alone keeps it out.
+    server.noteTmuxScan([docs, app, pane("%3", "$3", "builds")], ["%2"]);
+    await client.waitFor(2);
+    await settle();
+    expect(lists(client.events)).toEqual([
+      [{ id: "$1", name: "docs" }],
+      [
+        { id: "$3", name: "builds" },
+        { id: "$1", name: "docs" },
+      ],
+    ]);
+    await client.close();
+  });
+
+  it("drops a session as soon as an agent is bound to one of its panes", () => {
+    const { manager, internals } = startDaemon();
+    const sent = recordBroadcasts(internals);
+    (internals as unknown as Scanned).noteTmuxScan(
+      [pane("%1", "$1", "docs")],
+      [],
+    );
+    addRow(manager, "a", "/tmp/ccmux-sse-ordinary");
+    manager.setTmuxPane("a", "%1");
+    expect(lists(sent)).toEqual([[{ id: "$1", name: "docs" }], []]);
+  });
+
+  it("never lists a Claude invoke's own tmux session", () => {
+    const { internals } = startDaemon();
+    const sent = recordBroadcasts(internals);
+    (internals as unknown as Scanned).noteTmuxScan(
+      [pane("%1", "$1", `ccmux-invoke-inv_${"a".repeat(32)}`)],
+      [],
+    );
+    expect(lists(sent)).toEqual([]);
+  });
 });

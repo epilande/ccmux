@@ -25,7 +25,7 @@ import { useKeyboard, useRenderer } from "@opentui/solid";
 import { parseKeypress } from "@opentui/core";
 import type { KeyEvent, MouseEvent, ScrollBoxRenderable } from "@opentui/core";
 import type { EnrichedSession } from "../types/session";
-import type { TmuxSocketError } from "../types";
+import type { OrdinaryTmuxSession, TmuxSocketError } from "../types";
 import {
   createTUIStore,
   namesAWorktree,
@@ -63,6 +63,7 @@ import { copyToClipboard } from "./utils/clipboard";
 import { connectionErrorText, SSEClient } from "./utils/sse";
 import {
   switchToPane,
+  switchToSession,
   sendKeys,
   flashPane,
   flashPaneDetached,
@@ -123,10 +124,7 @@ import {
   type MoveReport,
 } from "../lib/move-report";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
-import {
-  HANDOFF_BADGE,
-  showColumnHeader,
-} from "./components/session-columns";
+import { HANDOFF_BADGE, showColumnHeader } from "./components/session-columns";
 import {
   WorktreesPanel,
   liveEffects,
@@ -202,6 +200,7 @@ interface AppProps {
   /** Merged-away groups' own layouts, from state.json. */
   groupLayouts?: GroupLayouts;
   hideIdle?: boolean;
+  showOrdinarySessions?: boolean;
   promptDisplay?: PromptDisplay;
   persistent?: boolean;
   sidebar?: boolean;
@@ -236,8 +235,7 @@ function errText(err: unknown): string {
  */
 function extendsMarkRange(event: KeyEvent): boolean {
   const key = event.name;
-  if (key === "up" || key === "down" || key === "g" || key === "G")
-    return true;
+  if (key === "up" || key === "down" || key === "g" || key === "G") return true;
   if (key === "j" || key === "k") return !event.shift && !event.ctrl;
   if (key === "n" || key === "p") return event.ctrl;
   return false;
@@ -402,6 +400,7 @@ export function App(props: AppProps) {
     groupAliases: props.groupAliases,
     groupLayouts: props.groupLayouts,
     hideIdle: props.hideIdle,
+    showOrdinarySessions: props.showOrdinarySessions,
     promptDisplay: props.promptDisplay,
     sidebar: props.sidebar,
     lastSpawnAgent: props.lastSpawnAgent,
@@ -486,6 +485,23 @@ export function App(props: AppProps) {
     });
   }
 
+  /** Go to a tmux session that has no agent, on the window and pane it was
+   *  last on, or the working pane beside it when that one is ccmux's. */
+  function activateOrdinarySession({ id }: OrdinaryTmuxSession) {
+    if (!ensureSameServer()) return;
+    switchToSession(id).then(async (result) => {
+      if (result !== true) {
+        const toast = SWITCH_REFUSAL_TOAST[result];
+        store.actions.showToast(toast.text, toast.ms);
+        return;
+      }
+      if (props.persistent || props.sidebar) return;
+      // `t` then Enter can beat the debounced write of the toggle.
+      await store.actions.flushPendingUIState().catch(() => {});
+      process.exit(0);
+    });
+  }
+
   function activateItem(item: FlatItem) {
     if (item.type === "header") {
       store.actions.toggleGroupCollapse(item.groupKey);
@@ -494,6 +510,10 @@ export function App(props: AppProps) {
       }
       return;
     }
+    const go = () =>
+      item.type === "ordinary"
+        ? activateOrdinarySession(item.tmuxSession)
+        : activateSession(item.filteredSession.session);
     if (props.sidebar) {
       // Flush selection + current scrollTop to the daemon BEFORE switching
       // windows so the destination sidebar renders the exact same viewport
@@ -503,11 +523,22 @@ export function App(props: AppProps) {
         // The overlay check covers one that opened without input, such as a
         // notice from a spawn that was still in flight.
         if (token !== activationToken || modalOverlayOpen()) return;
-        activateSession(item.filteredSession.session);
+        go();
       });
       return;
     }
-    activateSession(item.filteredSession.session);
+    go();
+  }
+
+  /** Enter in the search: go to the row under the cursor. */
+  function activateSearchResult() {
+    const item = store.selectedFlatItem();
+    if (item?.type === "ordinary") {
+      activateOrdinarySession(item.tmuxSession);
+      return;
+    }
+    const session = store.selectedSession();
+    if (session?.tmuxPane) selectPane(session.tmuxPane);
   }
 
   /**
@@ -1405,7 +1436,8 @@ export function App(props: AppProps) {
       }
     } else if (isSyntheticGroupKey(item.groupKey)) {
       // Collapse, pin, kill, new-session, and worktrees are all no-ops or
-      // the wrong group on a synthetic header. Opening would draw an empty box.
+      // the wrong group on a synthetic header, and an ordinary tmux session
+      // has no agent to act on. Opening would draw an empty box.
       return;
     } else {
       store.actions.showGroupContextMenu(item.groupKey, x, y);
@@ -1652,8 +1684,7 @@ export function App(props: AppProps) {
   function openOnRepo(next: "worktrees" | "start", repo: string | null) {
     if (next === "worktrees") store.actions.showWorktrees(repo);
     else store.actions.showSourcePicker(repo);
-    if (!repo)
-      store.actions.showToast("No repo selected, showing all", 3_000);
+    if (!repo) store.actions.showToast("No repo selected, showing all", 3_000);
   }
   function refreshAll() {
     void repoFacts.refresh(true);
@@ -3438,7 +3469,7 @@ export function App(props: AppProps) {
     };
     setPendingSpawn(pending);
     setTimeout(
-      () => setPendingSpawn((p) => (p === pending ? null : p)),
+      () => setPendingSpawn((p) => (p?.paneId === paneId ? null : p)),
       SPAWN_SELECT_MS,
     );
   }
@@ -4040,6 +4071,21 @@ export function App(props: AppProps) {
       onDaemonHealth: (health) => {
         store.actions.setDaemonHealth(health);
       },
+      onOrdinaryTmuxSessions: (sessions) => {
+        batch(() => {
+          store.actions.setOrdinarySessions(sessions);
+          // An agent spawned into the row under the cursor takes that row
+          // away before its own arrives. That is not the user moving.
+          setPendingSpawn(
+            (p) =>
+              p && {
+                ...p,
+                sessionId: store.state.selectedSessionId,
+                headerKey: store.selectedHeaderKey(),
+              },
+          );
+        });
+      },
       onConnectionStateChange: (state) => {
         batch(() => {
           store.actions.setConnectionState(state);
@@ -4345,8 +4391,9 @@ export function App(props: AppProps) {
     if (!item?.groupKey) return null;
     // A synthetic header has no home group. A waiting session's groupKey is
     // also synthetic; its home group is resolved below, including a group
-    // whose header is hidden because every member is waiting.
-    if (item.type === "header" && isSyntheticGroupKey(item.groupKey))
+    // whose header is hidden because every member is waiting. An ordinary
+    // tmux session is in no group at all.
+    if (item.type !== "session" && isSyntheticGroupKey(item.groupKey))
       return null;
     return {
       groupKey:
@@ -4551,10 +4598,7 @@ export function App(props: AppProps) {
         return;
       }
       if (key === "return" || key === "enter") {
-        const session = store.selectedSession();
-        if (session?.tmuxPane) {
-          selectPane(session.tmuxPane);
-        }
+        activateSearchResult();
         event.preventDefault();
         return;
       }
@@ -4729,6 +4773,11 @@ export function App(props: AppProps) {
         event.preventDefault();
         break;
 
+      case "t":
+        store.actions.toggleOrdinarySessions();
+        event.preventDefault();
+        break;
+
       case "o": {
         const session = store.selectedSession();
         const pr = session ? branchPR(session, repoFacts.data().repos) : null;
@@ -4864,7 +4913,9 @@ export function App(props: AppProps) {
                 bulkTargetsLabel(targets),
               );
               if (skipped > 0)
-                store.actions.showToast(`Skipped ${skipped} (invoke or no pane)`);
+                store.actions.showToast(
+                  `Skipped ${skipped} (invoke or no pane)`,
+                );
             }
           } else if (sessionToRestart) {
             store.actions.showConfirmDialog(sessionToRestart.id, "restart");
@@ -5056,9 +5107,7 @@ export function App(props: AppProps) {
               daemonDegraded={store.state.daemonHealth.degraded}
               waiting={store.waitingCount()}
               invokeInFlight={store.invocationInFlightCount()}
-              marked={
-                view() === "sessions" ? store.markedTargets().length : 0
-              }
+              marked={view() === "sessions" ? store.markedTargets().length : 0}
               facts={repoFacts.data().repos}
               onView={switchMainView}
             />
@@ -5086,12 +5135,7 @@ export function App(props: AppProps) {
           <SearchInput
             value={store.state.searchQuery}
             onChange={(value) => store.actions.setSearchQuery(value)}
-            onSubmit={() => {
-              const session = store.selectedSession();
-              if (session?.tmuxPane) {
-                selectPane(session.tmuxPane);
-              }
-            }}
+            onSubmit={activateSearchResult}
           />
         </Show>
 
@@ -5176,9 +5220,7 @@ export function App(props: AppProps) {
               selected pane, and its scrollbox would take the panel's keys. */}
           <Show
             when={
-              !props.sidebar &&
-              store.state.showPreview &&
-              view() === "sessions"
+              !props.sidebar && store.state.showPreview && view() === "sessions"
             }
           >
             {/* A pinned focus shows its own session, drawn or not; only
@@ -5198,6 +5240,11 @@ export function App(props: AppProps) {
                 fallback={
                   <Preview
                     session={store.focusedSession() ?? store.selectedSession()}
+                    emptyText={
+                      store.selectedFlatItem()?.type === "ordinary"
+                        ? "No agent in this tmux session"
+                        : undefined
+                    }
                     facts={repoFacts.data().repos}
                     headerPR={repoFacts.data().headerPR}
                     onScrollboxRef={(ref) => (previewBoxes.sessions = ref)}
@@ -5553,10 +5600,7 @@ export function App(props: AppProps) {
         {/* Transient feedback, rendered in every mode: the one-shot and persistent
             pickers need the switch-failure toast too, not just the sidebar. */}
         <Show when={store.state.toastMessage}>
-          <Toast
-            message={store.state.toastMessage!}
-            fit={store.toastFit()}
-          />
+          <Toast message={store.state.toastMessage!} fit={store.toastFit()} />
         </Show>
       </box>
     </TickContext.Provider>

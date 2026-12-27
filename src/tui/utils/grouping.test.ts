@@ -4,6 +4,7 @@ import {
   getGroupLabel,
   computeStatusSummary,
   buildFlatItems,
+  buildOrdinaryItems,
   flatItemIdentity,
   getSessionIndex,
   toVisualLine,
@@ -1442,10 +1443,16 @@ describe("tmuxWindowIndex", () => {
     // A bare Number check would accept these as real windows; the full
     // reason is in the comment on tmuxWindowIndex.
     expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:.0" }))).toBeNull();
-    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:0x1.0" }))).toBeNull();
-    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:1e2.0" }))).toBeNull();
+    expect(
+      tmuxWindowIndex(mockSession({ tmuxTarget: "dev:0x1.0" })),
+    ).toBeNull();
+    expect(
+      tmuxWindowIndex(mockSession({ tmuxTarget: "dev:1e2.0" })),
+    ).toBeNull();
     expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:-1.0" }))).toBeNull();
-    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:abc.0" }))).toBeNull();
+    expect(
+      tmuxWindowIndex(mockSession({ tmuxTarget: "dev:abc.0" })),
+    ).toBeNull();
   });
 });
 
@@ -1649,5 +1656,46 @@ describe("buildFlatItems window index order", () => {
     ];
     const items = buildFlatItems(sessions, "session", new Set(), true);
     expect(items.map(label)).toEqual(["# zzz", "w10", "w2", "# aaa", "a1"]);
+  });
+});
+
+describe("buildOrdinaryItems", () => {
+  const sessions = ["scratch", "docs", "builds"].map((name, i) => ({
+    id: `$${i}`,
+    name,
+  }));
+  const shown = (query: string) =>
+    buildOrdinaryItems(sessions, query).map((i) =>
+      i.type === "ordinary" ? (i.highlight ?? i.tmuxSession.name) : i,
+    );
+
+  it("lists one row per session under one header, alphabetically", () => {
+    expect(shown("")).toEqual([
+      expect.objectContaining({
+        type: "header",
+        label: "other tmux",
+        count: 3,
+      }),
+      "builds",
+      "docs",
+      "scratch",
+    ]);
+  });
+
+  it("matches the name, marks the matched characters, and stays alphabetical", () => {
+    expect(shown("s").slice(1)).toEqual([
+      "build<b>s</b>",
+      "doc<b>s</b>",
+      "<b>s</b>cratch",
+    ]);
+    expect(shown("doc")).toEqual([
+      expect.objectContaining({ count: 1 }),
+      "<b>doc</b>s",
+    ]);
+  });
+
+  it("is empty, header included, when nothing matches or there are none", () => {
+    expect(shown("zzz")).toEqual([]);
+    expect(buildOrdinaryItems([], "")).toEqual([]);
   });
 });
