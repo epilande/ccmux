@@ -20,6 +20,24 @@ import {
   type BuildIdentity,
   type BuildVerdict,
 } from "../lib/build-identity";
+import {
+  PreferencesFileError,
+  setPreferences,
+  type Preferences,
+} from "../lib/preferences";
+
+/** Save preferences, or exit 1 with the reason when `ccmux.json` is broken. */
+export async function setPreferencesOrExit(
+  updates: Partial<Preferences>,
+): Promise<void> {
+  try {
+    await setPreferences(updates);
+  } catch (err) {
+    if (!(err instanceof PreferencesFileError)) throw err;
+    console.error(err.message);
+    process.exit(1);
+  }
+}
 
 /**
  * Evict any zombie on the daemon port, spawn a fresh daemon, wait for health.

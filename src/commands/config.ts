@@ -1,8 +1,8 @@
 import { Command } from "commander";
 import { isAbsolute } from "node:path";
+import { setPreferencesOrExit } from "./shared";
 import {
   getPreferences,
-  setPreferences,
   VALID_COLUMN_HEADER_MODES,
   VALID_GROUP_BY,
   VALID_PROMPT_DISPLAYS,
@@ -351,7 +351,7 @@ export function createConfigCommand(): Command {
           console.error(`  ${spec.description}`);
           process.exit(1);
         }
-        await setPreferences({ [key]: spec.parse(value) });
+        await setPreferencesOrExit({ [key]: spec.parse(value) });
         console.log(`${key} = ${value}`);
         if (spec.note) console.log(spec.note);
         return;
@@ -362,7 +362,7 @@ export function createConfigCommand(): Command {
           console.error("headerFacts.pr must be true or false");
           process.exit(1);
         }
-        await setPreferences({ headerFacts: { pr: value === "true" } });
+        await setPreferencesOrExit({ headerFacts: { pr: value === "true" } });
         console.log(`${key} = ${value}`);
         return;
       }
@@ -372,7 +372,7 @@ export function createConfigCommand(): Command {
           console.error("ageFade.after must be nonnegative hours (0 disables)");
           process.exit(1);
         }
-        await setPreferences({ ageFade: { after } });
+        await setPreferencesOrExit({ ageFade: { after } });
         console.log(`${key} = ${after}`);
         return;
       }
@@ -396,7 +396,7 @@ export function createConfigCommand(): Command {
           ...prefs.breakpoints,
           [bpName]: n,
         };
-        await setPreferences({ breakpoints });
+        await setPreferencesOrExit({ breakpoints });
         console.log(`${key} = ${value}`);
         return;
       }
@@ -425,7 +425,7 @@ export function createConfigCommand(): Command {
         }
         const prefs = await getPreferences();
         const columns = setColumnsRowSide(prefs, rowKey, sideKey, entries);
-        await setPreferences({ columns });
+        await setPreferencesOrExit({ columns });
         console.log(`${key} = ${JSON.stringify(entries)}`);
         return;
       }
@@ -439,14 +439,14 @@ export function createConfigCommand(): Command {
             process.exit(1);
           }
           const prefs = await getPreferences();
-          await setPreferences({ sidebar: { ...prefs.sidebar, width: n } });
+          await setPreferencesOrExit({ sidebar: { ...prefs.sidebar, width: n } });
         } else if (sidebarKey === "position") {
           if (value !== "left" && value !== "right") {
             console.error("Invalid sidebar position (left, right)");
             process.exit(1);
           }
           const prefs = await getPreferences();
-          await setPreferences({
+          await setPreferencesOrExit({
             sidebar: { ...prefs.sidebar, position: value },
           });
         } else if (sidebarKey === "promptLines") {
@@ -457,7 +457,7 @@ export function createConfigCommand(): Command {
             process.exit(1);
           }
           const prefs = await getPreferences();
-          await setPreferences({
+          await setPreferencesOrExit({
             sidebar: { ...prefs.sidebar, promptLines: Number(value) },
           });
         } else {
@@ -491,7 +491,7 @@ export function createConfigCommand(): Command {
           process.exit(1);
         }
 
-        await setPreferences({ worktree });
+        await setPreferencesOrExit({ worktree });
         console.log(`${key} = ${value}`);
         return;
       }
@@ -536,7 +536,7 @@ export function createConfigCommand(): Command {
             );
             process.exit(1);
         }
-        await setPreferences({ statusBar });
+        await setPreferencesOrExit({ statusBar });
         console.log(`${key} = ${value}`);
         console.log(
           "Takes effect after a daemon restart (ccmux daemon restart)",
@@ -641,7 +641,7 @@ export function createConfigCommand(): Command {
           }
         }
 
-        await setPreferences({ notifications });
+        await setPreferencesOrExit({ notifications });
         console.log(`${key} = ${value}`);
         if (note) console.log(note);
         return;
