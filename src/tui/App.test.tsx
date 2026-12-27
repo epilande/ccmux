@@ -13490,3 +13490,91 @@ describe("ordinary tmux sessions", () => {
     }
   });
 });
+
+describe("App upgrade notice", () => {
+  const TITLE = "ccmux 1.5: some keys changed";
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      await setup.renderOnce();
+    }
+    return setup.captureCharFrame();
+  };
+  const open = async (props: Record<string, unknown> = {}) => {
+    await renderApp(100, 24, { groupBy: "project", ...props });
+    sseCallbacks!.onInit(
+      ["alpha", "beta"].map((project, i) =>
+        mockEnrichedSession({
+          id: `s${i}`,
+          project,
+          cwd: `/code/${project}`,
+          tmuxPane: `%${i}`,
+        }),
+      ),
+      null,
+    );
+    return settle();
+  };
+
+  it("does not open unless it is due", async () => {
+    expect(await open()).not.toContain(TITLE);
+  });
+
+  // The untouched board is the expectation: its cursor, marks, collapsed
+  // groups, view and dialogs are all in the frame, so any key that also
+  // reached the list would show. Enter collapses the header under the cursor,
+  // and Esc and q exit.
+  for (const [name, dismiss] of [
+    ["Enter", () => setup.mockInput.pressEnter()],
+    ["Esc", () => deliverEscape(setup.renderer)],
+    ["q", () => setup.mockInput.pressKey("q")],
+    ["a click", () => setup.mockMouse.click(50, 12)],
+  ] as const) {
+    it(`goes away on ${name} and nothing under it moves`, async () => {
+      const { exitSpy, restore } = withExitSpy();
+      try {
+        const untouched = await open();
+        const onUpgradeNoticeDismissed = mock(() => {});
+        expect(await open({ onUpgradeNoticeDismissed })).toContain(TITLE);
+        await dismiss();
+        expect(await settle()).toBe(untouched);
+        expect(onUpgradeNoticeDismissed).toHaveBeenCalledTimes(1);
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(switchToPaneSpy).not.toHaveBeenCalled();
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  it("swallows every other key and stays open", async () => {
+    const untouched = await open();
+    const onUpgradeNoticeDismissed = mock(() => {});
+    const shown = await open({ onUpgradeNoticeDismissed });
+    for (const key of [" ", "h", "l", "j", "x", "a", "W", "N", ":", "?", "/"]) {
+      setup.mockInput.pressKey(key);
+      expect(await settle()).toBe(shown);
+    }
+    expect(onUpgradeNoticeDismissed).not.toHaveBeenCalled();
+    setup.mockInput.pressEnter();
+    expect(await settle()).toBe(untouched);
+  });
+
+  it("gives the keys back once dismissed", async () => {
+    await open({ onUpgradeNoticeDismissed: () => {} });
+    setup.mockInput.pressEnter();
+    await settle();
+    // The first header is under the cursor: Enter now folds it.
+    expect(setup.captureCharFrame()).toContain("▾ alpha");
+    setup.mockInput.pressEnter();
+    expect(await settle()).toContain("▸ alpha");
+  });
+
+  it("keeps clicks off the rows and tabs around it", async () => {
+    const shown = await open({ onUpgradeNoticeDismissed: () => {} });
+    await setup.mockMouse.click(3, 2);
+    await setup.mockMouse.click(20, 0);
+    expect(await settle()).toBe(shown);
+    expect(switchToPaneSpy).not.toHaveBeenCalled();
+  });
+});

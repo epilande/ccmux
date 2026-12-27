@@ -102,6 +102,7 @@ import {
 } from "./components/NewSessionDialog";
 import { newSessionOptions } from "./new-session-options";
 import { NoticeDialog } from "./components/NoticeDialog";
+import { UpgradeNotice } from "./components/UpgradeNotice";
 import { CopyDialog } from "./components/CopyDialog";
 import {
   HandoffDialog,
@@ -212,6 +213,9 @@ interface AppProps {
   /** How "Open transcript" runs the pager. Explicit so tests never start a
    *  real one; the default is `$PAGER`, then `less`. */
   pager?: PagerDeps;
+  /** Given only when the 1.4 to 1.5 notice is due: it opens with the picker,
+   *  and this records that it was dismissed. */
+  onUpgradeNoticeDismissed?: () => void;
 }
 
 /** Message text for a rejected fetch/parse, for a toast. */
@@ -1234,6 +1238,14 @@ export function App(props: AppProps) {
     return { split, callerPane: callerPane ?? undefined };
   }
 
+  const [upgradeNoticeOpen, setUpgradeNoticeOpen] = createSignal(
+    props.onUpgradeNoticeDismissed !== undefined,
+  );
+  function dismissUpgradeNotice(): void {
+    setUpgradeNoticeOpen(false);
+    props.onUpgradeNoticeDismissed?.();
+  }
+
   /**
    * Whether an overlay currently owns the screen.
    *
@@ -1257,7 +1269,7 @@ export function App(props: AppProps) {
   }
 
   /**
-   * Whether a dialog over the views owns input: help, a confirmation, the
+   * Whether a dialog over the views owns input: help, a confirmation, a
    * notice, the palette, or the new-session, Copy or handoff dialog. Each one
    * is answered ahead of the views in the keyboard handler, so nothing under
    * it may act either: not a row click (`modalOverlayOpen`), not a Worktrees
@@ -1273,6 +1285,7 @@ export function App(props: AppProps) {
       store.state.confirmMode ||
       store.state.newSession !== null ||
       store.state.notice !== null ||
+      upgradeNoticeOpen() ||
       store.state.copyDialog !== null ||
       store.state.handoffDialog !== null ||
       store.state.palette !== null
@@ -4421,6 +4434,21 @@ export function App(props: AppProps) {
       return;
     }
 
+    // Only the keys it names (and `q`, the way out of every other surface)
+    // dismiss it. The rest are swallowed, so typing ahead into a picker that
+    // is still opening neither acts under it nor loses it unread.
+    if (upgradeNoticeOpen()) {
+      if (
+        key === "return" ||
+        key === "enter" ||
+        key === "escape" ||
+        key === "q"
+      )
+        dismissUpgradeNotice();
+      event.preventDefault();
+      return;
+    }
+
     // The palette owns the keyboard while open. Only the keys that move,
     // run and close are taken here; text keys are left undefaulted for its
     // `<input>`, the way the PRs & issues filter is (and the panels, disabled while
@@ -5464,6 +5492,10 @@ export function App(props: AppProps) {
               onDismiss={dismissNotice}
             />
           )}
+        </Show>
+
+        <Show when={upgradeNoticeOpen()}>
+          <UpgradeNotice onDismiss={dismissUpgradeNotice} />
         </Show>
 
         <Show when={store.state.copyDialog}>

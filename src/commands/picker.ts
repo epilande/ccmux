@@ -11,6 +11,7 @@ import { markStartup } from "../lib/startup-timing";
 import { claimOwnPane } from "../lib/pane-role";
 import { setPinnedTmuxClientTty } from "../lib/tmux-client";
 import { forkableAgentNames } from "../lib/agents";
+import { settleUpgradeNotice, upgradeNoticeDue } from "../lib/upgrade-notice";
 
 /**
  * Resolves the effective `persistent` setting from CLI flag and config,
@@ -117,6 +118,11 @@ export function createPickerCommand(): Command {
           reviewHandback: prefs.reviewHandback,
           forkableAgents: forkableAgentNames(prefs),
           theme: prefs.theme,
+          // Picker only: both settings it names are the picker's, and a
+          // toggle opens a sidebar per window, each of which would show it.
+          onUpgradeNoticeDismissed: upgradeNoticeDue()
+            ? settleUpgradeNotice
+            : undefined,
         });
       },
     );
