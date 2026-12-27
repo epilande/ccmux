@@ -137,7 +137,7 @@ export interface ActivePaneEvent extends BaseSSEEvent {
 export interface SidebarStateEvent extends BaseSSEEvent {
   type: "sidebar_state";
   selectedSessionId: string | null;
-  /** Group header key when a header row is selected */
+  /** Key of the selected group header or ordinary tmux session row */
   selectedHeaderKey?: string | null;
   /** Vertical scroll offset of the originating sidebar so peers stay aligned */
   scrollTop?: number;

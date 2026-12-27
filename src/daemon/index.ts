@@ -697,7 +697,7 @@ export class Daemon {
 
       // Pane titles are enrichment, not tracked `Session` state, so a summary
       // that changed while nothing else did reaches no client on its own.
-      // Runs last, on the pane cache this scan just refreshed.
+      // Runs late, on the pane cache this scan just refreshed.
       this.server.syncPaneSummaries();
       // Every paired process counts, not only the ones with a row: a Claude
       // that hooks have not reported yet is an agent all the same.
