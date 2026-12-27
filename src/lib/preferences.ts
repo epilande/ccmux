@@ -459,19 +459,47 @@ export interface Preferences {
   theme?: ThemeConfig;
 }
 
+/** `ccmux.json` exists but can't be used, so writing would discard it. */
+export class PreferencesFileError extends Error {
+  constructor(reason: string) {
+    super(
+      `Cannot update ${PREFS_FILE}: ${reason}\n` +
+        "The file was left unchanged. Fix it, then try again.",
+    );
+    this.name = "PreferencesFileError";
+  }
+}
+
+/**
+ * Returns empty object only if the file doesn't exist.
+ * @throws {PreferencesFileError} if it is unreadable or not a JSON object
+ */
+async function readPreferencesFile(): Promise<Preferences> {
+  let parsed: unknown;
+  try {
+    parsed = await Bun.file(PREFS_FILE).json();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new PreferencesFileError(
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new PreferencesFileError("expected a JSON object at the top level");
+  }
+  return parsed;
+}
+
 /**
  * Returns empty object if file doesn't exist or is malformed
  */
 export async function getPreferences(): Promise<Preferences> {
   try {
-    const file = Bun.file(PREFS_FILE);
-    if (await file.exists()) {
-      return await file.json();
-    }
+    return await readPreferencesFile();
   } catch {
     // Ignore malformed file
+    return {};
   }
-  return {};
 }
 
 /**
@@ -488,12 +516,16 @@ export function getPreferencesSync(): Preferences {
 }
 
 /**
- * Merge updates into the preferences file
+ * Merge updates into the preferences file.
+ *
+ * Reads strictly, unlike {@link getPreferences}: treating a broken file as
+ * empty here would replace all of the user's settings with `updates`.
+ * @throws {PreferencesFileError} if the existing file can't be read or parsed
  */
 export async function setPreferences(
   updates: Partial<Preferences>,
 ): Promise<void> {
-  const current = await getPreferences();
+  const current = await readPreferencesFile();
   const merged = { ...current, ...updates };
   mkdirSync(dirname(PREFS_FILE), { recursive: true });
   await Bun.write(PREFS_FILE, JSON.stringify(merged, null, 2) + "\n");
