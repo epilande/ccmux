@@ -1896,6 +1896,19 @@ describe("fitTwoLineDetail", () => {
       "3 (1■)",
     ]);
   });
+  it("keeps a lone agent's name when dropping it shows no more", () => {
+    const fitted = fitTwoLineDetail(
+      [
+        { text: "PR #12 ✓ approved", short: "#12 ✓ approved", fg: "a" },
+        { text: "3 modified", short: "3 dirty", fg: "b" },
+      ],
+      { text: "Codex", optional: true },
+      null,
+      21,
+    );
+    expect(fitted.facts.map((f) => f.text)).toEqual(["#12 ✓ approved"]);
+    expect(fitted.agents).toBe("Codex");
+  });
   it("gives a moved branch only the room the facts leave", () => {
     const none = { text: "", optional: false };
     expect(text(60, none, "feat/some-distinct-branch")[0]).toBe(

@@ -463,7 +463,12 @@ export function fitTwoLineDetail(
     fitPhrases(moved ? [...facts, moved] : facts, room);
   if (fits(phrases, beside))
     return { facts: lay(phrases, beside), agents: agentsCell };
-  if (!fits(short, beside) && agents.optional)
+  // Only for a fact that then shows more: the columns alone buy nothing.
+  if (
+    agents.optional &&
+    segmentsWidth(fitPhrases(short, width)) >
+      segmentsWidth(fitPhrases(short, beside))
+  )
     return { facts: lay(short, width), agents: "" };
   return { facts: lay(short, beside), agents: agentsCell };
 }
