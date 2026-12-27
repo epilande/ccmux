@@ -1283,11 +1283,11 @@ describe("Worktrees removal outcomes and cache", () => {
       await h.keys.pressKey("x");
       await h.keys.pressKey("y");
       const frame = await h.frame();
-      expect(frame).toContain("Enter returns");
+      expect(frame).toContain("enter back");
       if (result.outcomes.length) {
+        expect(frame).toContain("Removed 1 of 2 worktrees");
         expect(frame).toContain("worktree became busy");
-        expect(frame).toContain("active agent");
-      }
+      } else expect(frame).toContain("No worktrees were removed");
       expect(h.scanCalls()).toBe(1);
       await h.keys.pressEnter();
       await h.frame();
@@ -1632,6 +1632,111 @@ describe("table layout", () => {
 // OpenTUI 0.8 hands a wheel notch to the innermost scroller that can still
 // move, and a `<text>` wrapped past a `height={1}` box is one: the list stayed
 // at offset 0 for a notch per hidden line while the row walked through them.
+describe("WorktreesPanel removal result", () => {
+  const TRASH = "/repo/wt/.ccmux-trash-alpha-2026";
+  const mixed = [
+    outcome({
+      steps: [
+        {
+          step: "deleting ignored",
+          ok: true,
+          detail: "1 ignored dir (notes/)",
+        },
+        { step: "move aside", ok: true, detail: TRASH },
+      ],
+    }),
+    outcome({
+      path: "/repo/wt/docs-typos",
+      branch: "docs/typos",
+      branchDeleted: false,
+      steps: [
+        {
+          step: "delete branch",
+          ok: false,
+          detail:
+            "docs/typos kept: error: the branch 'docs/typos' is not fully merged",
+        },
+      ],
+    }),
+    outcome({
+      path: "/repo/wt/spike-grpc",
+      removed: false,
+      branchDeleted: false,
+      error: "something is running in this worktree; nothing was deleted",
+      steps: [
+        {
+          step: "refused",
+          ok: false,
+          detail: "%7 (nvim) is live in this directory",
+        },
+      ],
+    }),
+  ];
+  async function results(width: number, embedded = true) {
+    const h = await mount({
+      cursor: row().path,
+      run: async () => Response.json(runResult(mixed)),
+      width,
+      height: 24,
+      embedded,
+    });
+    await h.keys.pressKey("x");
+    await h.keys.pressKey("y");
+    await h.frame();
+    return h;
+  }
+
+  it("shows one aligned line per worktree, and no raw output", async () => {
+    const h = await results(120);
+    const frame = await h.frame();
+    const at = (needle: string) =>
+      frame.split("\n").find((line) => line.includes(needle)) ?? "";
+    expect(frame).toContain("Removed 2 of 3 worktrees");
+    expect(at("✓ alpha")).toMatch(/✓ alpha {7}removed with branch feat\/alpha/);
+    expect(at("! docs-typos")).toContain(
+      "! docs-typos  removed; branch docs/typos kept: not fully merged",
+    );
+    expect(at("✗ spike-grpc")).toContain(
+      "✗ spike-grpc  not removed: something is running in this worktree (%7 nvim)",
+    );
+    expect(frame).not.toContain(".ccmux-trash");
+    expect(frame).not.toContain("error:");
+  });
+
+  for (const embedded of [true, false]) {
+    it(`has one footer, with the keys that work (${embedded ? "picker" : "overlay"})`, async () => {
+      const frame = await (await results(100, embedded)).frame();
+      expect(frame).toContain("enter back · d full log · j/k scroll");
+      expect(frame).not.toContain("space mark");
+      expect(frame).not.toContain("x remove");
+    });
+  }
+
+  it("wraps under the name at a narrow width without losing the reason", async () => {
+    const h = await results(36);
+    const frame = await h.frame();
+    const text = frame.replace(/\s+/g, " ");
+    expect(text).toContain("✓ alpha: removed with branch");
+    expect(text).toContain("kept: not fully merged");
+    expect(text).toContain("(%7 nvim)");
+    expect(frame).toContain("enter back · d full log");
+    expect(wheelTraps(setup!.renderer)).toEqual([]);
+  });
+
+  it("opens and closes the full log with d", async () => {
+    const h = await results(120);
+    await h.keys.pressKey("d");
+    const open = await h.frame();
+    expect(open).toContain(`✓ move aside: ${TRASH}`);
+    // The directories a removal took are named nowhere else.
+    expect(open).toContain("1 ignored dir (notes/)");
+    expect(open).toContain("d hide log");
+    expect(wheelTraps(setup!.renderer)).toEqual([]);
+    await h.keys.pressKey("d");
+    expect(await h.frame()).not.toContain(".ccmux-trash");
+  });
+});
+
 describe("WorktreesPanel prune results wheel", () => {
   const failure = (name: string) =>
     outcome({
@@ -1676,7 +1781,7 @@ describe("WorktreesPanel prune results wheel", () => {
     const before = await harness.frame();
     expect(box.scrollTop).toBe(0);
 
-    await harness.mouse.scroll(12, lineOf(before, "fatal:"), "down");
+    await harness.mouse.scroll(12, lineOf(before, "contains"), "down");
     const after = await harness.frame();
 
     expect(box.scrollTop).toBe(1);
@@ -1696,7 +1801,7 @@ describe("WorktreesPanel prune results wheel", () => {
     const { harness, box } = await narrowResults();
     const before = await harness.frame();
 
-    await harness.mouse.scroll(12, lineOf(before, "delete it"), "down");
+    await harness.mouse.scroll(12, lineOf(before, "files, use"), "down");
     await harness.frame();
 
     expect(box.scrollTop).toBe(1);
@@ -1704,7 +1809,7 @@ describe("WorktreesPanel prune results wheel", () => {
 
   it("wheels back up to the top", async () => {
     const { harness, box } = await narrowResults();
-    const y = lineOf(await harness.frame(), "fatal:");
+    const y = lineOf(await harness.frame(), "contains");
 
     await harness.mouse.scroll(12, y, "down");
     await harness.mouse.scroll(12, y, "down");
@@ -1724,7 +1829,8 @@ describe("WorktreesPanel prune results wheel", () => {
     // and this screen is the only place either is shown, so a row fitted down
     // to one line would stop the wheel fight by losing the answer.
     expect(frame).toContain("fix-prune-results-0");
-    expect(frame).toContain("delete it");
+    expect(frame.replace(/[\s│█]+/g, " ")).toContain("delete it");
+    expect(frame).toContain("enter back");
     expect(wheelTraps(setup!.renderer)).toEqual([]);
   });
 });
@@ -2069,6 +2175,7 @@ describe("Worktrees search", () => {
   /** The names of the rows on screen. */
   const listed = (frame: string) =>
     ["main checkout", "login-form", "xray-nav", "cache", "limits"].filter(
+
       (name) =>
         frame.includes(name === "main checkout" ? `⌂ ${name}` : `${name}+`),
     );
@@ -2175,7 +2282,6 @@ describe("Worktrees search", () => {
     expect(listed(await h.frame())).toEqual(["login-form"]);
     h.keys.pressEnter();
     expect(h.jumps).toEqual(["s1"]);
-
   });
 
   it("opens the folded repo of the row it was on when Esc closes it", async () => {

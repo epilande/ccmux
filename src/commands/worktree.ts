@@ -21,6 +21,11 @@ import type {
   WorktreeRepo,
   WorktreeRow,
 } from "../daemon/worktree-list";
+import {
+  PRUNE_MARKS,
+  pruneHeadline,
+  summarizePrune,
+} from "../lib/prune-summary";
 import { displayWidth } from "../tui/utils/format";
 
 /**
@@ -94,10 +99,10 @@ function printSkipped(skipped: PruneSkip[]): void {
   }
 }
 
-function printResult(result: PruneRunResult): void {
-  const verb = result.dryRun ? "Would prune" : "Pruned";
+/** A dry run's plan, step by step: reading it is the whole point of one. */
+function printPlan(result: PruneRunResult): void {
   const removed = result.outcomes.filter((o) => o.removed);
-  console.log(`\n${verb} ${removed.length}/${result.outcomes.length}:\n`);
+  console.log(`\nWould prune ${removed.length}/${result.outcomes.length}:\n`);
   for (const outcome of result.outcomes) {
     console.log(`  ${outcome.path}`);
     for (const step of outcome.steps) {
@@ -105,6 +110,34 @@ function printResult(result: PruneRunResult): void {
     }
     if (outcome.error) console.log(`    !! ${outcome.error}`);
   }
+}
+
+/** What a real run did, one line per worktree. */
+function printRemovals(result: PruneRunResult): void {
+  console.log(`\n${pruneHeadline(result)}:\n`);
+  // Named by repo, like the list they were picked from.
+  const lines = summarizePrune(result.outcomes, true);
+  const width = Math.max(...lines.map((line) => displayWidth(line.name)));
+  lines.forEach((line, i) => {
+    // The confirmation named the ignored files. The directories are named
+    // nowhere else, and a gitignored `notes/` is as gone as they are.
+    const outcome = result.outcomes[i];
+    const ignored = outcome?.removed
+      ? outcome.steps
+          .filter((s) => s.step === "deleting ignored")
+          .map((s) => `; deleted ${s.detail}`)
+          .join("")
+      : "";
+    console.log(
+      `  ${PRUNE_MARKS[line.state]} ${padCell(line.name, width)}  ${line.text}${ignored}`,
+    );
+  });
+}
+
+function printResult(result: PruneRunResult): void {
+  if (result.dryRun) printPlan(result);
+  // A `--state` run may have had no worktree to remove.
+  else if (result.outcomes.length > 0) printRemovals(result);
   for (const state of result.state) {
     if (state.error) {
       console.log(
