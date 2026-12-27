@@ -39,6 +39,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { settleUpgradeNotice } from "../src/lib/upgrade-notice";
 import { BUILTIN_THEMES, BUILTIN_THEME_NAMES } from "../src/tui/themes";
 
 // termctrl render defaults, kept explicit so the computed list/preview divider
@@ -186,6 +187,8 @@ async function main(): Promise<void> {
         previewWidth: PREVIEW_WIDTH_PCT,
       }),
     );
+    // A config on disk and no marker is what a 1.4 install looks like.
+    settleUpgradeNotice(home);
 
     const shot = join(work, `shot-${name}.png`);
     await run([
