@@ -17,6 +17,8 @@ For the general hook flow (marker shape, per-agent pane-correlation strategy, in
 | Antigravity | `adapters/antigravity/hook-adapter.ts`, `hook-scripts.ts` (bash generators)                                                                                              |
 | Copilot     | `adapters/copilot/hook-adapter.ts`, `hook-scripts.ts` (marker script + hooks-JSON generators), `log-adapter.ts`, `parse.ts` (events.jsonl parsing)                       |
 
+The Codex and Copilot log adapters share their file reading and offset tracking through `adapters/jsonl-log.ts`; each keeps only its own entry parsing and state rules.
+
 The startup-race closer for markers written before the first scan created the pane-tracked session is the shared, agent-agnostic `reconcileSessionMarkerLinks()` in `adapters/link.ts` (keyed off `adapter.agentType`; it also re-derives native-id ownership each scan so a mis-linked id heals). Used by Cursor, OpenCode, Pi, omp, Antigravity, and Copilot (`Daemon.linkPiSessions` / `Daemon.linkOmpSessions` / `Daemon.linkAntigravitySessions` / `Daemon.linkCopilotSessions`).
 
 ## Spawning with an initial prompt
