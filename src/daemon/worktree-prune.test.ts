@@ -41,6 +41,7 @@ import {
   type PruneCandidate,
   type WorktreeSession,
 } from "./worktree-prune";
+import { summarizePrune } from "../lib/prune-summary";
 import {
   classifyRemoteHosting,
   hasNoRemote,
@@ -1861,6 +1862,9 @@ describe("runPrune", () => {
 
     expect(result.outcomes[0].removed).toBe(false);
     expect(result.outcomes[0].error).toContain("SIGKILL");
+    expect(summarizePrune(result.outcomes)[0]!.text).toMatch(
+      /^not removed: its agent could not be stopped even after SIGKILL \(\w+ pid \d+\)$/,
+    );
     expect(existsSync(wt)).toBe(true);
   }, 10000);
 
@@ -3067,6 +3071,7 @@ describe("branch deletion refusal", () => {
     const result = await runPrune(scan.candidates, {
       stateFiles: [],
       log: () => {},
+      listPanes: async () => [],
     });
 
     expect(result.outcomes[0].removed).toBe(true);
@@ -3078,6 +3083,10 @@ describe("branch deletion refusal", () => {
     expect(step?.ok).toBe(false);
     expect(step?.detail).toContain("kept:");
     expect(step?.detail).toContain("not fully merged");
+    // The one-line summary reads this wording, so a reword shows up here.
+    expect(summarizePrune(result.outcomes)[0]!.text).toBe(
+      "removed; branch feat/unmerged kept: not fully merged",
+    );
     const branches = await git(repo, ["branch", "--format=%(refname:short)"]);
     expect(branches.split("\n")).toContain("feat/unmerged");
   });
@@ -3235,6 +3244,9 @@ describe("dirty re-check before removal", () => {
 
     expect(result.outcomes[0].removed).toBe(false);
     expect(result.outcomes[0].error).toContain("became dirty");
+    expect(summarizePrune(result.outcomes)[0]!.text).toBe(
+      "not removed: became dirty after it was listed (0 modified, 1 untracked)",
+    );
     expect(existsSync(wt)).toBe(true);
   });
 
@@ -3807,6 +3819,9 @@ describe("runPrune live-pane guard", () => {
         (s) => s.step === "refused" && s.detail.includes("%7"),
       ),
     ).toBe(true);
+    expect(summarizePrune(result.outcomes)[0]!.text).toBe(
+      "not removed: something is running in this worktree (%7 claude)",
+    );
   });
 
   it("removes it when the only pane there is a shell", async () => {

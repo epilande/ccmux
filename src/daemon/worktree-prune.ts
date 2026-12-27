@@ -614,11 +614,8 @@ export function describeIgnoredDirs(dirs: string[], max = 3): string {
  * KIND, files first (they are the ones no backup and no git history can bring
  * back), and an empty array when there is nothing to say.
  *
- * Two lines rather than one joined line because of where they are read. Each
- * log step renders on a single un-wrapped row, so at sidebar width a combined
- * `1 ignored file (.env), 2 ignored dirs (notes/, data/)` truncates away
- * exactly the tail — the directory names, which the run log is the ONLY
- * surface to carry. That is the #81 symptom growing back at 44 columns.
+ * Two lines rather than one joined line so the directory names, which the
+ * run log is the ONLY surface to carry, are not buried behind the files.
  */
 export function describeIgnoredDeletion(
   files: string[],
@@ -1364,7 +1361,8 @@ function describeOccupants(occupants: OccupantPane[]): string {
  */
 export type PaneCloseResult = "closed" | "already-gone" | "failed";
 
-/** One recorded action, for the run log both surfaces print. */
+/** One recorded action. The picker lists them behind `d`, the CLI for a dry
+ *  run, and `src/lib/prune-summary.ts` reads them for its one-line results. */
 export interface PruneStep {
   step: string;
   ok: boolean;
@@ -2013,8 +2011,8 @@ export async function runPrune(
     // and nowhere else, because a `node_modules/` in front of every confirm
     // trains the reflex approval the whole ignored policy exists to avoid —
     // but a gitignored `notes/` used to go with no record at all.
-    // One step per kind: a joined line loses its tail to truncation at
-    // sidebar width, and the tail is the half only this surface carries.
+    // One step per kind, so the half only this surface carries is not buried
+    // behind the files.
     const ignoredSummaries = describeIgnoredDeletion(
       candidate.ignoredFiles,
       candidate.ignoredDirs,

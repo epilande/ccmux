@@ -43,6 +43,7 @@ import { normalizePath } from "../../daemon/worktree-git";
 import type {
   PRState,
   PruneCandidate,
+  PruneOutcome,
   PruneRunResult,
   PruneScan,
   PruneSkip,
@@ -59,6 +60,14 @@ import type {
   WorktreeListResponse,
   WorktreeRow,
 } from "../../daemon/worktree-list";
+
+import {
+  PRUNE_MARKS,
+  ignoredFate,
+  pruneHeadline,
+  summarizePrune,
+  type PruneLine,
+} from "../../lib/prune-summary";
 
 import type { SessionStatus } from "../../types/session";
 
@@ -79,6 +88,7 @@ import {
   FooterBar,
   HintLine,
   SEARCH_HINTS,
+  removalResultHints,
 } from "./Footer";
 import {
   FilterInput,
@@ -512,6 +522,11 @@ function removalNotice(count: number, width: number): string {
   return `removed ${plural(count, "worktree", "worktrees")}`;
 }
 
+/** The columns ahead of a removal result's name: its mark and a space. */
+const RESULT_INDENT = 2;
+/** The least a result's text keeps beside its name before it goes under it. */
+const RESULT_TEXT_MIN = 40;
+
 export interface CachedScan {
   scope: string | null;
   scan: PruneScan;
@@ -914,6 +929,8 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   const [dirtyQueue, setDirtyQueue] = createSignal<PruneCandidate[]>([]);
   const [dirtyOk, setDirtyOk] = createSignal(new Set<string>());
   const [result, setResult] = createSignal<PruneRunResult | null>(null);
+  /** The result's full log is open under its summary lines. */
+  const [resultLog, setResultLog] = createSignal(false);
   const [note, setNoteText] = createSignal("");
   const [measured, setMeasured] = createSignal(0);
   createEffect(() =>
@@ -1302,6 +1319,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         flash(removalNotice(data.outcomes.length, width()));
       } else {
         setResult(data);
+        setResultLog(false);
         setRemoval("done");
       }
     } catch (error) {
@@ -1378,6 +1396,8 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     if (phase() === "done") {
       if (key === "j" || key === "down") resultsBox?.scrollBy(1);
       if (key === "k" || key === "up") resultsBox?.scrollBy(-1);
+      if (key === "d" && !event.ctrl && !event.meta && !event.shift)
+        setResultLog((open) => !open);
       if (key === "return" || key === "enter" || key === "/") load();
       // What `/` searches is the list, so it goes back there as Enter does.
       if (key === "/") setFiltering(true);
@@ -1588,11 +1608,37 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
   });
   const footerNote = () =>
     note() || scanError() || (!scan() ? "scanning…" : undefined);
+  const resultLines = createMemo(() =>
+    summarizePrune(result()?.outcomes ?? []),
+  );
+  /** An outcome's log, without the ignored files a refusal went on to keep. */
+  const logSteps = (outcome: PruneOutcome | undefined) =>
+    outcome?.steps.filter(
+      (s) => s.step !== "deleting ignored" || ignoredFate(outcome) !== "kept",
+    ) ?? [];
+  /** One name column when every text has room beside it, else none. */
+  const resultNameWidth = () => {
+    const widest = Math.max(
+      0,
+      ...resultLines().map((line) => displayWidth(line.name)),
+    );
+    return RESULT_INDENT + widest + 2 + RESULT_TEXT_MIN <= width() ? widest : 0;
+  };
+  const resultColor = (state: PruneLine["state"]) =>
+    state === "removed"
+      ? theme.green
+      : state === "partial"
+        ? theme.yellow
+        : theme.red;
   const footerLine = () => (
     <Show
-      when={!filtering()}
+      when={!filtering() && phase() !== "done"}
       fallback={
-        <Text fg={theme.subtext}>{truncateText(SEARCH_HINTS, width())}</Text>
+        <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
+          {filtering()
+            ? truncateText(SEARCH_HINTS, width())
+            : removalResultHints(resultLog(), width())}
+        </Text>
       }
     >
       <HintLine
@@ -2001,7 +2047,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
         opacity={props.dimmed ? DIMMED_OPACITY : 1}
       >
         <Show when={!props.embedded}>
-          <Text fg={theme.text}>
+          <Text fg={theme.text} flexShrink={0}>
             <b>{viewTitle("worktrees", scope(), width())}</b>
           </Text>
         </Show>
@@ -2049,6 +2095,9 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                 resultsBox = r;
               }}
             >
+              <Text fg={theme.subtext}>
+                {result() ? pruneHeadline(result()!) : ""}
+              </Text>
               {/* Unlike the list above, these rows take whatever height their
                   text wraps to. Nothing here is walked by a cursor, so nothing
                   needs them to be one line, and this screen is the only place a
@@ -2056,32 +2105,61 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                   read the same and an error loses its cause. A `height={1}` is
                   worse than clipped anyway: the text it hides is scrollable, and
                   OpenTUI gives that text the wheel before the list. */}
-              <For each={result()?.outcomes ?? []}>
-                {(outcome) => (
+              <For each={resultLines()}>
+                {(line, i) => (
                   <box flexDirection="column" flexShrink={0}>
-                    <Text fg={outcome.error ? theme.yellow : theme.text}>
-                      {basename(outcome.path)}:{" "}
-                      {outcome.removed ? "removed" : "kept"}
-                    </Text>
-                    <Show when={outcome.error}>
-                      <Text fg={theme.yellow}>{outcome.error}</Text>
-                    </Show>
-                    <For each={outcome.steps}>
-                      {(step) => (
-                        <Text fg={step.ok ? theme.subtext : theme.yellow}>
-                          {step.ok ? "✓" : "!"} {step.detail}
+                    <box flexDirection="row" flexShrink={0}>
+                      <Text
+                        fg={resultColor(line.state)}
+                        width={RESULT_INDENT}
+                        flexShrink={0}
+                      >
+                        {PRUNE_MARKS[line.state]}
+                      </Text>
+                      <Show when={resultNameWidth() > 0}>
+                        <Text width={resultNameWidth() + 2} flexShrink={0}>
+                          {line.name}
                         </Text>
-                      )}
-                    </For>
+                      </Show>
+                      <Text
+                        fg={
+                          line.state === "removed"
+                            ? theme.subtext
+                            : resultColor(line.state)
+                        }
+                        flexGrow={1}
+                        flexShrink={1}
+                        flexBasis={0}
+                      >
+                        <Show when={resultNameWidth() === 0}>
+                          <span
+                            style={{ fg: theme.text }}
+                          >{`${line.name}: `}</span>
+                        </Show>
+                        {line.text}
+                      </Text>
+                    </box>
+                    <Show when={resultLog()}>
+                      <For each={logSteps(result()?.outcomes[i()])}>
+                        {(step) => (
+                          <box paddingLeft={RESULT_INDENT} flexShrink={0}>
+                            <Text fg={step.ok ? theme.overlay : theme.yellow}>
+                              {step.ok ? "✓" : "!"} {step.step}: {step.detail}
+                            </Text>
+                          </box>
+                        )}
+                      </For>
+                    </Show>
                   </box>
                 )}
               </For>
               <For each={result()?.state.filter((s) => s.error) ?? []}>
-                {(entry) => <Text fg={theme.yellow}>{entry.error}</Text>}
+                {(entry) => (
+                  <Text fg={theme.yellow}>
+                    ! {entry.agent} state not cleaned: {entry.error}
+                  </Text>
+                )}
               </For>
-              <Text fg={theme.overlay}>
-                j/k scroll · Enter returns · R refresh
-              </Text>
             </scrollbox>
           </Show>
           <Show when={["list", "confirm", "dirty"].includes(phase())}>

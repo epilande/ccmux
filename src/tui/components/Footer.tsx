@@ -162,6 +162,20 @@ export const CONFIRM_HINTS = "y confirm · n/Esc cancel";
 export const SEARCH_HINTS =
   "type to search · ↑/↓ or ^n/^p nav · enter go · esc cancel";
 
+/** The removal result's keys, whole ones dropped from the end to fit. */
+export function removalResultHints(logOpen: boolean, width: number): string {
+  return fitHints(
+    [
+      { text: "enter back", rank: 4 },
+      { text: logOpen ? "d hide log" : "d full log", rank: 3 },
+      { text: "j/k scroll", rank: 2 },
+      { text: "R refresh", rank: 1 },
+      { text: "q close", rank: 0 },
+    ],
+    width,
+  );
+}
+
 /** The `:` palette's keys. */
 export const PALETTE_HINTS =
   "type to filter · ↑/↓ or ^n/^p move · enter run · esc close";

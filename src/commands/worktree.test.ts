@@ -14,6 +14,7 @@ import {
 import type { WorktreeRepo, WorktreeRow } from "../daemon/worktree-list";
 import type {
   PruneCandidate,
+  PruneOutcome,
   PruneRunResult,
   PruneScan,
 } from "../daemon/worktree-prune";
@@ -389,6 +390,7 @@ async function runCommand(
   options: Parameters<typeof runPruneCommand>[0],
   candidates: PruneCandidate[],
   answers: string[] = [],
+  answer: Partial<PruneRunResult> = {},
 ): Promise<{ output: string; bodies: PrunePostBody[] }> {
   const bodies: PrunePostBody[] = [];
   const lines: string[] = [];
@@ -401,7 +403,7 @@ async function runCommand(
     fetchScan: async () => scan(candidates),
     postPrune: async (body) => {
       bodies.push(body);
-      return { ...EMPTY_RESULT, dryRun: body.dryRun };
+      return { ...EMPTY_RESULT, ...answer, dryRun: body.dryRun };
     },
     ...(answers.length > 0 ? { ask: async () => queued.shift() ?? "" } : {}),
   };
@@ -466,5 +468,108 @@ describe("runPruneCommand and --end-idle", () => {
 
     expect(bodies[0].paths).toEqual([EMPTY.path]);
     expect(bodies[0].allowEndIdle).toEqual([]);
+  });
+});
+
+describe("runPruneCommand results", () => {
+  const TRASH = "/repo/wt/.ccmux-trash-empty-2026-01-01T00-00-00-000Z";
+  const removed = (over: Partial<PruneOutcome> = {}): PruneOutcome => ({
+    path: EMPTY.path,
+    repoRoot: "/code/atlas",
+    branch: "feat/empty",
+    reason: "pr-merged",
+    removed: true,
+    trashPath: TRASH,
+    branchDeleted: true,
+    panesClosed: [],
+    steps: [
+      { step: "move aside", ok: true, detail: TRASH },
+      { step: "delete branch", ok: true, detail: "x (git branch -D)" },
+    ],
+    ...over,
+  });
+  const name = EMPTY.path.split("/").pop()!;
+  /** What the command printed after the last prompt's answer. */
+  const resultOf = (output: string) =>
+    output.slice(output.search(/\n(Removed|Would prune|No worktrees)/)).trim();
+
+  it("prints one line for a single removal", async () => {
+    const { output } = await runCommand({}, [EMPTY], ["1", "y"], {
+      outcomes: [removed()],
+    });
+    expect(resultOf(output)).toBe(
+      `Removed 1 worktree:\n\n  ✓ atlas/${name}  removed with branch feat/empty`,
+    );
+  });
+
+  it("prints one aligned line per worktree when some fail", async () => {
+    const { output } = await runCommand({}, [EMPTY], ["1", "y"], {
+      outcomes: [
+        removed({ path: "/w/a" }),
+        removed({
+          path: "/w/longer",
+          removed: false,
+          branchDeleted: false,
+          error: "something is running in this worktree; nothing was deleted",
+          steps: [
+            {
+              step: "refused",
+              ok: false,
+              detail: "%7 (nvim) is live in this directory",
+            },
+          ],
+        }),
+      ],
+    });
+    expect(resultOf(output).split("\n")).toEqual([
+      "Removed 1 of 2 worktrees:",
+      "",
+      "  ✓ atlas/a       removed with branch feat/empty",
+      "  ✗ atlas/longer  not removed: something is running in this worktree (%7 nvim)",
+    ]);
+  });
+
+  it("still names the ignored files and directories that went", async () => {
+    const ignored = {
+      step: "deleting ignored",
+      ok: true,
+      detail: "1 ignored dir (notes/)",
+    };
+    const { output } = await runCommand({}, [EMPTY], ["1", "y"], {
+      outcomes: [
+        removed({ steps: [ignored] }),
+        removed({ removed: false, error: "busy", steps: [ignored] }),
+        removed({
+          removed: false,
+          error: "partly deleted",
+          steps: [ignored, { step: "remove in place", ok: false, detail: "" }],
+        }),
+        removed({
+          steps: [ignored, { step: "delete trash", ok: false, detail: "" }],
+        }),
+      ],
+    });
+    const lines = resultOf(output).split("\n").slice(2);
+    expect(lines[0]).toEndWith("; deleted 1 ignored dir (notes/)");
+    expect(lines[1]).toEndWith("not removed: busy");
+    expect(lines[2]).toEndWith("; may have deleted 1 ignored dir (notes/)");
+    expect(lines[3]).toEndWith("; may have deleted 1 ignored dir (notes/)");
+  });
+
+  it("says when --state had nothing to clean", async () => {
+    const { output } = await runCommand({ state: true }, [], ["y"]);
+    expect(output).toEndWith("No state entries to clean.");
+  });
+
+  it("keeps a dry run's plan step by step", async () => {
+    const { output } = await runCommand({ dryRun: true }, [EMPTY], [], {
+      outcomes: [
+        removed({
+          steps: [{ step: "would delete branch", ok: true, detail: "feat/e" }],
+        }),
+      ],
+    });
+    expect(output).toContain("Would prune 1/1:");
+    expect(output).toContain("    ok would delete branch: feat/e");
   });
 });
