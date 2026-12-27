@@ -712,6 +712,7 @@ Checkout proof remains asymmetric: PRs match `headRefOid` to the local tip, neve
 | Move accounting and recovery wording, shared by the CLI and the picker                                                                   | `src/lib/move-report.ts`                            |
 | Acknowledge-before-continuing dialog (`store.state.notice`)                                                                              | `src/tui/components/NoticeDialog.tsx`               |
 | Codex rollout line parsing (shared by adapter + search)                                                                                  | `src/daemon/adapters/codex/parse.ts`                |
+| JSONL log reads and offset tracking shared by the Codex and Copilot log adapters                                                         | `src/daemon/adapters/jsonl-log-reader.ts`           |
 | In-memory per-session prompt index (`appendPrompt`, caps in `config.ts`)                                                                 | `src/daemon/status-machine.ts`                      |
 | `(cwd, branch)` → open-PR lookup                                                                                                         | `src/daemon/pr-resolver.ts`                         |
 | Worktree creation for a spawn (name derivation, base resolution, create-or-open, file setup)                                             | `src/daemon/worktree-create.ts`                     |

@@ -46,8 +46,9 @@ export interface FullDerivation {
    * a derivation. `LogWatcher` must then leave the session and the offset
    * untouched: writing the placeholder would clobber live state, and
    * recording offset 0 for a non-empty file re-arms a full derive on every
-   * subsequent pass. Adapters that cannot distinguish a read failure from an
-   * empty log leave it unset.
+   * subsequent pass. Also set when the log holds only a half-written first
+   * line, which derives nothing yet. Adapters that cannot distinguish a read
+   * failure from an empty log leave it unset.
    */
   failed?: true;
 }

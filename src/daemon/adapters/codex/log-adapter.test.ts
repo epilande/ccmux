@@ -12,6 +12,7 @@ import {
   codexEventMsg as eventMsg,
   codexResponseItem as responseItem,
 } from "./test-helpers";
+import { appendAfterFirstRead } from "../race-test-helpers";
 
 describe("CodexLogAdapter", () => {
   let testDir: string;
@@ -460,6 +461,59 @@ describe("CodexLogAdapter", () => {
       const { state } = await adapter.deriveFullState(logPath);
       expect(state.attentionType).toBeNull();
       expect(state.pendingTool).toBeNull();
+    });
+  });
+
+  describe("first read racing a write", () => {
+    const started = jsonl(
+      sessionMeta(),
+      eventMsg("2026-04-01T12:00:01Z", { type: "task_started" }),
+    );
+    const rest = jsonl(
+      eventMsg("2026-04-01T12:00:02Z", {
+        type: "user_message",
+        message: "do the thing",
+      }),
+      eventMsg("2026-04-01T12:00:03Z", { type: "task_complete" }),
+    );
+
+    it("picks up lines appended during the first read, once", async () => {
+      writeFileSync(logPath, started);
+      const append = appendAfterFirstRead(logPath, rest);
+      try {
+        const first = await adapter.deriveFullState(logPath);
+        expect(append.fired()).toBe(true);
+        expect(first.state.status).toBe("working");
+        expect(first.newOffset).toBe(Buffer.byteLength(started));
+
+        const next = await adapter.deriveIncrementalState(
+          logPath,
+          first.newOffset,
+          first.state,
+        );
+        expect(next.hasNewEntries).toBe(true);
+        expect(next.state.status).toBe("idle");
+        expect(next.state.prompts).toEqual(["do the thing"]);
+        expect(next.newOffset).toBe(Buffer.byteLength(started + rest));
+      } finally {
+        append.restore();
+      }
+    });
+
+    it("keeps a line that was half-written at the first read", async () => {
+      const cut = Math.floor(rest.length / 4);
+      writeFileSync(logPath, started + rest.slice(0, cut));
+      const first = await adapter.deriveFullState(logPath);
+      expect(first.newOffset).toBe(Buffer.byteLength(started));
+
+      appendFileSync(logPath, rest.slice(cut));
+      const next = await adapter.deriveIncrementalState(
+        logPath,
+        first.newOffset,
+        first.state,
+      );
+      expect(next.state.status).toBe("idle");
+      expect(next.state.prompts).toEqual(["do the thing"]);
     });
   });
 

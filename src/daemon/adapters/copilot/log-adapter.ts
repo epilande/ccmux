@@ -8,6 +8,11 @@ import type {
   SessionMetadata,
 } from "../../log-adapter";
 import {
+  deriveFullFromJsonl,
+  deriveIncrementalFromJsonl,
+  type JsonlLogFormat,
+} from "../jsonl-log-reader";
+import {
   parseLine,
   parseEntries,
   permissionToolLabel,
@@ -106,6 +111,12 @@ function createInitialCopilotState(): SessionState {
   };
 }
 
+const COPILOT_LOG_FORMAT: JsonlLogFormat<CopilotEntry> = {
+  createInitialState: createInitialCopilotState,
+  parseEntries,
+  applyEntries,
+};
+
 /**
  * GitHub Copilot CLI log adapter.
  *
@@ -152,51 +163,15 @@ export class CopilotLogAdapter implements LogAdapter {
     };
   }
 
-  async deriveFullState(path: string): Promise<FullDerivation> {
-    let content = "";
-    let newOffset = 0;
-    try {
-      const file = Bun.file(path);
-      content = await file.text();
-      newOffset = file.size;
-    } catch {
-      return { state: createInitialCopilotState(), newOffset: 0 };
-    }
-    const entries = parseEntries(content);
-    const state = applyEntries(createInitialCopilotState(), entries);
-    return { state, newOffset };
+  deriveFullState(path: string): Promise<FullDerivation> {
+    return deriveFullFromJsonl(path, COPILOT_LOG_FORMAT);
   }
 
-  async deriveIncrementalState(
+  deriveIncrementalState(
     path: string,
     offset: number,
     prev: SessionState,
   ): Promise<IncrementalDerivation> {
-    try {
-      const file = Bun.file(path);
-      const size = file.size;
-      if (offset >= size) {
-        return { state: prev, newOffset: offset, hasNewEntries: false };
-      }
-      const slice = await file.slice(offset).text();
-      const lastNewline = slice.lastIndexOf("\n");
-      if (lastNewline === -1) {
-        return { state: prev, newOffset: offset, hasNewEntries: false };
-      }
-      const completeContent = slice.slice(0, lastNewline + 1);
-      const entries = parseEntries(completeContent);
-      const bytesConsumed = Buffer.byteLength(completeContent, "utf-8");
-      const newOffset = offset + bytesConsumed;
-      if (entries.length === 0) {
-        return { state: prev, newOffset, hasNewEntries: false };
-      }
-      return {
-        state: applyEntries(prev, entries),
-        newOffset,
-        hasNewEntries: true,
-      };
-    } catch {
-      return { state: prev, newOffset: offset, hasNewEntries: false };
-    }
+    return deriveIncrementalFromJsonl(path, offset, prev, COPILOT_LOG_FORMAT);
   }
 }
