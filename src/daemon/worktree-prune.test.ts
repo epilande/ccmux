@@ -1,4 +1,3 @@
-import { summarizePrune } from "../lib/prune-summary";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   existsSync,
@@ -42,6 +41,7 @@ import {
   type PruneCandidate,
   type WorktreeSession,
 } from "./worktree-prune";
+import { summarizePrune } from "../lib/prune-summary";
 import {
   classifyRemoteHosting,
   hasNoRemote,
@@ -3071,6 +3071,7 @@ describe("branch deletion refusal", () => {
     const result = await runPrune(scan.candidates, {
       stateFiles: [],
       log: () => {},
+      listPanes: async () => [],
     });
 
     expect(result.outcomes[0].removed).toBe(true);
