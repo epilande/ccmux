@@ -311,6 +311,14 @@ describe("planBatch", () => {
     expect(unit.reuses).toBe(join(root, "elsewhere"));
   });
 
+  // The daemon refuses it, after earlier units have been spawned.
+  it("refuses a PR whose local branch does not track it", async () => {
+    await git("branch", "head-5");
+    expect(errorsOf(await plan({ prs: [5] }))).toContain(
+      "'head-5' already exists and is not set up to track PR #5",
+    );
+  });
+
   it("refuses a name checked out in the main checkout", async () => {
     expect(errorsOf(await plan({ worktree: "main" }))).toContain(
       "checked out in the main checkout",

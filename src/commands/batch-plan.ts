@@ -27,6 +27,7 @@ import {
   lookupPR,
   prRepoMismatch,
   seedPrompt,
+  untrackedPRBranch,
   type GhRun,
   type IssueSource,
   type PRSource,
@@ -38,6 +39,7 @@ import {
 } from "../daemon/spawn-command";
 import {
   existingWorktreeFor,
+  localBranchExists,
   pickIssueWorktree,
   resolveBase,
   resolveWorktreeName,
@@ -329,6 +331,16 @@ export async function planBatch(
       if (mismatch) return mismatch;
       const checked = await checkPRBranch(repo.root, found.value, git);
       if (!checked.ok) return checked.error;
+      // The daemon opens an unproven branch that is checked out somewhere,
+      // and refuses one that is not.
+      const branch = found.value.headRefName;
+      if (
+        !checked.value.proven &&
+        !repo.worktrees.some((entry) => entry.branch === branch) &&
+        (await localBranchExists(repo.root, branch, git))
+      ) {
+        return untrackedPRBranch(found.value);
+      }
       prs.set(n, found.value);
       return null;
     })),
