@@ -395,7 +395,7 @@ Press <kbd>/</kbd> in any view to filter its list as you type. While the input i
 - **Recent prompts, captured pane content, and live transcripts** match by substring, so a content word matches only where it actually appears.
 - **The `other tmux` section** (while <kbd>t</kbd> shows it) matches fuzzily by name only.
 
-Prompts come from the daemon's in-memory index, which keeps the most recent prompts per session and is tail-bounded after a daemon restart (only recent prompts are re-read from disk). Transcript search closes that gap: it reads each session's transcript file on demand and covers the full session history, including assistant replies (Claude and Codex).
+Prompts come from the daemon's in-memory index, which keeps the most recent prompts per session and is tail-bounded after a daemon restart (only recent prompts are re-read from disk). Transcript search closes that gap: it reads each session's transcript file on demand and covers the full session history, including assistant replies (Claude and Codex). Text typed after a Claude slash command is the exception: only the prompt index covers it.
 
 Three toggles control what gets scanned: `searchPaneContent`, `searchPaneLines`, and `searchTranscript` (see [Configuration](#-configuration)).
 
