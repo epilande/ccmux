@@ -26,7 +26,7 @@ export { classifyCodexLine } from "./codex";
 export { classifyCopilotLine } from "./copilot";
 export { classifyCursorLine } from "./cursor";
 export { classifyGeminiMessage } from "./gemini";
-export { classifyOpenCode1Message, classifyOpenCode2Row } from "./opencode";
+export { classifyOpenCode1Message } from "./opencode";
 export { classifyPiFamilyLine } from "./pi-family";
 
 export type LineClassifier = (entry: unknown) => LineMeaning;

@@ -3,7 +3,6 @@ import type { LineMeaning } from "../transcript-read";
 import {
   LINE_CLASSIFIERS,
   classifyOpenCode1Message,
-  classifyOpenCode2Row,
   roleTextsFromMeaning,
 } from "./index";
 
@@ -399,21 +398,5 @@ describe("per-agent classifier / search-fold alignment", () => {
       ]),
       { kind: "skip" },
     );
-  });
-
-  it("opencode 2.x: user/assistant rows vs idle boundary", () => {
-    assertFolds(classifyOpenCode2Row("user", { text: "second prompt" }), {
-      kind: "user",
-      text: "second prompt",
-    });
-    assertFolds(
-      classifyOpenCode2Row("assistant", {
-        content: [{ type: "text", text: "second reply" }, { type: "tool" }],
-      }),
-      { kind: "assistant", text: "second reply" },
-    );
-    assertFolds(classifyOpenCode2Row("idle", { outcome: "succeeded" }), {
-      kind: "skip",
-    });
   });
 });

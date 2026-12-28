@@ -1,10 +1,9 @@
 /**
  * OpenCode classifiers. Unlike the JSONL agents, OpenCode's conversation
  * lives in SQLite (`message`/`part` on 1.x, `session_message` on 2.x). A
- * "line" here is one message row (1.x) or one typed session_message row
- * (2.x), not a file line. The turn fold still owns pairing and the 2.x
- * idle-bounded state machine; these functions only answer "is this row
- * user text, assistant text, or skip".
+ * "line" here is one 1.x message row, not a file line. 2.x has no row
+ * classifier: its reader's idle-bounded state machine dispatches on the row
+ * type itself and shares only the part helpers below.
  */
 
 import type { LineMeaning } from "../transcript-read";
@@ -70,30 +69,4 @@ export function classifyOpenCode1Message(
   const { text } = joinOpenCodeTextParts(parts);
   if (!text) return SKIP_LINE;
   return { kind: role, text };
-}
-
-/**
- * Classify one OpenCode 2.x `session_message` row. `idle` is a turn
- * boundary, not conversational text, so it classifies as skip — the 2.x
- * fold still treats it as a state-machine event.
- */
-export function classifyOpenCode2Row(type: string, data: unknown): LineMeaning {
-  if (!data || typeof data !== "object") return SKIP_LINE;
-  const record = data as { text?: unknown; content?: unknown };
-
-  if (type === "assistant") {
-    const { text } = joinOpenCodeTextParts(
-      openCode2ContentParts(record.content),
-    );
-    if (!text) return SKIP_LINE;
-    return { kind: "assistant", text };
-  }
-
-  if (type === "user") {
-    const text = typeof record.text === "string" ? record.text : "";
-    if (!text) return SKIP_LINE;
-    return { kind: "user", text };
-  }
-
-  return SKIP_LINE;
 }
