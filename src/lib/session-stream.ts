@@ -21,6 +21,19 @@ export interface StreamedSession {
   previousStatus: SessionStatus | null;
 }
 
+/**
+ * An `idle` the daemon may not have read yet. It creates every row as `idle`
+ * and fills in the real status afterwards, at boot (it serves this stream
+ * before reading any session) and when it swaps a session's id. A turn that
+ * really ended sets `previousStatus`; a session that never had one does not,
+ * so this can only be waited out, for {@link UNREAD_IDLE_MS}.
+ */
+export function mayBeUnread(session: StreamedSession): boolean {
+  return session.status === "idle" && session.previousStatus === null;
+}
+
+export const UNREAD_IDLE_MS = 3_000;
+
 export interface SessionStreamHandlers {
   /** Every session, replacing whatever an earlier connection said. */
   onInit(sessions: StreamedSession[]): void;

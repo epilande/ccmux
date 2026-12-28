@@ -17,7 +17,12 @@
  * can be replaced under it (a heuristic match by a hook-backed one, `/clear`).
  */
 
-import type { SessionStream, StreamedSession } from "../lib/session-stream";
+import {
+  mayBeUnread,
+  UNREAD_IDLE_MS,
+  type SessionStream,
+  type StreamedSession,
+} from "../lib/session-stream";
 import type { SessionStatus } from "../types/session";
 
 export type LaunchResult =
@@ -51,6 +56,8 @@ export interface PoolTimings {
   /** How long a session may be gone before it counts as ended. Longer than a
    *  restarted daemon needs to find its sessions again. */
   goneMs: number;
+  /** How long a working session may read `idle` without a turn behind it. */
+  unreadIdleMs: number;
   /** How long to keep trying to reach the daemon, and how often. */
   reconnectMs: number;
   retryMs: number;
@@ -60,6 +67,7 @@ export const POOL_TIMINGS: PoolTimings = {
   sessionMs: 60_000,
   firstTurnMs: 20_000,
   goneMs: 10_000,
+  unreadIdleMs: UNREAD_IDLE_MS,
   reconnectMs: 30_000,
   retryMs: 1_000,
 };
@@ -90,9 +98,9 @@ export interface PoolResult {
 
 interface Tracked extends UnitReport {
   startsWorking: boolean;
-  /** Pending give-up: start, first turn, or gone. */
+  /** Pending give-up: start, first turn, gone, or an unread idle. */
   timer?: Timer;
-  timerFor?: "session" | "firstTurn" | "gone";
+  timerFor?: "session" | "firstTurn" | "gone" | "unread";
 }
 
 export async function runPool(options: PoolOptions): Promise<PoolResult> {
@@ -144,7 +152,8 @@ export async function runPool(options: PoolOptions): Promise<PoolResult> {
 
   /** Bring one unit up to date with the sessions as last heard. */
   const refresh = (unit: Tracked) => {
-    if (unit.paneId === null) return;
+    // Silence from a daemon that is away says nothing about a session.
+    if (unit.paneId === null || !connected) return;
     const session = [...sessions.values()].find(
       (s) => s.tmuxPane === unit.paneId,
     );
@@ -157,6 +166,10 @@ export async function runPool(options: PoolOptions): Promise<PoolResult> {
       return;
     }
     unit.sessionId = session.id;
+    if (unit.state === "working" && mayBeUnread(session)) {
+      giveUpAfter(unit, "unread", timings.unreadIdleMs, "idle");
+      return;
+    }
     const started =
       unit.state !== "starting" ||
       !unit.startsWorking ||
@@ -206,6 +219,8 @@ export async function runPool(options: PoolOptions): Promise<PoolResult> {
       if (following.signal.aborted) return;
       if (connected) lostAt = Date.now();
       connected = false;
+      // `onInit` arms them again.
+      for (const unit of tracked) clearTimer(unit);
       if (Date.now() - lostAt >= timings.reconnectMs) {
         fatal = `Lost the daemon: ${reason}`;
         changed();

@@ -16,6 +16,7 @@ const SLOW: PoolTimings = {
   sessionMs: 60_000,
   firstTurnMs: 60_000,
   goneMs: 60_000,
+  unreadIdleMs: 60_000,
   reconnectMs: 60_000,
   retryMs: 1,
 };
@@ -38,6 +39,8 @@ function harness(
   let drop: (error: Error) => void = () => {};
   let connections = 0;
   let refuse = false;
+  /** Rows carry the status before, as the daemon's do. */
+  const last = new Map<number, SessionStatus>();
   const { launch, startsWorking = true, timings, ...rest } = options;
   const done = runPool({
     units: Array.from({ length: count }, (_, i) => ({
@@ -84,7 +87,9 @@ function harness(
       status: SessionStatus,
       extra?: Partial<StreamedSession>,
     ) => {
-      handlers?.onSession(row(i, status, extra));
+      const previousStatus = last.get(i) ?? null;
+      last.set(i, status);
+      handlers?.onSession(row(i, status, { previousStatus, ...extra }));
       await settle();
     },
     remove: async (id: string) => {
@@ -260,11 +265,41 @@ describe("runPool: failures and stopping", () => {
     await h.say(0, "working");
     await h.drop();
     expect(h.connections()).toBe(2);
-    h.init([h.row(0, "idle")]);
+    h.init([h.row(0, "idle", { previousStatus: "working" })]);
     await settle();
     expect(h.launched).toEqual([0, 1]);
     await h.say(1, "working");
     await h.done;
+  });
+
+  // A restarted daemon lists every session as idle before it has read them.
+  it("does not take a restarted daemon's first idle for the end of a turn", async () => {
+    const h = harness(2, { maxConcurrent: 1, timings: { unreadIdleMs: 40 } });
+    await settle();
+    await h.say(0, "working");
+    await h.drop();
+    h.init([h.row(0, "idle")]);
+    await settle();
+    await h.say(0, "working");
+    await Bun.sleep(60);
+    expect(h.launched).toEqual([0]);
+    // Still idle after a while: it finished while the daemon was away.
+    await h.say(0, "idle", { previousStatus: null });
+    expect(h.launched).toEqual([0]);
+    await Bun.sleep(60);
+    expect(h.launched).toEqual([0, 1]);
+    await h.say(1, "working");
+    await h.done;
+  });
+
+  it("does not give up on a session while the daemon is away", async () => {
+    const h = harness(1, { timings: { firstTurnMs: 20, reconnectMs: 60 } });
+    await settle();
+    await h.say(0, "idle");
+    await h.drop("reset", true);
+    const result = await h.done;
+    expect(result.fatal).toBe("Lost the daemon: refused");
+    expect(result.units[0].state).toBe("starting");
   });
 
   it("gives up on a daemon that stays away", async () => {

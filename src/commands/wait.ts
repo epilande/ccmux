@@ -15,7 +15,9 @@ import { Command, InvalidArgumentError } from "commander";
 import { getDaemonUrl } from "../lib/config";
 import { daemonBody, daemonError } from "../lib/daemon-json";
 import {
+  mayBeUnread,
   streamSessions,
+  UNREAD_IDLE_MS,
   type SessionStream,
   type StreamedSession,
 } from "../lib/session-stream";
@@ -24,6 +26,7 @@ import type { SessionStatus } from "../types/session";
 import { renderCandidates, resolutionEcho } from "./last";
 import type { RefResolution } from "./last";
 import { ensureDaemon } from "./shared";
+import { callerPane, daemonTmuxSocket } from "./spawn";
 
 export const SESSION_STATUSES = ["idle", "working", "waiting"] as const;
 
@@ -84,6 +87,7 @@ export interface WaitDeps {
   /** Turns the ref into a session. Called once the stream is live. */
   resolve: ResolveRef;
   removalSettleMs?: number;
+  unreadIdleMs?: number;
 }
 
 function errorText(error: unknown): string {
@@ -104,6 +108,7 @@ export async function waitForStatus(
   let resolving = false;
   let timeout: Timer | undefined;
   let removal: Timer | undefined;
+  let unread: Timer | undefined;
 
   const { promise, resolve: finish } = Promise.withResolvers<WaitOutcome>();
 
@@ -115,6 +120,10 @@ export async function waitForStatus(
       (pane === null
         ? undefined
         : [...sessions.values()].find((s) => s.tmuxPane === pane));
+    if (!session || !mayBeUnread(session)) {
+      clearTimeout(unread);
+      unread = undefined;
+    }
     if (!session) {
       removal ??= setTimeout(() => finish({ kind: "removed" }), settleMs);
       return;
@@ -124,8 +133,15 @@ export async function waitForStatus(
     // The pane can bind later than the session appears, and is what finds
     // the replacement if this row is swapped out.
     target = { id: session.id, pane: session.tmuxPane ?? pane };
-    if (statuses.includes(session.status)) {
-      finish({ kind: "reached", status: session.status });
+    if (!statuses.includes(session.status)) return;
+    const reached = { kind: "reached", status: session.status } as const;
+    if (mayBeUnread(session)) {
+      unread ??= setTimeout(
+        () => finish(reached),
+        deps.unreadIdleMs ?? UNREAD_IDLE_MS,
+      );
+    } else {
+      finish(reached);
     }
   };
 
@@ -153,7 +169,17 @@ export async function waitForStatus(
   };
 
   if (timeoutMs !== undefined) {
-    timeout = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+    timeout = setTimeout(
+      () =>
+        finish(
+          // Out of time to doubt it: a session that never had a turn would
+          // otherwise time out on every short wait.
+          unread === undefined
+            ? { kind: "timeout" }
+            : { kind: "reached", status: "idle" },
+        ),
+      timeoutMs,
+    );
   }
   deps
     .stream(
@@ -190,6 +216,7 @@ export async function waitForStatus(
   } finally {
     clearTimeout(timeout);
     clearTimeout(removal);
+    clearTimeout(unread);
     controller.abort();
   }
 }
@@ -203,7 +230,8 @@ interface ResolveResponse {
 function daemonResolver(ref: string): ResolveRef {
   return async (signal) => {
     const params = new URLSearchParams();
-    if (process.env.TMUX_PANE) params.set("callerPane", process.env.TMUX_PANE);
+    const pane = callerPane(await daemonTmuxSocket());
+    if (pane) params.set("callerPane", pane);
     const response = await fetch(
       `${getDaemonUrl()}/sessions/${encodeURIComponent(ref)}/resolve?${params}`,
       { signal },

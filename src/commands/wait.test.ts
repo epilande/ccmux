@@ -29,6 +29,7 @@ function start(
   const order: string[] = [];
   const done = waitForStatus(statuses, options.timeoutMs, {
     removalSettleMs: 20,
+    unreadIdleMs: 40,
     stream: (h, signal) => {
       order.push("subscribe");
       const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -76,9 +77,31 @@ describe("argument parsing", () => {
 
 describe("waitForStatus", () => {
   it("returns at once for a session already there, subscribing first", async () => {
-    const wait = start(["idle"], [row("idle")]);
+    const wait = start(["idle"], [row("idle", { previousStatus: "working" })]);
     expect(await wait.done).toEqual({ kind: "reached", status: "idle" });
     expect(wait.order).toEqual(["subscribe", "resolve"]);
+  });
+
+  // The daemon lists a session as idle until it has read it: just after it
+  // starts, and when a session's id is replaced.
+  it("does not believe an idle with no turn behind it at once", async () => {
+    const wait = start(["idle"], [row("idle")]);
+    await Bun.sleep(10);
+    wait.say(row("working"));
+    await Bun.sleep(50);
+    wait.remove("s1");
+    wait.say(row("idle", { id: "s2" }));
+    wait.say(row("working", { id: "s2" }));
+    expect(await Promise.race([wait.done, Bun.sleep(60)])).toBeUndefined();
+    wait.say(row("idle", { id: "s2", previousStatus: "working" }));
+    expect(await wait.done).toEqual({ kind: "reached", status: "idle" });
+  });
+
+  it("believes it after a while, or when out of time", async () => {
+    const reached = { kind: "reached", status: "idle" } as const;
+    expect(await start(["idle"], [row("idle")]).done).toEqual(reached);
+    const short = start(["idle"], [row("idle")], { timeoutMs: 10 });
+    expect(await short.done).toEqual(reached);
   });
 
   it("waits for any of several states", async () => {
