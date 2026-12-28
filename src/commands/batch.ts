@@ -101,8 +101,16 @@ function cell(text: string): string {
   return stripControlChars(text.replace(/\r?\n/g, "↵"));
 }
 
+/** Text for stderr. It can quote a branch name, which a fork's author picks. */
+function printable(text: string): string {
+  return text.split("\n").map(stripControlChars).join("\n");
+}
+
 function worktreeCell(unit: PlannedUnit): string {
-  if (unit.reuses) return `${unit.worktreeName} (exists)`;
+  // Its path, since the name a new one would get is not what it is called.
+  if (unit.reuses) {
+    return `${unit.reuses} ${unit.reusesMain ? "(exists, main checkout)" : "(exists)"}`;
+  }
   return unit.derivedName
     ? `${unit.worktreeName} (numbered if taken)`
     : unit.worktreeName;
@@ -202,6 +210,14 @@ async function launchUnit(
       };
     }
     onWorktree(data.worktree.path);
+    if (data.worktree.created === false) {
+      console.error(
+        `Reusing worktree ${data.worktree.path}` +
+          (request.base !== undefined
+            ? " (--base ignored: the worktree already existed)"
+            : ""),
+      );
+    }
     for (const warning of data.warnings ?? []) {
       console.error(`Warning: ${warning}`);
     }
@@ -316,7 +332,7 @@ export function createBatchCommand(): Command {
         },
       );
       if (!plan.ok) {
-        for (const error of plan.errors) console.error(error);
+        for (const error of plan.errors) console.error(printable(error));
         console.error("Nothing was spawned.");
         process.exit(1);
       }
@@ -364,7 +380,7 @@ export function createBatchCommand(): Command {
           console.error(
             launched.ok
               ? `${label}: spawned in ${launched.paneId}`
-              : `${label}: failed: ${launched.error}`,
+              : `${label}: failed: ${printable(launched.error)}`,
           );
         },
       });

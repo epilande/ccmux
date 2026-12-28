@@ -90,6 +90,8 @@ export interface PlannedUnit extends ExpandedUnit {
   branch: string | null;
   /** An existing checkout this unit will open instead of creating one. */
   reuses?: string;
+  /** That checkout is the main one, which only an issue or PR may open. */
+  reusesMain?: boolean;
   /** The name is a guess at a title and gets `-2`, `-3` when taken. */
   derivedName: boolean;
   /** What the agent opens with, the issue or PR lines included. */
@@ -421,7 +423,7 @@ interface Repo {
 
 type Placement = Pick<
   PlannedUnit,
-  "worktreeName" | "branch" | "reuses" | "derivedName"
+  "worktreeName" | "branch" | "reuses" | "reusesMain" | "derivedName"
 > & {
   /** Where the checkout is or will be; null when the daemon numbers it. */
   path: string | null;
@@ -452,6 +454,10 @@ async function placeUnit(
   const destination = resolveWorktreePath(repo.root, named.name, repo.layout);
   if (!destination.ok) return destination;
 
+  const reuse = (existing: { path: string } | null | undefined) =>
+    existing
+      ? { reuses: existing.path, reusesMain: existing.path === repo.root }
+      : {};
   if (pr) {
     const branch = pr.headRefName;
     const existing = repo.worktrees.find((entry) => entry.branch === branch);
@@ -462,7 +468,7 @@ async function placeUnit(
         branch,
         derivedName: false,
         path: existing?.path ?? null,
-        ...(existing ? { reuses: existing.path } : {}),
+        ...reuse(existing),
       },
     };
   }
@@ -482,7 +488,7 @@ async function placeUnit(
         branch: existing ? existing.branch : null,
         derivedName: !existing,
         path: existing?.path ?? null,
-        ...(existing ? { reuses: existing.path } : {}),
+        ...reuse(existing),
       },
     };
   }
@@ -511,7 +517,7 @@ async function placeUnit(
       branch: existing.worktree?.branch ?? named.name,
       derivedName: false,
       path: existing.worktree?.path ?? destination.path,
-      ...(existing.worktree ? { reuses: existing.worktree.path } : {}),
+      ...reuse(existing.worktree),
     },
   };
 }

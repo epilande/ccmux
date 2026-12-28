@@ -21,6 +21,7 @@ import {
   type BatchSpec,
   type PlanDeps,
 } from "./batch-plan";
+import { renderPlan } from "./batch";
 
 function spec(overrides: Partial<BatchSpec> = {}): BatchSpec {
   return {
@@ -309,6 +310,13 @@ describe("planBatch", () => {
     await git("worktree", "add", "-b", "api", join(root, "elsewhere"));
     const [unit] = await planned({ worktree: "api" });
     expect(unit.reuses).toBe(join(root, "elsewhere"));
+  });
+
+  it("says when a PR opens the main checkout", async () => {
+    await git("checkout", "-b", "head-5");
+    const units = await planned({ prs: [5] });
+    expect(units[0]).toMatchObject({ reuses: repo, reusesMain: true });
+    expect(renderPlan(units)).toContain(`${repo} (exists, main checkout)`);
   });
 
   // The daemon refuses it, after earlier units have been spawned.

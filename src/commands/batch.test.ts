@@ -97,7 +97,12 @@ function fakeDaemon() {
           success: true,
           paneId,
           command: "x",
-          worktree: { name, path: `/wt/${name}`, branch: name },
+          worktree: {
+            name,
+            path: `/wt/${name}`,
+            branch: name,
+            created: name !== "two",
+          },
         });
       }
       return new Response("Not Found", { status: 404 });
@@ -264,6 +269,9 @@ describe("ccmux batch", () => {
         "%3    working  3  claude t=two  /wt/two",
       ]);
       expect(run.stderr).toContain("[2/3] claude t=bad: failed: no room");
+      expect(run.stderr.match(/Reusing worktree .*/g)).toEqual([
+        "Reusing worktree /wt/two",
+      ]);
       expect(run.code).toBe(1);
     },
     PROCESS_TIMEOUT_MS,
