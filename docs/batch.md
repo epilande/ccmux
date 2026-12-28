@@ -64,7 +64,7 @@ The whole batch is checked before a worktree or session is created, and before t
 - an agent that is unknown, not installed, or cannot start with a prompt
 - an issue or PR that `gh` cannot find, or that is not open
 - a base ref that does not exist
-- a PR whose branch exists locally but is not set up to track it
+- a PR whose branch exists locally but is not set up to track it (a same-repo PR's branch that is already checked out is opened as it is)
 - two units that would land in one worktree
 
 The last one matters because ccmux would not refuse it later: a worktree that already exists is reopened, so the second agent would quietly join the first in the same checkout. Names are compared the way ccmux normalizes them, so `Fix A` and `fix-a` collide. A PR has one branch and an issue one worktree, so **neither can be crossed with several agents**. Give each agent its own worktree instead:
@@ -90,7 +90,7 @@ Without `--max-concurrent`, sessions are spawned one after another with no waiti
 
 ### When it returns
 
-`ccmux batch` returns once every session has **started**: it has been seen working, or it reached one of the limits above. So it is safe to `ccmux wait` for `idle` right after it, without catching a session that has not begun. Pass `--wait` to stay until none is working.
+`ccmux batch` returns once every session has **started**: it has been seen working, or it reached one of the limits above. So you can `ccmux wait` for `idle` right after it. The exception is a session the batch gave up on: it is `idle` without having begun. Pass `--wait` to stay until none is working.
 
 It never switches your tmux view. New windows are added to the session you ran it from, named after their worktrees.
 
@@ -133,9 +133,9 @@ Exit codes:
 
 `--status` takes one or more of `idle`, `working` and `waiting`, comma-separated. Without `--timeout` it waits forever. `<session-ref>` is any [session reference](handoff.md#session-references).
 
-It checks the state as it is, so a session already in one of the states returns at once. That includes a session that has only just been spawned and is `idle` because its first turn has not begun.
+It checks the state as it is, so a session already in one of the states returns at once. The exception is `idle` with no turn on record, which has to last 3 seconds, or until `--timeout` if that is shorter: a daemon that has just started shows every session that way before it has read them. A session that was only just spawned looks the same, so `idle` can also mean that its first turn has not begun.
 
-A session that is `idle` with no turn on record takes 3 seconds to be reported, because a daemon that has just started shows every session that way before it has read them.
+If the daemon starts while Claude is in a step that has written nothing for over 30 seconds, such as a long test run, that session reads as `idle` until it writes again, and `ccmux wait` and `ccmux batch --wait` report it that way.
 
 ```bash
 ccmux batch --issue 12,15 > batch.txt

@@ -3,9 +3,10 @@
  * one of the given states.
  *
  * LEVEL-triggered: it subscribes first and then reads the current state, so
- * a session already in a target state returns at once. That also means it
- * cannot tell "finished" from "has not started yet"; `ccmux batch` returns
- * only once its sessions have started, so waiting on them afterwards is safe.
+ * a session already in a target state returns at once, or after a short
+ * doubt when it is `idle` with no turn on record (see `mayBeUnread`). That
+ * also means it cannot tell "finished" from "has not started yet"; `ccmux
+ * batch` returns only once its sessions have started or been given up on.
  *
  * The exit code is the answer: 0 reached, 2 the session went away, 124
  * timeout, 1 anything that stopped it from knowing (bad ref, no daemon).
