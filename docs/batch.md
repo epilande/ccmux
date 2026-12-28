@@ -20,7 +20,7 @@ ccmux batch --var area=api,web --var try=1,2 \
   --worktree '{area}-{try}' --prompt 'Speed up the {area} tests'
 
 # See what a command would do first
-ccmux batch claude,codex --issue 12 --dry-run
+ccmux batch --issue 12,15 --dry-run
 ```
 
 ## CLI reference
@@ -64,17 +64,18 @@ The whole batch is checked before a worktree or session is created, and before t
 - an agent that is unknown, not installed, or cannot start with a prompt
 - an issue or PR that `gh` cannot find, or that is not open
 - a base ref that does not exist
+- a PR whose branch exists locally but is not set up to track it
 - two units that would land in one worktree
 
 The last one matters because ccmux would not refuse it later: a worktree that already exists is reopened, so the second agent would quietly join the first in the same checkout. Names are compared the way ccmux normalizes them, so `Fix A` and `fix-a` collide. A PR has one branch and an issue one worktree, so **neither can be crossed with several agents**. Give each agent its own worktree instead:
 
 ```bash
-ccmux batch claude,codex --var n=12 --worktree 'issue-{n}-{agent}' --prompt 'Fix issue #{n}'
+ccmux batch claude,codex --var n=12 --worktree '{agent}-{n}' --prompt 'Fix issue #{n}'
 ```
 
 A bare `--worktree` is the exception. Its name is derived from the prompt, and a derived name that is taken gets `-2`, `-3`.
 
-A worktree left over from an earlier run is reopened, as `ccmux spawn` does. `--dry-run` marks those `(exists)`.
+A worktree left over from an earlier run is reopened, as `ccmux spawn` does. `--dry-run` shows its path marked `(exists)`, and a real run prints `Reusing worktree <path>`. If an agent is still running there, the new one joins it.
 
 ### `--max-concurrent`
 
@@ -133,6 +134,8 @@ Exit codes:
 `--status` takes one or more of `idle`, `working` and `waiting`, comma-separated. Without `--timeout` it waits forever. `<session-ref>` is any [session reference](handoff.md#session-references).
 
 It checks the state as it is, so a session already in one of the states returns at once. That includes a session that has only just been spawned and is `idle` because its first turn has not begun.
+
+A session that is `idle` with no turn on record takes 3 seconds to be reported, because a daemon that has just started shows every session that way before it has read them.
 
 ```bash
 ccmux batch --issue 12,15 > batch.txt

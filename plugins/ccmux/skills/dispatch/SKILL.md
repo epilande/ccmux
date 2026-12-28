@@ -43,10 +43,12 @@ ccmux batch claude --issue 163,170 --max-concurrent 2  # one live pane per issue
 Pass `--detach` when dispatching so the user's view stays put. The new window is named after
 the worktree, else the agent, so a batch of spawns is tellable apart in tmux. `--model <name>`
 maps onto each built-in's model flag and is refused for agents without a known one.
+`batch --max-concurrent` stays running until its last session has started, which can take as long
+as the work does: run it in the background, since killing it leaves the rest unstarted.
 
 **Do not drive a spawned pane as a worker** (spawn -> `ccmux send` -> poll -> `ccmux screen`
--> parse scrollback). It is a brittle scrape loop: no completion signal, render races, and
-an answer buried in terminal chrome. For multi-turn continuity use invoke's `--session`
+-> parse scrollback). It is a brittle scrape loop: render races, and an
+answer buried in terminal chrome. For multi-turn continuity use invoke's `--session`
 (see the session-resume gotcha), or fold prior context into the next invoke.
 
 ## Mental model: two patterns, one fan-out trick
