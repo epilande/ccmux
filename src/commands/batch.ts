@@ -219,7 +219,7 @@ async function launchUnit(
       );
     }
     for (const warning of data.warnings ?? []) {
-      console.error(`Warning: ${warning}`);
+      console.error(`Warning: ${printable(warning)}`);
     }
     return { ok: true, paneId: data.paneId };
   } catch (error) {
