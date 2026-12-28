@@ -1,12 +1,12 @@
 /**
  * pi transcript reader (`~/.pi/agent/sessions/--<enc-cwd>--/<ts>_<uuidv7>.jsonl`).
- * Schema shared with omp — see `pi-family.ts` for the classifier and its
- * research notes.
+ * Schema shared with omp — see `transcript-classifiers/pi-family.ts` for the
+ * classifier and its research notes.
  */
 
+import { classifyPiFamilyLine } from "../transcript-classifiers/pi-family";
 import type { TranscriptReader } from "../transcript-read";
 import { foldJsonlTurns } from "../transcript-read";
-import { classifyPiFamilyLine } from "./pi-family";
 
 export const piTranscriptReader: TranscriptReader = {
   agentType: "pi",

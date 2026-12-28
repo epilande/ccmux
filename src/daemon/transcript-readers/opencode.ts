@@ -48,6 +48,12 @@ import type {
   TranscriptSession,
   TranscriptTurn,
 } from "../transcript-read";
+import {
+  classifyOpenCode1Message,
+  joinOpenCodeTextParts,
+  openCode2ContentParts,
+  type OpenCodePart,
+} from "../transcript-classifiers/opencode";
 import { MAX_LINE_BYTES, capText } from "../transcript-read";
 
 interface MessageRow {
@@ -60,43 +66,15 @@ interface PartRow {
   data: string;
 }
 
-interface ParsedPart {
-  type?: unknown;
-  text?: unknown;
-  reason?: unknown;
-}
-
-function parsePart(row: PartRow): ParsedPart | null {
+function parsePart(row: PartRow): OpenCodePart | null {
   try {
     const parsed = JSON.parse(row.data);
-    return parsed && typeof parsed === "object" ? (parsed as ParsedPart) : null;
+    return parsed && typeof parsed === "object"
+      ? (parsed as OpenCodePart)
+      : null;
   } catch {
     return null;
   }
-}
-
-/** Join a message's `text` parts, applying the same oversized-fragment skip
- *  the JSONL fold applies to oversized raw lines. */
-function collectText(parts: ParsedPart[]): {
-  text: string;
-  truncated: boolean;
-} {
-  let truncated = false;
-  const chunks: string[] = [];
-  for (const part of parts) {
-    if (part.type !== "text") continue;
-    if (typeof part.text !== "string" || part.text.length === 0) continue;
-    if (part.text.length > MAX_LINE_BYTES) {
-      truncated = true;
-      continue;
-    }
-    chunks.push(part.text);
-  }
-  return { text: chunks.join("\n\n"), truncated };
-}
-
-function hasStopFinish(parts: ParsedPart[]): boolean {
-  return parts.some((p) => p.type === "step-finish" && p.reason === "stop");
 }
 
 function toIso(epochMs: number): string {
@@ -283,26 +261,20 @@ function* openCodeCandidates(
       continue;
     }
     if (!data || typeof data !== "object") continue;
-    if (data.role !== "assistant" && data.role !== "user") continue;
 
     // Parts are read lazily, so a fold that stops early stops querying.
     const parts = partsStmt
       .all(message.id)
       .map(parsePart)
-      .filter((p): p is ParsedPart => p !== null);
-    // Mid-turn / aborted: not completed.
-    if (data.role === "assistant" && !hasStopFinish(parts)) continue;
-    yield { role: data.role, ...collectText(parts), time: message.time_created };
+      .filter((p): p is OpenCodePart => p !== null);
+    const meaning = classifyOpenCode1Message(data, parts);
+    if (meaning.kind === "skip") continue;
+    yield {
+      role: meaning.kind,
+      ...joinOpenCodeTextParts(parts, MAX_LINE_BYTES),
+      time: message.time_created,
+    };
   }
-}
-
-/** A 2.x step's `content[]` items, minus anything that is not an object
- *  (one malformed item must not lose the whole transcript). */
-function contentParts(content: unknown): ParsedPart[] {
-  if (!Array.isArray(content)) return [];
-  return content.filter(
-    (item): item is ParsedPart => !!item && typeof item === "object",
-  );
 }
 
 /**
@@ -330,16 +302,14 @@ function* openCode2Candidates(
     .query<
       { type: string; time_created: number; data: string },
       [string]
-    >(
-      "SELECT type, time_created, data FROM session_message WHERE session_id = ? AND type IN ('user', 'assistant', 'idle') ORDER BY seq DESC",
-    )
+    >("SELECT type, time_created, data FROM session_message WHERE session_id = ? AND type IN ('user', 'assistant', 'idle') ORDER BY seq DESC")
     .iterate(sessionId);
 
   let completed = false;
   let replyTime = 0;
-  let reply: ParsedPart[][] = [];
+  let reply: OpenCodePart[][] = [];
   let promptTime = 0;
-  let prompts: ParsedPart[] = [];
+  let prompts: OpenCodePart[] = [];
 
   /** One idle-bounded turn, with all of its user prompts kept together. */
   function* pendingTurn(): Generator<TurnCandidate> {
@@ -347,7 +317,7 @@ function* openCode2Candidates(
     const turn: TurnCandidate = {
       role: "assistant",
       // Newest step first; reversed so the text reads in order.
-      ...collectText(reply.reverse().flat()),
+      ...joinOpenCodeTextParts(reply.reverse().flat(), MAX_LINE_BYTES),
       time: replyTime,
     };
     yield turn;
@@ -356,7 +326,7 @@ function* openCode2Candidates(
     if (turn.text && prompts.length > 0) {
       yield {
         role: "user",
-        ...collectText(prompts.reverse()),
+        ...joinOpenCodeTextParts(prompts.reverse(), MAX_LINE_BYTES),
         time: promptTime,
       };
     }
@@ -387,7 +357,7 @@ function* openCode2Candidates(
     if (row.type === "idle") {
       completed = data.outcome === "succeeded";
     } else if (row.type === "assistant") {
-      reply.push(contentParts(data.content));
+      reply.push(openCode2ContentParts(data.content));
       replyTime = Math.max(replyTime, row.time_created);
     } else if (row.type === "user") {
       const text = typeof data.text === "string" ? data.text : "";
@@ -408,9 +378,10 @@ function isOpenCode2Session(db: Database, sessionId: string): boolean {
   try {
     return (
       db
-        .query<{ found: number }, [string]>(
-          "SELECT 1 AS found FROM session_v2 WHERE id = ?",
-        )
+        .query<
+          { found: number },
+          [string]
+        >("SELECT 1 AS found FROM session_v2 WHERE id = ?")
         .get(sessionId) !== null
     );
   } catch {
@@ -423,7 +394,10 @@ function isOpenCode2Session(db: Database, sessionId: string): boolean {
  */
 export async function readOpenCodeTranscript(
   dbPath: string,
-  session: Pick<TranscriptSession, "nativeSessionId" | "cwd" | "version" | "pid">,
+  session: Pick<
+    TranscriptSession,
+    "nativeSessionId" | "cwd" | "version" | "pid"
+  >,
   turns: number,
   markersDir: string = MARKERS_DIR,
 ): Promise<TranscriptResult | null> {

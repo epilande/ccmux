@@ -23,6 +23,7 @@
 import { readdir } from "fs/promises";
 import { join } from "path";
 import { GEMINI_TMP_DIR } from "../../lib/config";
+import { classifyGeminiMessage } from "../transcript-classifiers/gemini";
 import type {
   TranscriptReader,
   TranscriptResult,
@@ -95,31 +96,6 @@ async function findNewestChatFile(projectDir: string): Promise<string | null> {
   return newestPath;
 }
 
-/** User `content` is normally a native array of `{text}` blocks; the
- *  research notes describe a JSON-stringified variant, handled defensively. */
-function extractUserText(content: unknown): string {
-  let blocks: unknown = content;
-  if (typeof content === "string") {
-    try {
-      blocks = JSON.parse(content);
-    } catch {
-      return content.trim();
-    }
-  }
-  if (!Array.isArray(blocks)) return "";
-  const parts: string[] = [];
-  for (const block of blocks) {
-    if (
-      block &&
-      typeof block === "object" &&
-      typeof (block as { text?: unknown }).text === "string"
-    ) {
-      parts.push((block as { text: string }).text);
-    }
-  }
-  return parts.join("\n").trim();
-}
-
 function foldGeminiTurns(
   messages: GeminiMessage[],
   turns: number,
@@ -134,15 +110,12 @@ function foldGeminiTurns(
   let truncated = false;
 
   for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    const timestamp =
-      typeof message.timestamp === "string" ? message.timestamp : undefined;
+    const meaning = classifyGeminiMessage(messages[i]);
+    if (meaning.kind === "skip") continue; // "info" / "error" / anything else
 
-    if (message.type === "gemini") {
-      const text =
-        typeof message.content === "string" ? message.content.trim() : "";
-      if (!text) continue;
-      const capped = capText(text);
+    const timestamp = meaning.timestamp;
+    if (meaning.kind === "assistant") {
+      const capped = capText(meaning.text);
       if (capped.truncated) truncated = true;
       if (heldUser) {
         out.push(heldUser);
@@ -156,18 +129,15 @@ function foldGeminiTurns(
       assistantCount++;
       awaitingUser = true;
       if (assistantCount >= turns) break;
-    } else if (message.type === "user") {
+    } else {
       if (!awaitingUser) continue; // no accepted-but-unpaired turn to attach to
-      const text = extractUserText(message.content);
-      if (!text) continue; // blank prompt: invisible, keep awaiting
-      const capped = capText(text);
+      const capped = capText(meaning.text);
       if (capped.truncated) truncated = true;
       heldUser = timestamp
         ? { role: "user", text: capped.text, timestamp }
         : { role: "user", text: capped.text };
       awaitingUser = false;
     }
-    // else: "info" / "error" / anything else — skip
   }
 
   if (out.length === 0) return null;

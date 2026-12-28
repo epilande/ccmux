@@ -9,8 +9,9 @@
 
 import { parseLogEntries } from "./parser";
 import { parseEntries as parseCodexEntries } from "./adapters/codex/parse";
-import type { CodexEntry } from "./adapters/codex/parse";
-import type { LogEntry, TextBlock } from "../types";
+import { classifyClaudeLine } from "./transcript-classifiers/claude";
+import { classifyCodexLine } from "./transcript-classifiers/codex";
+import { roleTextsFromMeaning, type RoleText } from "./transcript-classifiers";
 
 /** Only the last N bytes of a transcript are scanned (a long-running session's
  *  rollout can be many MB; matching the whole thing per keystroke is wasteful). */
@@ -42,71 +43,28 @@ export interface SessionMatches {
   matches: TranscriptMatch[];
 }
 
-interface RoleText {
-  role: "user" | "assistant";
-  text: string;
-}
+export type { RoleText };
 
 /**
- * Extract the searchable user/assistant text from a Claude log entry. User
- * string content is a prompt; assistant `text` blocks are turn text. Tool
- * calls, tool results (array-form user turns), and thinking blocks carry no
- * conversational text and are skipped.
+ * Extract the searchable user/assistant text from a Claude log entry.
+ * Classification is shared with the transcript reader (`classifyClaudeLine`);
+ * this is the search fold over it. Tool calls, tool results, thinking
+ * blocks, slash-command markup, and injected `isMeta` entries contribute
+ * nothing.
  */
-export function claudeEntryTexts(entry: LogEntry): RoleText[] {
-  // Shape guards throughout: a JSON-valid but schema-invalid line (a user
-  // entry with no `message`, a non-array assistant `content`, etc.) must
-  // yield [] rather than throw, so one bad line can't drop a whole session's
-  // matches in `searchTranscript`. (A bare `null`/primitive line never gets
-  // here: `parseLogEntries` drops non-object lines.)
-  if (entry.type === "user") {
-    const message = entry.message;
-    const content = message?.content;
-    // Array-form user turns are tool results, not user text.
-    if (typeof content !== "string") return [];
-    return [{ role: "user", text: content }];
-  }
-  if (entry.type === "assistant") {
-    const content = entry.message?.content;
-    if (!Array.isArray(content)) return [];
-    const texts: RoleText[] = [];
-    for (const block of content) {
-      if (block && block.type === "text") {
-        const text = (block as TextBlock).text;
-        if (typeof text === "string" && text.length > 0) {
-          texts.push({ role: "assistant", text });
-        }
-      }
-      // tool_use, thinking, redacted_thinking, etc. carry no user-facing text.
-    }
-    return texts;
-  }
-  return [];
+export function claudeEntryTexts(entry: unknown): RoleText[] {
+  return roleTextsFromMeaning(classifyClaudeLine(entry));
 }
 
 /**
  * Extract the searchable user/assistant text from a Codex rollout entry.
- * `user_message` is a prompt; `agent_message` is the assistant's turn text.
- * Reasoning, token-count, and tool events are skipped.
+ * Classification is shared with the transcript reader (`classifyCodexLine`);
+ * this is the search fold over it. `task_complete` is authoritative for the
+ * turn fold and a duplicate for search, so it is skipped here. Reasoning,
+ * token-count, and tool events are skipped.
  */
-export function codexEntryTexts(entry: CodexEntry): RoleText[] {
-  if (entry.type !== "event_msg") return [];
-  const { payload } = entry;
-  // A malformed line can carry a null / non-object payload; guard before
-  // reading `payload.type` so a bad line yields [] instead of throwing.
-  if (!payload || typeof payload !== "object") return [];
-  if (payload.type === "user_message" || payload.type === "agent_message") {
-    const message = "message" in payload ? payload.message : undefined;
-    if (typeof message === "string" && message.length > 0) {
-      return [
-        {
-          role: payload.type === "user_message" ? "user" : "assistant",
-          text: message,
-        },
-      ];
-    }
-  }
-  return [];
+export function codexEntryTexts(entry: unknown): RoleText[] {
+  return roleTextsFromMeaning(classifyCodexLine(entry));
 }
 
 /**
@@ -236,7 +194,7 @@ export async function searchTranscript(
     };
 
     if (sess.agentType === "claude") {
-      const entries: LogEntry[] = parseLogEntries(content);
+      const entries = parseLogEntries(content);
       for (const entry of entries) {
         collect(claudeEntryTexts(entry), entry.timestamp);
       }
