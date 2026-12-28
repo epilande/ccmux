@@ -22,12 +22,15 @@ interface TranscriptResponse {
   source: "transcript" | "pane";
   turns: TranscriptTurn[];
   truncated: boolean;
-  resolution?: {
-    ref: string;
-    tier: string;
-    exact: boolean;
-    proximity: RefProximity | null;
-  };
+  resolution?: RefResolution;
+}
+
+/** How the daemon read a session ref. */
+export interface RefResolution {
+  ref: string;
+  tier: string;
+  exact: boolean;
+  proximity: RefProximity | null;
 }
 
 /**
@@ -35,7 +38,9 @@ interface TranscriptResponse {
  * exactly, so a surprising pick is visible without polluting stdout. Returns
  * null for exact refs, which need no explanation.
  */
-export function resolutionEcho(data: TranscriptResponse): string | null {
+export function resolutionEcho(
+  data: Pick<TranscriptResponse, "sessionId" | "resolution">,
+): string | null {
   const resolution = data.resolution;
   if (!resolution || resolution.exact) return null;
   const where = resolution.proximity

@@ -134,6 +134,8 @@ The zsh `eval` has to come after `compinit`, since the script registers itself w
 | `ccmux picker`                              | Launch TUI with options (`--preview`, `--icons <style>`)                                                                         |
 | `ccmux picker --persistent`                 | Dashboard mode (stay open after switching sessions)                                                                              |
 | `ccmux spawn [agent]`                       | Spawn a new agent session in a tmux pane                                                                                         |
+| `ccmux batch [agents]`                      | Spawn one session per agent, issue, PR or variable, each in its own worktree ([docs](docs/batch.md))                             |
+| `ccmux wait <session-ref> --status <s>`     | Wait until a session is `idle`, `working` or `waiting` (comma-separated; `--timeout <ms>`) ([docs](docs/batch.md#ccmux-wait))    |
 | `ccmux invoke [agent] "prompt"`             | Run a single agent turn and write the response to stdout ([docs](docs/invoke.md))                                                |
 | `ccmux invoke list`                         | List active and recently-finished invocations (`-j` for JSON)                                                                    |
 | `ccmux invoke cancel <id>`                  | Cancel a running invocation by id (idempotent)                                                                                   |
@@ -526,6 +528,19 @@ ccmux fetches the PR from `origin`, while `gh` resolves the number through its
 own repo selection (`gh repo set-default`, `GH_REPO`, a fork clone's upstream).
 If those name different repositories, ccmux refuses and names both rather than
 checking out a same-numbered PR from the wrong repo.
+
+### Fanning Out
+
+`ccmux batch` spawns one session per combination of agents, issues, PRs and your own variables, each in its own worktree:
+
+```bash
+ccmux batch --issue 12,15,18 --max-concurrent 2                           # One agent per issue, two working at a time
+ccmux batch claude,codex --worktree 'auth-{agent}' --prompt 'Fix auth'    # The same task on two agents
+ccmux batch --var area=api,web --worktree '{area}' --prompt 'Test {area}' # One session per value
+ccmux batch --issue 12,15 --dry-run                                       # Print the plan, create nothing
+```
+
+Everything is checked before anything is created: unknown variables, issues or PRs `gh` cannot find, and units that would share a worktree. `--max-concurrent` counts only sessions that are working, so one waiting for your answer does not hold up the rest. `ccmux wait <session-ref> --status idle,waiting` blocks until a session gets there. See [`docs/batch.md`](docs/batch.md) for the full reference.
 
 ### Moving Uncommitted Changes
 

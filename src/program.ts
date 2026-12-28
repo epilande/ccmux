@@ -17,6 +17,8 @@ import { createSetupCommand } from "./commands/setup";
 import { createDebugCommand } from "./commands/debug";
 import { createConfigCommand } from "./commands/config";
 import { createSpawnCommand } from "./commands/spawn";
+import { createBatchCommand } from "./commands/batch";
+import { createWaitCommand } from "./commands/wait";
 import { createInvokeCommand } from "./commands/invoke";
 import { createSidebarCommand } from "./commands/sidebar";
 import { createNotifyCommand } from "./commands/notify";
@@ -61,6 +63,8 @@ export function createProgram(): Command {
   program.addCommand(createDebugCommand());
   program.addCommand(createConfigCommand());
   program.addCommand(createSpawnCommand());
+  program.addCommand(createBatchCommand());
+  program.addCommand(createWaitCommand());
   program.addCommand(createInvokeCommand());
   program.addCommand(createSidebarCommand());
   program.addCommand(createNotifyCommand());

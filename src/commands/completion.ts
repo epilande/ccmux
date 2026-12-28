@@ -26,6 +26,7 @@ import { getPreferences } from "../lib/preferences";
 import { VALID_ICON_STYLES } from "../lib/icons";
 import { UNTRACKED_MODES } from "../daemon/worktree-move-changes";
 import { completableConfigKeys, configValueChoices } from "./config";
+import { SESSION_STATUSES } from "./wait";
 
 export const COMPLETION_SHELLS = ["zsh", "bash", "fish"] as const;
 export type CompletionShell = (typeof COMPLETION_SHELLS)[number];
@@ -207,6 +208,7 @@ const ARGUMENT_SOURCES: Record<string, ValueSource> = {
   from: sessionRefs({ self: true }),
   to: sessionRefs({ self: true }),
   agent: agentNames,
+  agents: agentNames,
   key: configKeys,
   "config set value": configValues,
   "invoke cancel id": invocationIds,
@@ -233,6 +235,7 @@ const OPTION_SOURCES: Record<string, ValueSource> = {
   "--split": fixed(["h", "v"]),
   "--position": fixed(["left", "right"]),
   "--format": fixed(["text"]),
+  "wait --status": fixed(SESSION_STATUSES),
 };
 
 function visibleCommands(cmd: Command): Command[] {

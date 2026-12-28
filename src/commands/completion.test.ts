@@ -184,6 +184,16 @@ describe("completeWords: dynamic values", () => {
     expect(values(await complete("handoff", "self", ""))).toContain("self");
   });
 
+  it("completes batch's agents and wait's ref and states", async () => {
+    expect(values(await complete("batch", ""))).toEqual(["claude", "codex"]);
+    expect(values(await complete("wait", ""))).toContain("self");
+    expect(values(await complete("wait", "self", "--status", ""))).toEqual([
+      "idle",
+      "working",
+      "waiting",
+    ]);
+  });
+
   it("filters session refs by prefix", async () => {
     expect(values(await complete("kill", "%3"))).toEqual(["%33", "%35"]);
   });
@@ -451,7 +461,10 @@ beforeAll(() => {
   stubs.directive = makeStub("directive", `printf ':dir\\n'`);
   stubs.glob = makeStub("glob", `printf '*\\n'`);
   // Echoes its own argv, so a test can assert what the wrapper passed along.
-  stubs.argv = makeStub("argv", `for a in "$@"; do printf 'arg=[%s]\\n' "$a"; done`);
+  stubs.argv = makeStub(
+    "argv",
+    `for a in "$@"; do printf 'arg=[%s]\\n' "$a"; done`,
+  );
 
   bashScriptPath = join(shellRoot, "ccmux.bash");
   writeFileSync(bashScriptPath, completionScript("bash"));
@@ -512,9 +525,14 @@ function bashComplete(words: string[], stub: string): string[] {
 
 /** Ask fish's own completion engine what `line` completes to. */
 function fishComplete(line: string, stub: string): string[] {
-  return runShell(FISH as string, ["-c", `complete -C ${shQuote(line)}`], stub, {
-    XDG_CONFIG_HOME: fishConfigHome,
-  });
+  return runShell(
+    FISH as string,
+    ["-c", `complete -C ${shQuote(line)}`],
+    stub,
+    {
+      XDG_CONFIG_HOME: fishConfigHome,
+    },
+  );
 }
 
 describe("completionScript: bash, executed", () => {
@@ -558,11 +576,14 @@ describe("completionScript: bash, executed", () => {
     },
   );
 
-  it.skipIf(!BASH)("does not glob a candidate that looks like a pattern", () => {
-    // What `set -f` around the read buys: the unquoted $(...) would otherwise
-    // replace a `*` candidate with the working directory's filenames.
-    expect(bashComplete([""], stubs.glob)).toEqual(["*"]);
-  });
+  it.skipIf(!BASH)(
+    "does not glob a candidate that looks like a pattern",
+    () => {
+      // What `set -f` around the read buys: the unquoted $(...) would otherwise
+      // replace a `*` candidate with the working directory's filenames.
+      expect(bashComplete([""], stubs.glob)).toEqual(["*"]);
+    },
+  );
 });
 
 describe("completionScript: fish, executed", () => {
@@ -748,9 +769,9 @@ describe("__complete: the endpoint the scripts call", () => {
     expect(
       await runComplete("__complete", "zsh", "--", "send", "%33", "--", "--h"),
     ).toBe("");
-    expect(await runComplete("__complete", "zsh", "--", "send", "%33", "--h")).toBe(
-      "--help\tdisplay help for command\n",
-    );
+    expect(
+      await runComplete("__complete", "zsh", "--", "send", "%33", "--h"),
+    ).toBe("--help\tdisplay help for command\n");
   });
 
   it("carries the daemon's sessions all the way to stdout", async () => {
@@ -772,6 +793,8 @@ describe("__complete: the endpoint the scripts call", () => {
   it("stays silent when the daemon is unreachable", async () => {
     stubFetchRejecting();
 
-    expect(await runComplete("__complete", "fish", "--", "switch", "")).toBe("");
+    expect(await runComplete("__complete", "fish", "--", "switch", "")).toBe(
+      "",
+    );
   });
 });

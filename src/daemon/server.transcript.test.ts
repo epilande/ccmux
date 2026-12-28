@@ -410,3 +410,63 @@ describe("the transcript route's ref decode", () => {
     expect(data.resolution.tier).toBe("pane");
   });
 });
+
+describe("GET /sessions/:ref/resolve", () => {
+  const ask = (internals: Internals, ref: string, query = "") =>
+    internals.handleRequest(
+      new Request(
+        `http://localhost/sessions/${encodeURIComponent(ref)}/resolve${query}`,
+      ),
+    );
+
+  it("says which session a ref names, and its state", async () => {
+    const { manager, internals } = createServer(
+      new Map([
+        ["%1", pane("%1", "work", 0)],
+        ["%2", pane("%2", "other", 0)],
+        ["%3", pane("%3", "work", 0, 1)],
+      ]),
+    );
+    manager.createSession("s1", "/tmp/s1.jsonl");
+    manager.setTmuxPane("s1", "%1");
+    manager.createSession("s2", "/tmp/s2.jsonl");
+    manager.setTmuxPane("s2", "%2");
+
+    const exact = await ask(internals, "%2");
+    expect(exact.status).toBe(200);
+    expect(await exact.json()).toEqual({
+      session: {
+        id: "s2",
+        status: "idle",
+        tmuxPane: "%2",
+        previousStatus: null,
+      },
+      resolution: { ref: "%2", tier: "pane", exact: true, proximity: null },
+    });
+    // Fuzzy, so scoped by where the caller sits.
+    const near = await ask(internals, "claude", "?callerPane=%253");
+    expect(await near.json()).toMatchObject({ session: { id: "s1" } });
+
+    const ambiguous = await ask(internals, "claude");
+    expect(ambiguous.status).toBe(409);
+    expect(await ambiguous.json()).toMatchObject({
+      candidates: [{ sessionId: "s1" }, { sessionId: "s2" }],
+    });
+    expect((await ask(internals, "nope")).status).toBe(404);
+  });
+
+  // It would never send an event, so a caller would follow it forever.
+  it("does not find a session clients cannot see", async () => {
+    const { manager, internals } = createServer();
+    const { id } = manager.createPaneTrackedSession({
+      paneId: "%1",
+      agentType: "gemini",
+      cwd: "/tmp",
+      pid: 1,
+    });
+    manager.setTmuxPane(id, "%1");
+    expect((await ask(internals, id)).status).toBe(200);
+    manager.setTmuxPane(id, null);
+    expect((await ask(internals, id)).status).toBe(404);
+  });
+});
