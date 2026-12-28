@@ -710,25 +710,31 @@ describe("buildNotificationContext: plan_approval", () => {
     ).toEqual({ body: null, reclassifyAs: "plan_approval" });
   });
 
-  it("returns a null body when a newer slash command supersedes the plan", async () => {
-    const path = await writeTranscript([
-      assistantToolUse("ExitPlanMode", { plan: PLAN_MD }),
-      userText("<command-message>review-pr</command-message>"),
-    ]);
-    expect(
-      await buildNotificationContext(
-        {
-          agentType: "claude",
-          logPath: path,
-          attentionType: "permission",
-          pendingTool: "ExitPlanMode",
-          tmuxPane: "%42",
-          lastPrompt: null,
-        },
-        { capturePane: async () => PLAN_PICKER_PANE },
-      ),
-    ).toEqual({ body: null, reclassifyAs: "plan_approval" });
-  });
+  it.each([
+    ["slash command", userText("<command-message>review-pr</command-message>")],
+    ["injected message", { ...userText("A peer wrote"), isMeta: true }],
+  ])(
+    "returns a null body when a newer %s supersedes the plan",
+    async (_kind, entry) => {
+      const path = await writeTranscript([
+        assistantToolUse("ExitPlanMode", { plan: PLAN_MD }),
+        entry,
+      ]);
+      expect(
+        await buildNotificationContext(
+          {
+            agentType: "claude",
+            logPath: path,
+            attentionType: "permission",
+            pendingTool: "ExitPlanMode",
+            tmuxPane: "%42",
+            lastPrompt: null,
+          },
+          { capturePane: async () => PLAN_PICKER_PANE },
+        ),
+      ).toEqual({ body: null, reclassifyAs: "plan_approval" });
+    },
+  );
 
   it("falls back to pane extraction when a tool_result resolution supersedes the transcript plan", async () => {
     // The plan's ExitPlanMode tool_use is still in the tail, but a NEWER

@@ -424,9 +424,10 @@ function currentExitPlanModePlan(entries: LogEntry[]): string | null {
     // A live wait has none newer than its tool_use, so meeting one first proves
     // the newest ExitPlanMode was already resolved — fail closed to the pane.
     if (entry.type === "user") {
-      // A slash command supersedes the plan too, though it has no text above.
-      // An injected message does not: it leaves a plan wait open.
-      if (classifyClaudeUserEntry(entry) === "command") return null;
+      // These start a turn too, though they have no text above. An injected
+      // message can land during a live plan wait; the pane covers that case.
+      const kind = classifyClaudeUserEntry(entry);
+      if (kind === "command" || kind === "injected") return null;
       const content = entry.message?.content;
       if (
         Array.isArray(content) &&
