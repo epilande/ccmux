@@ -426,6 +426,24 @@ export const Preview: Component<PreviewProps> = (props) => {
     ),
   );
 
+  // Re-capture once when the selected session's status changes (e.g. working ->
+  // waiting), so an unfocused preview shows the agent's question instead of the
+  // old screen. It stays a single snapshot otherwise. A selection change is
+  // already captured by the effect above, so only a change on the same pane
+  // counts here.
+  createEffect(
+    on(
+      () => [props.session?.tmuxPane, props.session?.status] as const,
+      ([pane, status], prev) => {
+        // No previous value on the first run: mount is captured by the effect above.
+        if (!pane || !prev) return;
+        const [prevPane, prevStatus] = prev;
+        if (pane !== prevPane || status === prevStatus) return;
+        void refreshPane();
+      },
+    ),
+  );
+
   // Background refresh while focused (catches external output). Polls at
   // 500ms while the pane is changing, doubling up to 2s while it is quiet
   // so a silent pane costs 30 captures/min instead of 120.

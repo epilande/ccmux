@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createSignal, type JSX } from "solid-js";
+import { createStore } from "solid-js/store";
 import { testRender } from "@opentui/solid";
 import {
   RGBA,
@@ -658,6 +659,44 @@ describe("Preview pane capture", () => {
     const frame = await pollFrame(5);
     expect(frame).toContain("AFTER_FILL");
     expect(frame).not.toContain("BEFORE_FILL");
+  });
+
+  it("re-captures when the selected session's status changes, even when unfocused", async () => {
+    // Issue #329: when a working agent stops to ask something, the row turns
+    // "waiting" but the unfocused preview kept the old "Working" screen. The
+    // session is a store here, like the TUI's, so its status changes in place.
+    let content = "WORKING_SCREEN";
+    let calls = 0;
+    captureImpl = async () => {
+      calls++;
+      return content;
+    };
+    const [session, setSession] = createStore(
+      mockEnrichedSession({ tmuxPane: "%1", status: "working" }),
+    );
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick: () => 0 }}>
+          <Preview session={session} width={40} focused={false} />
+        </TickContext.Provider>
+      ),
+      { width: 100, height: 15 },
+    );
+    await setup.renderOnce();
+    expect(await pollFrame()).toContain("WORKING_SCREEN");
+    const callsAfterMount = calls;
+
+    content = "AGENT_QUESTION";
+    // Another field changes: still a single snapshot.
+    setSession("updatedAt", new Date());
+    expect(await pollFrame(5)).toContain("WORKING_SCREEN");
+    expect(calls).toBe(callsAfterMount);
+
+    setSession("status", "waiting");
+    const frame = await pollFrame(5);
+    expect(frame).toContain("AGENT_QUESTION");
+    expect(frame).not.toContain("WORKING_SCREEN");
+    expect(calls).toBe(callsAfterMount + 1);
   });
 
   it("renders the failure state when a capture throws (dead pane)", async () => {
