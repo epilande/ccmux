@@ -310,14 +310,14 @@ function cascadeInputs(
  * `correctAmbiguousPermissionMarker` to relabel against. A `permission` rule
  * match is deliberately dropped —
  * Claude's permission rule matches plain narrative text ("requires approval")
- * that lingers in scrollback for the whole next turn after a keyboard
+ * that can stay on screen for the whole next turn after a keyboard
  * approval (no hook fires on approval, so the marker stays
  * `waiting_permission`), and as an `upgradeOnly` waiting source it would lift
  * a fresher log-derived `working` back to `waiting/permission`, re-arming a
  * spent notification's Approve button against a now-working pane. The
- * picker's `matchAll` of two interactive-widget strings does not survive as
- * scrollback, so the pane is consulted only to detect the live picker, never
- * to re-assert a permission wait. The marker gate means the capture runs
+ * capture is the visible screen only, so a spent picker in scrollback cannot
+ * match: the pane is consulted only to detect the live picker, never to
+ * re-assert a permission wait. The marker gate means the capture runs
  * only while the agent's marker sits at a permission prompt; every other
  * reconcile stays capture-free.
  */
@@ -356,12 +356,12 @@ async function applyPermissionPaneEvidence(
     now - marker.timestamp >= STALE_PERMISSION_GRACE_MS;
   if (!disambiguates && !downgrades) return;
 
-  const content = await capture(session.tmuxPane, 50);
+  const content = await capture(session.tmuxPane, 0);
   if (content === null) return;
 
   if (disambiguates) {
     // `matchTerminalRule` is first-match-wins over all rules, so a permission
-    // phrase in the window (residual scrollback, or prose — Claude's own
+    // phrase in the window (residual output, or prose — Claude's own
     // release-notes banner literally contains "permission rules") would SHADOW
     // the question rule exactly when this correction is needed. Filter the
     // rules, not the result, so the picker stays detectable regardless of what

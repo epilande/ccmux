@@ -2696,6 +2696,29 @@ describe("reconcileAll", () => {
       expect(session.attentionType).toBe("permission");
     });
 
+    it("clears when an old question picker is only in scrollback", async () => {
+      const oldPicker =
+        "  5. Type something.\nEnter to select · Esc to cancel\n";
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "waiting",
+        attentionType: "permission",
+        lastActivityAt: new Date(Date.now() - 5_000).toISOString(),
+        tmuxPane: "%1",
+      });
+      mockCapturePane = async (_paneId, lines = 50) =>
+        lines > 0 ? oldPicker + IDLE_COMPOSER : IDLE_COMPOSER;
+      const deps = makeDeps(sessionManager, {
+        agents: [claudeAgent],
+        hookManager: {
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
+    });
+
     it("keeps waiting inside the grace window, where a composer is a half-drawn prompt", async () => {
       const session = await run(IDLE_COMPOSER, permissionMarker(1_000));
       expect(session.status).toBe("waiting");
