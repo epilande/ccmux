@@ -1268,8 +1268,10 @@ Invoke-related fields (`invokeMode`, `errorRules`, `readyPattern`) are documente
 
 Each `terminalRules` entry must define exactly one matcher:
 
-- `matchAny`: matches when any string is present in the last 30 lines (case-insensitive)
-- `matchAll`: matches only when every string is present in the last 30 lines (case-insensitive)
+- `matchAny`: matches when any string is present in the last 30 lines on screen (case-insensitive)
+- `matchAll`: matches only when every string is present in the last 30 lines on screen (case-insensitive)
+
+Only the visible screen is checked, never scrollback, so a prompt that has scrolled away stops matching.
 
 Rules are evaluated top-to-bottom, and the first match wins. This lets you express broad "working" prompts and more specific multi-line waiting prompts without detector-specific logic.
 

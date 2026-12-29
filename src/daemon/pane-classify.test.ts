@@ -486,6 +486,21 @@ describe("detectPaneState", () => {
   });
 });
 
+describe("detectPaneState: scrollback", () => {
+  it("does not read a plan path that has scrolled off screen as a live wait", async () => {
+    const history = "/home/me/.claude/plans/old-plan.md\n";
+    const screen = "❯ \n";
+    const capture = spyOn(paneIo, "tryCapturePane").mockImplementation(
+      async (_paneId, lines = 50) => (lines > 0 ? history + screen : screen),
+    );
+    try {
+      expect((await detectPaneState("%1"))?.state).toBe("active");
+    } finally {
+      capture.mockRestore();
+    }
+  });
+});
+
 describe("detectPaneState: unreadable pane", () => {
   it("returns no verdict when tmux cannot capture the pane", async () => {
     const capture = spyOn(paneIo, "tryCapturePane").mockResolvedValue(null);

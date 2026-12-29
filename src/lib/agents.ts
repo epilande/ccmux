@@ -318,7 +318,7 @@ export interface AgentDef {
    * `applyResponseItem`). That leaves a window where the freshest truth is a
    * log-derived `working` while the marker still claims a wait — and the
    * terminal source is `upgradeOnly`, which `evaluateCascade` applies with NO
-   * freshness comparison. Any leftover approval-widget text in the 50-line
+   * freshness comparison. Any leftover approval-widget text in the
    * pane capture (or a `terminalRuleCache` entry taken during the wait and
    * replayed after it) would then re-pin `waiting` every tick.
    *

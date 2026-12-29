@@ -1882,6 +1882,108 @@ describe("reconcileAll", () => {
     });
   });
 
+  describe("terminal rules read the visible screen, not scrollback", () => {
+    const gemini = BUILTIN_AGENTS.find((a) => a.name === "gemini")!;
+
+    /** Tail of Gemini's approval picker, captured from gemini-cli 0.74.1. */
+    const PROMPT = [
+      "│ Allow execution of [Shell]?",
+      "│ ● 1. Allow once",
+      "│   2. Allow for this session",
+      "│   3. No, suggest changes (esc)",
+    ];
+    const IDLE = ["✦ Ready.", "", " >   Type your message or @path/to/file"];
+    /** An earlier second than any capture, so the second tick is a cache hit. */
+    const QUIET = 12345;
+
+    interface FakeScreen {
+      history: string[];
+      screen: string[];
+    }
+    let screens: Record<string, FakeScreen>;
+    let captures: string[];
+
+    beforeEach(() => {
+      clearTerminalRuleCache();
+      screens = {};
+      captures = [];
+      // tmux's own contract: the whole screen, plus `lines` of scrollback.
+      mockCapturePane = async (paneId, lines = 50) => {
+        captures.push(paneId);
+        const { history, screen } = screens[paneId];
+        const above = lines > 0 ? history.slice(-lines) : [];
+        return [...above, ...screen].join("\n");
+      };
+    });
+
+    function geminiRow(paneId: string, status: "idle" | "waiting"): string {
+      return makeSession(sessionManager, {
+        agentType: "gemini",
+        trackingMode: "pane",
+        tmuxPane: paneId,
+        status,
+        attentionType: status === "waiting" ? "permission" : null,
+      });
+    }
+
+    async function tick(paneIds: string[], windowActivity: number) {
+      await reconcileAll(
+        makeDeps(sessionManager, { agents: [gemini] }),
+        makeSnapshot({
+          panes: paneIds.map((paneId) =>
+            fakePane({ paneId, tty: `tty${paneId}`, windowActivity }),
+          ),
+        }),
+      );
+    }
+
+    it("leaves waiting when the prompt survives only in scrollback, and stays out while quiet", async () => {
+      const id = geminiRow("%2", "waiting");
+      screens["%2"] = { history: PROMPT, screen: IDLE };
+
+      await tick(["%2"], QUIET);
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
+      expect(sessionManager.getSession(id)!.attentionType).toBeNull();
+
+      await tick(["%2"], QUIET);
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
+      expect(captures).toEqual(["%2"]);
+    });
+
+    it("keeps a prompt that is still on screen waiting on a quiet pane, for one capture", async () => {
+      const id = geminiRow("%2", "idle");
+      screens["%2"] = { history: IDLE, screen: PROMPT };
+
+      for (let i = 0; i < 4; i++) {
+        await tick(["%2"], QUIET);
+        expect(sessionManager.getSession(id)!.status).toBe("waiting");
+        expect(sessionManager.getSession(id)!.attentionType).toBe("permission");
+      }
+      expect(captures).toEqual(["%2"]);
+    });
+
+    it("settles each pane of a shared window on its own screen", async () => {
+      // One window_activity covers both panes, so either one's output
+      // re-arms the other. Neither may take the other's state.
+      const spent = geminiRow("%2", "waiting");
+      const live = geminiRow("%3", "idle");
+      screens["%2"] = { history: PROMPT, screen: IDLE };
+      screens["%3"] = { history: [], screen: PROMPT };
+
+      for (const windowActivity of [QUIET, QUIET, QUIET + 1, QUIET + 1]) {
+        await tick(["%2", "%3"], windowActivity);
+        expect(sessionManager.getSession(spent)!.status).toBe("idle");
+        expect(sessionManager.getSession(live)!.status).toBe("waiting");
+      }
+
+      // The live prompt is answered; its neighbor stays put.
+      screens["%3"] = { history: PROMPT, screen: IDLE };
+      await tick(["%2", "%3"], QUIET + 2);
+      expect(sessionManager.getSession(spent)!.status).toBe("idle");
+      expect(sessionManager.getSession(live)!.status).toBe("idle");
+    });
+  });
+
   describe("suspect permission upgrade: fresh-capture discriminator (codex)", () => {
     // `dropsStalePermissionTerminalUpgrade` cannot tell a spent prompt from a
     // live one on its own: its five conditions also all hold in the
@@ -2592,6 +2694,29 @@ describe("reconcileAll", () => {
       const session = await run(LIVE_PROMPT, permissionMarker(30 * 60_000));
       expect(session.status).toBe("waiting");
       expect(session.attentionType).toBe("permission");
+    });
+
+    it("clears when an old question picker is only in scrollback", async () => {
+      const oldPicker =
+        "  5. Type something.\nEnter to select · Esc to cancel\n";
+      const id = makeSession(sessionManager, {
+        trackingMode: "native",
+        status: "waiting",
+        attentionType: "permission",
+        lastActivityAt: new Date(Date.now() - 5_000).toISOString(),
+        tmuxPane: "%1",
+      });
+      mockCapturePane = async (_paneId, lines = 50) =>
+        lines > 0 ? oldPicker + IDLE_COMPOSER : IDLE_COMPOSER;
+      const deps = makeDeps(sessionManager, {
+        agents: [claudeAgent],
+        hookManager: {
+          getMarkerForSession: fixedMarker(permissionMarker(5 * 60_000)),
+          getMarkersByAgentAndPid: () => [],
+        },
+      });
+      await reconcileOne(deps, sessionManager.getSession(id)!, new Map());
+      expect(sessionManager.getSession(id)!.status).toBe("idle");
     });
 
     it("keeps waiting inside the grace window, where a composer is a half-drawn prompt", async () => {

@@ -431,6 +431,8 @@ export async function detectPaneState(
     }
   }
 
-  const content = await tryCapturePane(paneId, 20);
+  // The visible screen only: a plan path or an answered prompt that scrolled
+  // off would otherwise read as a live wait for as long as it stays in history.
+  const content = await tryCapturePane(paneId, 0);
   return content === null ? null : classifyPaneContent(content);
 }

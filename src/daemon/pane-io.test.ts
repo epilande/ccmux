@@ -175,6 +175,16 @@ describe("tryCapturePane", () => {
     }
   });
 
+  it("starts at the top of the visible screen when asked for no scrollback", async () => {
+    const { argv, restore } = withTmux({ out: "❯ \n" });
+    try {
+      await tryCapturePane("%4", 0);
+      expect(argv[0]).toContain("-S0");
+    } finally {
+      restore();
+    }
+  });
+
   it("returns an empty string, not null, when tmux succeeds with no output", async () => {
     const { restore } = withTmux({ out: "" });
     try {

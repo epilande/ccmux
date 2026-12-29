@@ -45,8 +45,8 @@ export function matchTerminalRule(
   // prompts with significant vertical padding (the prompt text sits 25+
   // lines above the bottom of the pane), which would otherwise push the
   // discriminator outside the last-30-line inspection window. Trimming
-  // doesn't reach further back into history because capturePane already
-  // caps the input at 50 lines via `-S-50`.
+  // pulls in whatever sits above, so a caller that wants the live screen
+  // must not hand over scrollback (see `captureTerminalRule`).
   const trimmed = stripped.replace(/\n+$/, "");
   const lastLines = trimmed.split("\n").slice(-30).join("\n").toLowerCase();
 
