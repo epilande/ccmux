@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createSignal, type JSX } from "solid-js";
+import { createStore } from "solid-js/store";
 import { testRender } from "@opentui/solid";
 import {
   RGBA,
@@ -39,9 +40,8 @@ mock.module("../utils/tmux", () => ({
   notifyActivePane: () => {},
 }));
 
-const { Preview, metadataSegments, trimTrailingBlankLines } = await import(
-  "./Preview",
-);
+const { Preview, metadataSegments, trimTrailingBlankLines } =
+  await import("./Preview");
 const { LostPreview } = await import("./PreviewFrame");
 const { setDaemonSocketPath } = await import("../utils/server-guard");
 // After the mock too: store imports utils/tmux, and since Bun 1.5 mocking it
@@ -785,6 +785,122 @@ function mockBackgroundSession(
 // captured Claude/Codex pane renders white, which is invisible on a light
 // theme. Same bug class as #141/#142. captureCharFrame() is text-only, so
 // the colour is asserted via captureSpans().
+describe("Preview refresh on a status change (issue #329)", () => {
+  // A store edited in place, as the app does it. A new session object per
+  // update would re-run the selection capture and hide what is under test.
+  async function mountStore(
+    statusCaptureDelays = [40, 120],
+    fields: Partial<EnrichedSession> = {},
+  ) {
+    const [state, setState] = createStore({
+      session: mockEnrichedSession({
+        tmuxPane: "%1",
+        status: "working",
+        ...fields,
+      }),
+    });
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick: () => 0 }}>
+          <Preview
+            session={state.session}
+            width={40}
+            statusCaptureDelays={statusCaptureDelays}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 100, height: 15 },
+    );
+    await wait(150); // past the selection debounce
+    return (next: Partial<EnrichedSession>) => setState("session", next);
+  }
+
+  async function wait(ms: number): Promise<string> {
+    await new Promise((r) => setTimeout(r, ms));
+    await setup.renderOnce();
+    return setup.captureCharFrame();
+  }
+
+  it("shows the new screen when the status changes, unfocused", async () => {
+    let screen = "WORKING_SCREEN";
+    captureImpl = async () => screen;
+    const update = await mountStore([]);
+    expect(await wait(0)).toContain("WORKING_SCREEN");
+
+    screen = "QUESTION_SCREEN";
+    update({ status: "waiting" });
+    const frame = await wait(20);
+    expect(frame).toContain("QUESTION_SCREEN");
+    expect(frame).not.toContain("WORKING_SCREEN");
+  });
+
+  it("shows a question drawn after the status change, then stops", async () => {
+    let screen = "WORKING_SCREEN";
+    let calls = 0;
+    captureImpl = async () => {
+      calls++;
+      return screen;
+    };
+    const update = await mountStore();
+    calls = 0;
+
+    update({ status: "waiting" });
+    expect(await wait(10)).toContain("WORKING_SCREEN");
+    screen = "QUESTION_SCREEN";
+    expect(await wait(200)).toContain("QUESTION_SCREEN");
+    expect(calls).toBe(3); // at once, then one per delay
+    await wait(200);
+    expect(calls).toBe(3);
+  });
+
+  it("drops an older capture that finishes after a newer one", async () => {
+    const pending: ((text: string) => void)[] = [];
+    captureImpl = () => new Promise((resolve) => pending.push(resolve));
+    const update = await mountStore([]);
+    update({ status: "waiting" });
+    expect(pending).toHaveLength(2);
+
+    pending[1]!("QUESTION_SCREEN");
+    expect(await wait(5)).toContain("QUESTION_SCREEN");
+    pending[0]!("WORKING_SCREEN");
+    const frame = await wait(5);
+    expect(frame).toContain("QUESTION_SCREEN");
+    expect(frame).not.toContain("WORKING_SCREEN");
+  });
+
+  it("does not capture on updates that leave the status alone", async () => {
+    let calls = 0;
+    captureImpl = async () => {
+      calls++;
+      return "WORKING_SCREEN";
+    };
+    const update = await mountStore();
+    expect(calls).toBe(1);
+
+    update({
+      updatedAt: new Date("2024-01-15T12:00:05Z"),
+      summary: "New summary",
+    });
+    update({ status: "working", lastPrompt: "Another prompt" });
+    await wait(200);
+    expect(calls).toBe(1);
+  });
+
+  it("leaves a move to a row with another status to the selection capture", async () => {
+    const panes: string[] = [];
+    captureImpl = async (pane) => {
+      panes.push(pane);
+      return "SCREEN";
+    };
+    const update = await mountStore();
+    update({ status: "waiting" });
+    // Moving on also cancels the follow-ups still due for the old row.
+    update({ tmuxPane: "%2", status: "idle" });
+    await wait(250);
+    expect(panes).toEqual(["%1", "%1", "%2"]);
+  });
+});
+
 describe("Preview pane content color", () => {
   function paneSpanFg(
     frame: CapturedFrame,
