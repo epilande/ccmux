@@ -7,6 +7,9 @@ import { tmuxArgv } from "../lib/tmux-exec";
  * live server. Callers that turn a capture into STATE need this distinction,
  * because classifying a failed read as an empty screen manufactures evidence
  * (an empty capture reads as an agent with nothing in flight).
+ *
+ * `lines` is how much scrollback to read ABOVE the visible screen, which is
+ * always captured whole. Pass 0 for the screen alone.
  */
 export async function tryCapturePane(
   paneId: string,
@@ -17,7 +20,7 @@ export async function tryCapturePane(
   const captureStartNs = DaemonPerf.paneCaptureStart();
   try {
     const proc = Bun.spawn(
-      tmuxArgv("capture-pane", "-t", paneId, "-p", `-S-${lines}`),
+      tmuxArgv("capture-pane", "-t", paneId, "-p", `-S${-lines}`),
       {
         stdout: "pipe",
         stderr: "pipe",

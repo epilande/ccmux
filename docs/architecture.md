@@ -12,7 +12,7 @@ The daemon merges three signals to derive per-session state, in order of trust:
 | :---------------- | :----------------------------------------------------------------------- | :------------------------------------------------- |
 | Hook markers      | `~/.config/ccmux/session-pids/*.json` (written by hook scripts / plugin) | High. Agent-emitted lifecycle events.              |
 | JSONL log entries | tailed log files, fed into the status machine                            | High. Exact tool calls, results.                   |
-| Terminal patterns | regex over last 30 lines of `tmux capture-pane`                          | Low. Pattern-based, can miss scrolled-off prompts. |
+| Terminal patterns | text match on the last 30 lines of the visible screen, never scrollback  | Low. Pattern-based, can miss scrolled-off prompts. |
 
 ## Status detection cascade
 

@@ -993,7 +993,12 @@ async function reconcilePaneTrackedClaudeSession(
  * For the common case of one full-screen agent per window the gate is
  * exact. For multi-pane windows, any pane's activity also re-arms
  * neighbors' captures — over-capturing, not under-capturing, so still
- * safe.
+ * safe. The cached match is per session, so a neighbor's output never
+ * changes what this pane is held to.
+ *
+ * Only the visible screen is matched (see `captureTerminalRule`), which is
+ * what makes the stamp a fair key: `tmux clear-history` drops scrollback
+ * without advancing it, so a match found there would outlive its text.
  *
  * `windowActivity === null` (tmux didn't report a timestamp) always
  * misses — falling back to per-tick capture is the safe behavior for
@@ -1138,6 +1143,14 @@ async function reconcilePaneTrackedAgentSession(
  * gated path above and the suspect-permission recapture beside it, so both
  * feed the cache identically.
  *
+ * Captures the visible screen with NO scrollback. A screen with under 30
+ * lines on it (any 2x2 split) leaves room in the detector's window, and
+ * scrollback would fill it with text nothing is asking any more: a shell's answered
+ * `[Y/n]`, or the prompt of an agent that died and was restarted. That pinned
+ * a real Codex and Gemini at `waiting` over a clean composer, for as long as
+ * the pane stayed quiet. A live prompt does not need the scrollback: agents
+ * redraw it to fit the pane, checked down to 5 rows on Gemini and 8 on Codex.
+ *
  * Null when tmux could not capture the pane, and nothing is cached then. A
  * failed read folded to "" would match no rule, and that cached miss would be
  * replayed for as long as a quiet pane's windowActivity stays put.
@@ -1148,7 +1161,7 @@ async function captureTerminalRule(
   pane: TmuxPane,
 ): Promise<{ ruleMatch: ReturnType<typeof matchTerminalRule> } | null> {
   const capturedAtMs = Date.now();
-  const content = await tryCapturePane(session.tmuxPane!, 50);
+  const content = await tryCapturePane(session.tmuxPane!, 0);
   if (content === null) return null;
   const ruleMatch = matchTerminalRule(content, agent);
   if (pane.windowActivity !== null) {
@@ -1337,7 +1350,7 @@ function ownsOpenCodeMarker(
  * comparison (`cascade-evaluator.ts`), by design — a pane prompt has no
  * trustworthy timestamp of its own, and the whole point of the upgrade arm is
  * that a wait on screen beats a baseline that predates it. But the terminal
- * source is built from a 50-line capture that may be leftover prompt text, or
+ * source is built from a screen capture that may be leftover prompt text, or
  * from a `terminalRuleCache` entry taken DURING the wait and replayed after
  * it, so "matched" is not the same as "still true". Once Codex's rules match
  * the modern approval widget again (issue #103), every tick after an approval
