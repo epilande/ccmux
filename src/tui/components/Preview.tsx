@@ -241,6 +241,13 @@ const CROSS_SERVER = Symbol("ccmux.preview.cross-server");
 const SELECTION_CAPTURE_DEBOUNCE_MS = 80;
 
 /**
+ * Follow-up captures (ms) after a status change, on top of the immediate one.
+ * The status can arrive before the agent draws its question, and nothing
+ * announces the drawing, so look again a fixed number of times (issue #329).
+ */
+const STATUS_CAPTURE_DELAYS_MS = [500, 2000];
+
+/**
  * The preview header's metadata row, as colored segments in reading order:
  * `project:branch (worktree) · PR #206 ✓ · 2 agents · version · target · age`.
  *
@@ -317,6 +324,8 @@ interface PreviewProps {
    * tests can observe the backoff without multi-second waits.
    */
   pollDelays?: { min: number; max: number };
+  /** Overrides `STATUS_CAPTURE_DELAYS_MS`, so tests need not wait it out. */
+  statusCaptureDelays?: number[];
 }
 
 /**
@@ -344,6 +353,10 @@ export const Preview: Component<PreviewProps> = (props) => {
     | typeof CAPTURE_FAILED
     | typeof CROSS_SERVER
     | null = null;
+  // Captures can overlap and finish out of order, so each takes a number and
+  // one older than what is already painted is dropped.
+  let captureSeq = 0;
+  let paintedSeq = 0;
 
   // Fold one capture outcome into the dedupe state: repaint (and report
   // "changed" to the poll loop) only on a transition, whether between two
@@ -375,13 +388,15 @@ export const Preview: Component<PreviewProps> = (props) => {
       if (props.session?.tmuxPane !== tmuxPane) return false;
       return applyCapture(CROSS_SERVER, "Pane is on a different tmux server");
     }
+    const seq = ++captureSeq;
     // capturePane throws on a dead pane; fold to null so the stale-resolve guard
     // handles both. null is unambiguous: a live but empty pane resolves to "".
     const paneContent = await capturePane(tmuxPane, 30).catch(() => null);
     // Drop a stale resolve: the selection moved panes while we awaited. Applying
     // it would paint under the new row and corrupt `lastCaptured`. Mirrors the
     // BackgroundPeek logPath guard above.
-    if (props.session?.tmuxPane !== tmuxPane) return false;
+    if (props.session?.tmuxPane !== tmuxPane || seq < paintedSeq) return false;
+    paintedSeq = seq;
     if (paneContent === null) {
       return applyCapture(CAPTURE_FAILED, "Failed to capture pane");
     }
@@ -415,7 +430,7 @@ export const Preview: Component<PreviewProps> = (props) => {
   // composer), so the user sees the outcome without focusing the preview.
   // `on(..., {defer})` tracks only the key: mount and selection changes are
   // already captured by the effects above, and an unfocused preview stays a
-  // single snapshot otherwise.
+  // still picture outside this and the status refresh below.
   createEffect(
     on(
       () => props.refreshKey,
@@ -424,6 +439,22 @@ export const Preview: Component<PreviewProps> = (props) => {
       },
       { defer: true },
     ),
+  );
+
+  // Re-capture when the selected session's status changes, so the question is
+  // on screen when the row says waiting. Memos, so other session updates never
+  // get here; a pane change is left to the selection effect, and cancels the
+  // old row's follow-ups.
+  const pane = createMemo(() => props.session?.tmuxPane);
+  const status = createMemo(() => props.session?.status);
+  createEffect(
+    on([pane, status], ([tmuxPane], prev) => {
+      if (!tmuxPane || prev?.[0] !== tmuxPane) return;
+      void refreshPane();
+      const delays = props.statusCaptureDelays ?? STATUS_CAPTURE_DELAYS_MS;
+      const timers = delays.map((ms) => setTimeout(refreshPane, ms));
+      onCleanup(() => timers.forEach(clearTimeout));
+    }),
   );
 
   // Background refresh while focused (catches external output). Polls at
