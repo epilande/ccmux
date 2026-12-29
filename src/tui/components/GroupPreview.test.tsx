@@ -65,6 +65,19 @@ describe("GroupPreview", () => {
     expect(frame).toContain("(4 sessions)");
   });
 
+  it("uses the singular for a group with one session", async () => {
+    const frame = await renderGroupPreview(
+      {
+        label: "ccmux",
+        count: 1,
+        statusSummary: { ...emptySummary(), idle: 1 },
+      },
+      [],
+    );
+    expect(frame).toContain("(1 session)");
+    expect(frame).not.toContain("(1 sessions)");
+  });
+
   it("shows working count when > 0", async () => {
     const frame = await renderGroupPreview(
       {

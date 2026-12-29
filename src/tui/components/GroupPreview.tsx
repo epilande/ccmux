@@ -287,6 +287,10 @@ export function repositoryLines(facts: WireRepoFacts | undefined): string[] {
   return lines;
 }
 
+function sessionCount(count: number): string {
+  return `${count} ${count === 1 ? "session" : "sessions"}`;
+}
+
 /** One checkout of the repo, from its inventory, with the sessions in it. */
 export interface InventoryEntry {
   name: string;
@@ -454,7 +458,9 @@ export const GroupPreview: Component<GroupPreviewProps> = (props) => {
           <Text fg={theme.text}>
             <b>{props.header.label}</b>
           </Text>
-          <Text fg={theme.subtext}>({props.header.count} sessions)</Text>
+          <Text fg={theme.subtext}>
+            ({sessionCount(props.header.count)})
+          </Text>
         </box>
         <Show when={sources()}>
           {(line: () => string) => (
