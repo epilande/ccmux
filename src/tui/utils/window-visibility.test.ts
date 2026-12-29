@@ -164,6 +164,32 @@ describe("createWindowVisibility", () => {
     dispose();
   });
 
+  it("polls at its own rate while hidden, to notice coming back", async () => {
+    let dispose = () => {};
+    let active = false;
+    let calls = 0;
+    const { visible } = createRoot((d) => {
+      dispose = d;
+      return createWindowVisibility({
+        fetch: async () => {
+          calls++;
+          return state({ windowActive: active });
+        },
+        pollMs: 60_000,
+        hiddenPollMs: 15,
+      });
+    });
+    await settle(10);
+    expect(visible()).toBe(false);
+    active = true;
+    await settle(40);
+    expect(visible()).toBe(true);
+    calls = 0;
+    await settle(40);
+    expect(calls).toBe(0);
+    dispose();
+  });
+
   it("stops fetching after dispose", async () => {
     let dispose = () => {};
     let calls = 0;

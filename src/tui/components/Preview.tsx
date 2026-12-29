@@ -216,9 +216,9 @@ const BackgroundPeek: Component<{
  * failed-capture state. A symbol can never equal a captured string, so a
  * recovery to any real content (even content identical to what rendered
  * before the failure) always repaints, while consecutive failures dedupe
- * the same way identical successful captures do: the focused poll loop
+ * the same way identical successful captures do: the poll loop
  * backs off to its max delay instead of re-spawning `tmux capture-pane`
- * against a dead pane every 500ms until the daemon's liveness sweep
+ * against a dead pane at its fastest rate until the daemon's liveness sweep
  * unbinds the row (issue #114).
  */
 const CAPTURE_FAILED = Symbol("ccmux.preview.capture-failed");
@@ -227,7 +227,7 @@ const CAPTURE_FAILED = Symbol("ccmux.preview.capture-failed");
  * Sentinel for the cross-server refusal state: the daemon's pane `%N` belongs
  * to a different tmux server, so capturing it here would render some OTHER
  * pane's content (issue #113). Dedupes through `applyCapture` like the failed
- * state, so the focused poll loop still backs off while refused.
+ * state, so the poll loop still backs off while refused.
  */
 const CROSS_SERVER = Symbol("ccmux.preview.cross-server");
 
@@ -241,11 +241,13 @@ const CROSS_SERVER = Symbol("ccmux.preview.cross-server");
 const SELECTION_CAPTURE_DEBOUNCE_MS = 80;
 
 /**
- * Follow-up captures (ms) after a status change, on top of the immediate one.
- * The status can arrive before the agent draws its question, and nothing
- * announces the drawing, so look again a fixed number of times (issue #329).
+ * Poll bounds (ms): `min` while the pane is changing, doubling up to `max`
+ * while it is quiet. Unfocused is slower because it runs for as long as the
+ * picker is open, and every change it finds repaints the preview, which is
+ * what costs over SSH.
  */
-const STATUS_CAPTURE_DELAYS_MS = [500, 2000];
+const FOCUSED_POLL_MS = { min: 500, max: 2000 };
+const UNFOCUSED_POLL_MS = { min: 1000, max: 5000 };
 
 /**
  * The preview header's metadata row, as colored segments in reading order:
@@ -320,12 +322,14 @@ interface PreviewProps {
   refreshKey?: number;
   searchQuery?: string;
   /**
-   * Focused-poll backoff bounds in ms (defaults 500/2000). Injectable so
-   * tests can observe the backoff without multi-second waits.
+   * False while the picker's window is off screen, which pauses the unfocused
+   * poll. Absent means on screen.
    */
+  visible?: boolean;
+  /** Overrides `FOCUSED_POLL_MS`, so tests need not wait it out. */
   pollDelays?: { min: number; max: number };
-  /** Overrides `STATUS_CAPTURE_DELAYS_MS`, so tests need not wait it out. */
-  statusCaptureDelays?: number[];
+  /** Overrides `UNFOCUSED_POLL_MS`, likewise. */
+  unfocusedPollDelays?: { min: number; max: number };
 }
 
 /**
@@ -347,7 +351,7 @@ export const Preview: Component<PreviewProps> = (props) => {
   let textRef: TextRenderable | undefined;
   // Raw capture from the last refresh (or a sentinel while the pane is
   // unreadable or refused); lets refreshPane skip the ANSI re-parse (and the
-  // focused-poll loop back off) when the pane is silent or stays in one state.
+  // poll loop back off) when the pane is silent or stays in one state.
   let lastCaptured:
     | string
     | typeof CAPTURE_FAILED
@@ -425,61 +429,60 @@ export const Preview: Component<PreviewProps> = (props) => {
     onCleanup(() => clearTimeout(timer));
   });
 
-  // Forced re-capture: the parent bumps refreshKey when it knows the pane
-  // just changed underneath us (e.g. review notes delivered to the agent's
-  // composer), so the user sees the outcome without focusing the preview.
-  // `on(..., {defer})` tracks only the key: mount and selection changes are
-  // already captured by the effects above, and an unfocused preview stays a
-  // still picture outside this and the status refresh below.
-  createEffect(
-    on(
-      () => props.refreshKey,
-      () => {
-        if (props.session?.tmuxPane) refreshPane();
-      },
-      { defer: true },
-    ),
-  );
-
-  // Re-capture when the selected session's status changes, so the question is
-  // on screen when the row says waiting. Memos, so other session updates never
-  // get here; a pane change is left to the selection effect, and cancels the
-  // old row's follow-ups.
   const pane = createMemo(() => props.session?.tmuxPane);
   const status = createMemo(() => props.session?.status);
-  createEffect(
-    on([pane, status], ([tmuxPane], prev) => {
-      if (!tmuxPane || prev?.[0] !== tmuxPane) return;
-      void refreshPane();
-      const delays = props.statusCaptureDelays ?? STATUS_CAPTURE_DELAYS_MS;
-      const timers = delays.map((ms) => setTimeout(refreshPane, ms));
-      onCleanup(() => timers.forEach(clearTimeout));
-    }),
-  );
 
-  // Background refresh while focused (catches external output). Polls at
-  // 500ms while the pane is changing, doubling up to 2s while it is quiet
-  // so a silent pane costs 30 captures/min instead of 120.
+  // Keeps the capture current: polls at the fast bound while the pane is
+  // changing and doubles up to the slow one while it is quiet. Keyed on the
+  // `pane` memo, so other session updates never restart it.
+  const paused = createMemo(() => !props.focused && props.visible === false);
+  let captureNow: (() => void) | undefined;
+  let resuming = false;
   createEffect(() => {
-    if (!props.focused || !props.session?.tmuxPane) return;
+    const bounds = props.focused
+      ? (props.pollDelays ?? FOCUSED_POLL_MS)
+      : (props.unfocusedPollDelays ?? UNFOCUSED_POLL_MS);
+    if (!pane()) return;
+    if (paused()) {
+      resuming = true;
+      return;
+    }
 
-    const MIN_DELAY = props.pollDelays?.min ?? 500;
-    const MAX_DELAY = props.pollDelays?.max ?? 2000;
-    let delay = MIN_DELAY;
-    let disposed = false;
+    let delay = bounds.min;
+    // Bumped by every tick and by cleanup, so a tick that was overtaken while
+    // its capture was in flight does not arm a second chain of timers.
+    let current = 0;
     let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
+    const tick = async (reset = false) => {
+      const mine = ++current;
       const changed = await refreshPane();
-      if (disposed) return;
-      delay = changed ? MIN_DELAY : Math.min(delay * 2, MAX_DELAY);
+      if (mine !== current) return;
+      delay = changed || reset ? bounds.min : Math.min(delay * 2, bounds.max);
       timer = setTimeout(tick, delay);
     };
-    timer = setTimeout(tick, delay);
-    onCleanup(() => {
-      disposed = true;
+    timer = setTimeout(tick, resuming ? 0 : delay);
+    resuming = false;
+    captureNow = () => {
       clearTimeout(timer);
+      void tick(true);
+    };
+    onCleanup(() => {
+      current++;
+      clearTimeout(timer);
+      captureNow = undefined;
     });
   });
+
+  // Capture at once, and poll fast again, when something says the pane just
+  // changed: its status did, or the parent bumped `refreshKey` (a key or
+  // review notes were sent to it). The agent often draws a beat after either,
+  // which is what the fast poll that follows is for. A move to another pane is
+  // left to the selection effect.
+  createEffect(
+    on([pane, status, () => props.refreshKey], ([tmuxPane], prev) => {
+      if (tmuxPane && prev?.[0] === tmuxPane) captureNow?.();
+    }),
+  );
 
   // Bypass reconciler's string conversion by setting content directly on ref
   createEffect(() => {
