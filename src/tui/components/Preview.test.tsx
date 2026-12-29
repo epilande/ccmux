@@ -626,9 +626,8 @@ describe("Preview pane capture", () => {
   });
 
   it("re-captures on a refreshKey bump even when unfocused", async () => {
-    // An unfocused preview is a single snapshot: it must NOT pick up pane
-    // changes on its own, but a refreshKey bump (e.g. after review notes are
-    // delivered to the agent's composer) forces one re-capture.
+    // A refreshKey bump (e.g. after review notes are delivered to the agent's
+    // composer) must not wait for the next poll, a second away here.
     let content = "BEFORE_FILL";
     captureImpl = async () => content;
     const [refreshKey, setRefreshKey] = createSignal(0);
@@ -651,7 +650,7 @@ describe("Preview pane capture", () => {
     expect(await pollFrame(15)).toContain("BEFORE_FILL");
 
     content = "AFTER_FILL";
-    // Unfocused and un-bumped: the stale snapshot stays.
+    // Un-bumped, the next poll is not due yet.
     expect(await pollFrame(5)).toContain("BEFORE_FILL");
 
     setRefreshKey(1);
@@ -785,19 +784,15 @@ function mockBackgroundSession(
 // captured Claude/Codex pane renders white, which is invisible on a light
 // theme. Same bug class as #141/#142. captureCharFrame() is text-only, so
 // the colour is asserted via captureSpans().
-describe("Preview refresh on a status change (issue #329)", () => {
+describe("Preview unfocused poll", () => {
+  const SLOW = { min: 5_000, max: 5_000 };
+
   // A store edited in place, as the app does it. A new session object per
   // update would re-run the selection capture and hide what is under test.
-  async function mountStore(
-    statusCaptureDelays = [40, 120],
-    fields: Partial<EnrichedSession> = {},
-  ) {
+  async function mountStore(unfocusedPollDelays: { min: number; max: number }) {
     const [state, setState] = createStore({
-      session: mockEnrichedSession({
-        tmuxPane: "%1",
-        status: "working",
-        ...fields,
-      }),
+      session: mockEnrichedSession({ tmuxPane: "%1", status: "working" }),
+      visible: true,
     });
     setup = await testRender(
       () => (
@@ -805,14 +800,18 @@ describe("Preview refresh on a status change (issue #329)", () => {
           <Preview
             session={state.session}
             width={40}
-            statusCaptureDelays={statusCaptureDelays}
+            visible={state.visible}
+            unfocusedPollDelays={unfocusedPollDelays}
           />
         </TickContext.Provider>
       ),
       { width: 100, height: 15 },
     );
     await wait(150); // past the selection debounce
-    return (next: Partial<EnrichedSession>) => setState("session", next);
+    return {
+      update: (next: Partial<EnrichedSession>) => setState("session", next),
+      setVisible: (visible: boolean) => setState("visible", visible),
+    };
   }
 
   async function wait(ms: number): Promise<string> {
@@ -821,42 +820,86 @@ describe("Preview refresh on a status change (issue #329)", () => {
     return setup.captureCharFrame();
   }
 
-  it("shows the new screen when the status changes, unfocused", async () => {
-    let screen = "WORKING_SCREEN";
-    captureImpl = async () => screen;
-    const update = await mountStore([]);
-    expect(await wait(0)).toContain("WORKING_SCREEN");
+  /** Counts captures; `screen` is what the next one returns. */
+  function fakePane(screen: string) {
+    const pane = { screen, calls: 0 };
+    captureImpl = async () => {
+      pane.calls++;
+      return pane.screen;
+    };
+    return pane;
+  }
 
-    screen = "QUESTION_SCREEN";
-    update({ status: "waiting" });
-    const frame = await wait(20);
-    expect(frame).toContain("QUESTION_SCREEN");
-    expect(frame).not.toContain("WORKING_SCREEN");
+  it("follows a pane that changes with no status change or keypress", async () => {
+    const pane = fakePane("FIRST_SCREEN");
+    await mountStore({ min: 20, max: 40 });
+    expect(await wait(0)).toContain("FIRST_SCREEN");
+    // A second question while the row still says waiting looks like this.
+    pane.screen = "SECOND_SCREEN";
+    expect(await wait(150)).toContain("SECOND_SCREEN");
+    pane.screen = "THIRD_SCREEN";
+    expect(await wait(150)).toContain("THIRD_SCREEN");
   });
 
-  it("shows a question drawn after the status change, then stops", async () => {
-    let screen = "WORKING_SCREEN";
+  it("backs off while the pane is quiet and speeds up when it changes", async () => {
+    const pane = fakePane("QUIET");
+    await mountStore({ min: 20, max: 200 });
+    await wait(400); // 20, 40, 80, 160, 200: at the slow bound by now
+    pane.calls = 0;
+    await wait(500);
+    expect(pane.calls).toBeGreaterThanOrEqual(1);
+    expect(pane.calls).toBeLessThanOrEqual(4); // ~25 at the fast bound
+
+    let n = 0;
+    captureImpl = async () => `BUSY_${n++}`;
+    await wait(500);
+    expect(n).toBeGreaterThan(8); // ~2 at the slow bound
+  });
+
+  it("captures at once when the status changes", async () => {
+    const pane = fakePane("WORKING_SCREEN");
+    const { update } = await mountStore(SLOW);
+    pane.screen = "QUESTION_SCREEN";
+    update({ status: "waiting" });
+    expect(await wait(20)).toContain("QUESTION_SCREEN");
+  });
+
+  it("polls fast again after a status change, for a question drawn late", async () => {
+    const pane = fakePane("WORKING_SCREEN");
+    const { update } = await mountStore({ min: 100, max: 5_000 });
+    await wait(900); // 100, 200, 400, then a poll 800ms out and one at 1.6s
+    pane.calls = 0;
+    update({ status: "waiting" });
+    expect(await wait(20)).toContain("WORKING_SCREEN");
+    pane.screen = "QUESTION_SCREEN";
+    expect(await wait(150)).toContain("QUESTION_SCREEN");
+    expect(pane.calls).toBe(2);
+  });
+
+  it("keeps one chain of polls when a status change overtakes a capture", async () => {
     let calls = 0;
     captureImpl = async () => {
       calls++;
-      return screen;
+      await new Promise((r) => setTimeout(r, 30));
+      return "SCREEN";
     };
-    const update = await mountStore();
+    const { update } = await mountStore({ min: 50, max: 50 });
+    // Each lands with a capture still in flight.
+    for (const status of ["waiting", "working", "waiting", "working"] as const) {
+      update({ status });
+      await wait(5);
+    }
+    await wait(100);
     calls = 0;
-
-    update({ status: "waiting" });
-    expect(await wait(10)).toContain("WORKING_SCREEN");
-    screen = "QUESTION_SCREEN";
-    expect(await wait(200)).toContain("QUESTION_SCREEN");
-    expect(calls).toBe(3); // at once, then one per delay
-    await wait(200);
-    expect(calls).toBe(3);
+    await wait(400);
+    expect(calls).toBeLessThanOrEqual(6); // one chain is ~5, a second doubles it
+    expect(calls).toBeGreaterThanOrEqual(2);
   });
 
   it("drops an older capture that finishes after a newer one", async () => {
     const pending: ((text: string) => void)[] = [];
     captureImpl = () => new Promise((resolve) => pending.push(resolve));
-    const update = await mountStore([]);
+    const { update } = await mountStore(SLOW);
     update({ status: "waiting" });
     expect(pending).toHaveLength(2);
 
@@ -868,22 +911,16 @@ describe("Preview refresh on a status change (issue #329)", () => {
     expect(frame).not.toContain("WORKING_SCREEN");
   });
 
-  it("does not capture on updates that leave the status alone", async () => {
-    let calls = 0;
-    captureImpl = async () => {
-      calls++;
-      return "WORKING_SCREEN";
-    };
-    const update = await mountStore();
-    expect(calls).toBe(1);
-
-    update({
-      updatedAt: new Date("2024-01-15T12:00:05Z"),
-      summary: "New summary",
-    });
-    update({ status: "working", lastPrompt: "Another prompt" });
-    await wait(200);
-    expect(calls).toBe(1);
+  it("neither captures nor restarts the poll on other session updates", async () => {
+    const pane = fakePane("SCREEN");
+    const { update } = await mountStore({ min: 300, max: 300 });
+    expect(pane.calls).toBe(1);
+    // Closer together than the poll, so a restart per update would starve it.
+    for (let i = 0; i < 5; i++) {
+      update({ summary: `Summary ${i}`, status: "working" });
+      await wait(50);
+    }
+    expect(pane.calls).toBe(2);
   });
 
   it("leaves a move to a row with another status to the selection capture", async () => {
@@ -892,12 +929,36 @@ describe("Preview refresh on a status change (issue #329)", () => {
       panes.push(pane);
       return "SCREEN";
     };
-    const update = await mountStore();
+    const { update } = await mountStore(SLOW);
     update({ status: "waiting" });
-    // Moving on also cancels the follow-ups still due for the old row.
     update({ tmuxPane: "%2", status: "idle" });
-    await wait(250);
+    await wait(150);
     expect(panes).toEqual(["%1", "%1", "%2"]);
+  });
+
+  it("stops while hidden and captures at once when back on screen", async () => {
+    const pane = fakePane("BEFORE");
+    const { update, setVisible } = await mountStore({ min: 20, max: 20 });
+    setVisible(false);
+    await wait(30);
+    pane.calls = 0;
+    pane.screen = "AFTER";
+    update({ status: "waiting" });
+    await wait(150);
+    expect(pane.calls).toBe(0);
+
+    setVisible(true);
+    expect(await wait(20)).toContain("AFTER");
+  });
+
+  it("stops when the preview is closed", async () => {
+    const pane = fakePane("SCREEN");
+    await mountStore({ min: 20, max: 20 });
+    setup.renderer.destroy();
+    await new Promise((r) => setTimeout(r, 30));
+    pane.calls = 0;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(pane.calls).toBe(0);
   });
 });
 

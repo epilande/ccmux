@@ -106,13 +106,17 @@ const resolveLaunchPaneSpy = mock(async (): Promise<string | null> => "%7");
 // (e.g. parseLaunchPane) still see the real implementation. mock.module
 // is process-wide and persistent across files in Bun.
 const realTmux = await import("./utils/tmux");
+let captureCount = 0;
 
 mock.module("./utils/tmux", () => ({
   ...realTmux,
   switchToPane: switchToPaneSpy,
   switchToSession: switchToSessionSpy,
   sendKeys: sendKeysSpy,
-  capturePane: async () => "",
+  capturePane: async () => {
+    captureCount++;
+    return "";
+  },
   flashPane: flashPaneSpy,
   flashPaneDetached: flashPaneDetachedSpy,
   isPaneInCurrentWindow: isPaneInCurrentWindowSpy,
@@ -178,6 +182,7 @@ mock.module("./utils/review", () => ({
 // lets through, so a future resize-based test cannot reach the spawn.
 const realWindowState = await import("./utils/tmux-window-state");
 let mockWindowActive = true;
+let mockPickerViewed = true;
 
 mock.module("./utils/tmux-window-state", () => ({
   ...realWindowState,
@@ -185,6 +190,11 @@ mock.module("./utils/tmux-window-state", () => ({
     windowWidth: 1,
     windowActive: mockWindowActive,
     sessionAttached: true,
+  }),
+  fetchOwnWindowViewed: async () => ({
+    windowWidth: null,
+    windowActive: mockPickerViewed,
+    sessionAttached: null,
   }),
 }));
 
@@ -272,6 +282,7 @@ beforeEach(() => {
   uiStateWrites.length = 0;
   uiStateGate = null;
   mockWindowActive = true;
+  mockPickerViewed = true;
   hunkAvailable = true;
   runHunkReviewSpy.mockClear();
   runHunkReviewSpy.mockImplementation(async () => ({ ok: true, notes: [] }));
@@ -13645,5 +13656,27 @@ describe("App upgrade notice", () => {
     await setup.mockMouse.click(20, 0);
     expect(await settle()).toBe(shown);
     expect(switchToPaneSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("a picker window nobody is viewing", () => {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("stops polling the preview until its window is viewed again", async () => {
+    mockPickerViewed = false;
+    await renderApp(120, 20, { groupBy: "none", initialPreview: true });
+    sseCallbacks!.onInit(
+      [mockEnrichedSession({ id: "s1", tmuxPane: "%10" })],
+      "%10",
+    );
+    await wait(200); // past the capture made on selection
+    captureCount = 0;
+    await wait(1100); // past the first unfocused poll
+    expect(captureCount).toBe(0);
+
+    mockPickerViewed = true;
+    setup.renderer.emit("focus");
+    await wait(350); // the visibility debounce
+    expect(captureCount).toBe(1);
   });
 });

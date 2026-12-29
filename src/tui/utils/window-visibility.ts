@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, type Accessor } from "solid-js";
+import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
 import { trackInterval, untrackInterval } from "./perf";
 import { fetchWindowState, type WindowState } from "./tmux-window-state";
 
@@ -41,13 +41,16 @@ export interface WindowVisibilityOptions {
   fetch?: () => Promise<WindowState>;
   debounceMs?: number;
   pollMs?: number;
+  /** Poll interval while hidden, for a caller no event tells it is back. */
+  hiddenPollMs?: number;
 }
 
 /**
  * Tracks whether this TUI process's tmux window is on screen, so background
  * instances can skip work whose only product is pixels nobody sees.
  *
- * Sidebar-only: the picker is always the thing the user is looking at.
+ * The sidebar gates all its drawing on this; the picker only its preview poll,
+ * with `fetchOwnWindowViewed` as the fetch, since it can run in a popup.
  */
 export function createWindowVisibility(
   options: WindowVisibilityOptions = {},
@@ -55,6 +58,7 @@ export function createWindowVisibility(
   const fetch = options.fetch ?? fetchWindowState;
   const debounceMs = options.debounceMs ?? VISIBILITY_DEBOUNCE_MS;
   const pollMs = options.pollMs ?? VISIBILITY_POLL_MS;
+  const hiddenPollMs = options.hiddenPollMs ?? pollMs;
 
   // Start visible: the first check is asynchronous, and a sidebar that boots
   // frozen in the window the user just toggled would look broken.
@@ -84,12 +88,14 @@ export function createWindowVisibility(
   };
 
   check();
-  const pollId = trackInterval(check, pollMs);
+  createEffect(() => {
+    const pollId = trackInterval(check, visible() ? pollMs : hiddenPollMs);
+    onCleanup(() => untrackInterval(pollId));
+  });
 
   onCleanup(() => {
     disposed = true;
     if (debounce) clearTimeout(debounce);
-    untrackInterval(pollId);
   });
 
   return { visible, refresh };

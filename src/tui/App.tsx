@@ -164,6 +164,7 @@ import {
   WIDTH_SETTLE_MS,
 } from "./utils/sidebar-width";
 import { createWindowVisibility } from "./utils/window-visibility";
+import { fetchOwnWindowViewed } from "./utils/tmux-window-state";
 import { createFlashScheduler } from "./utils/pane-flash";
 import { createIdleGcScheduler } from "./utils/idle-gc";
 import { setSpinnerPaused } from "./utils/useStatusIcon";
@@ -636,13 +637,10 @@ export function App(props: AppProps) {
       );
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       // Re-capture the preview so the delivered prompt is visible in the
-      // agent's pane; an unfocused preview never polls, so without this the
-      // only feedback would be the transient toast. Bump twice: the paste has
-      // landed when /send resolves, but the agent's TUI paints it a beat
-      // later, so an immediate-only capture usually still shows the empty
-      // composer (observed live with Claude Code).
+      // agent's pane now rather than at the next slow poll. The agent's TUI
+      // paints the paste a beat after /send resolves (observed live with
+      // Claude Code); the fast poll the bump restarts picks that up.
       setPreviewRefreshKey((key) => key + 1);
-      setTimeout(() => setPreviewRefreshKey((key) => key + 1), 500);
       if (mode === "fill") {
         store.actions.showToast(
           `Prompt filled in ${agent}'s composer, press Enter to jump`,
@@ -3962,7 +3960,8 @@ export function App(props: AppProps) {
   // process, so every pane/window switch (an `active_pane` event) now pays N
   // debounced spawns — bounded by how fast a human switches panes — in
   // exchange for eliminating continuous redraws in every background window.
-  // The picker is never gated: it is by definition what the user is looking at.
+  // The picker is not gated here, since it is usually what the user is looking
+  // at; only its preview poll is (`previewVisibility` below).
   //
   // Four signals drive a re-check, and it takes all four to cover every way a
   // window goes on or off screen: SSE `active_pane` events (the common case,
@@ -3973,6 +3972,28 @@ export function App(props: AppProps) {
   // the primitive (catches an attach/detach that changed no dimension).
   const visibility = props.sidebar ? createWindowVisibility() : null;
   const isVisible = (): boolean => visibility?.visible() ?? true;
+
+  // Picker only: a persistent picker can sit in a window nobody is viewing,
+  // where polling the previewed pane is wasted. Exists only while there is a
+  // preview to pause. Going hidden is usually announced by `active_pane`, but
+  // coming back is not (the daemon suppresses the picker's own pane), so while
+  // hidden it asks at the poll's own slowest rate; terminal focus events, where
+  // tmux has `focus-events` on, make both immediate.
+  const previewVisibility = createMemo(() =>
+    !props.sidebar && store.state.showPreview && view() === "sessions"
+      ? createWindowVisibility({
+          fetch: fetchOwnWindowViewed,
+          hiddenPollMs: 5000,
+        })
+      : null,
+  );
+  const recheckPreviewVisibility = () => previewVisibility()?.refresh();
+  renderer.on("focus", recheckPreviewVisibility);
+  renderer.on("blur", recheckPreviewVisibility);
+  onCleanup(() => {
+    renderer.off("focus", recheckPreviewVisibility);
+    renderer.off("blur", recheckPreviewVisibility);
+  });
 
   let sseClient: SSEClient | null = null;
   /**
@@ -4118,6 +4139,7 @@ export function App(props: AppProps) {
         // also every moment a sidebar can become visible or hidden. Debounced
         // inside the primitive.
         visibility?.refresh();
+        recheckPreviewVisibility();
       },
       onSidebarState: (
         selectedSessionId,
@@ -4420,6 +4442,7 @@ export function App(props: AppProps) {
     // Only the hidden gate needs healing: a sidebar already believed visible
     // would spend a `tmux display-message` per keystroke to re-confirm it.
     if (visibility && !visibility.visible()) visibility.refresh();
+    if (previewVisibility()?.visible() === false) recheckPreviewVisibility();
 
     const key = event.name;
     const armedZ = pendingZ;
@@ -5255,6 +5278,7 @@ export function App(props: AppProps) {
                       store.previewFocus().kind === "scroll"
                     }
                     refreshKey={previewRefreshKey()}
+                    visible={previewVisibility()?.visible()}
                     searchQuery={
                       store.state.searchMode
                         ? store.state.searchQuery
