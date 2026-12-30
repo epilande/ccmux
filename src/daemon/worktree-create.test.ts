@@ -605,6 +605,10 @@ describe("createWorktree", () => {
     const source = `import { createWorktree } from ${JSON.stringify(join(import.meta.dir, "worktree-create.ts"))};
       console.log(JSON.stringify(await createWorktree(${JSON.stringify(repo)}, {name:"home-task"}, {layout:{path:"~/worktrees/{repo}/{name}"}})));`;
     const child = Bun.spawn([process.execPath, "-e", source], {
+      // Outside the checkout, so bun skips our bunfig preload. That preload
+      // pulls in Babel, and Bun keeps its transpile cache under HOME: with a
+      // fresh one it recompiled ~140 files here, once for over 5s on CI.
+      cwd: root,
       env: { ...process.env, HOME: home },
       stdout: "pipe",
       stderr: "pipe",
