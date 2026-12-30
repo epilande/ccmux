@@ -46,6 +46,9 @@ jobs:
           # The guard orders versions against every tag.
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
+        with:
+          # Pinned in every job, so a stable ships from the Bun its rc was tested on.
+          bun-version: "1.5.0"
       - id: guard
         run: bun --no-install --config=/dev/null scripts/release-guard.ts
 
@@ -65,6 +68,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
       # Runner workspace only, so the binary reports the version under test.
       - name: Apply the dry run's version
         if: needs.guard.outputs.dry_run == 'true'
@@ -404,6 +409,8 @@ jobs:
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
 
       # Building and notarizing take minutes, and the other branch may have
       # released meanwhile, so decide and rank again on the tags as they are now.
@@ -474,6 +481,8 @@ jobs:
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
 
       # Reports "skip" here, since the release job pushed this version's tag.
       # Only the ranking is used: the stable formula follows the highest stable,
