@@ -721,6 +721,73 @@ describe("the empty state", () => {
     });
   });
 
+  describe("with repos in github.exclude", () => {
+    /** One entry per name: `bad*` failing, `local*` remote-less, the rest
+     *  excluded. */
+    const state = (names: string[], width?: number) => {
+      const errors = names.map((name) => ({
+        repoRoot: `/${name}`,
+        repoName: name,
+        ...(name.startsWith("bad")
+          ? { error: "gh: rate limited" }
+          : name.startsWith("local")
+            ? { error: "no git remotes found", noRemote: true as const }
+            : { error: "Excluded by github.exclude", excluded: true as const }),
+      }));
+      const repos = buildSourceRepos({
+        prs: { repos: [], errors },
+        prError: null,
+        issues: { repos: [], errors },
+        issueError: null,
+        worktrees: { repos: [] },
+        home: null,
+      });
+      return { repos, empty: emptyStateText(repos, "", null, width) };
+    };
+
+    it("is its own section state, not a failure", () => {
+      const [repo] = state(["gitlab-api"]).repos;
+      expect(repo?.prSection).toEqual({ kind: "excluded" });
+      expect(repo?.issueSection).toEqual({ kind: "excluded" });
+      expect(sectionText("PRs", { kind: "excluded" }, "")).toBe(
+        "PRs none: excluded by github.exclude",
+      );
+    });
+
+    it("names the only repo, on two lines where one is too long", () => {
+      expect(state(["gitlab-api"]).empty).toEqual({
+        text: "gitlab-api is excluded by github.exclude",
+        fg: theme.subtext,
+      });
+      expect(state(["gitlab-api"], 30).empty.text).toBe(
+        "gitlab-api\nis excluded by github.exclude",
+      );
+    });
+
+    it("says so once for several", () => {
+      expect(state(["one", "two"]).empty.text).toBe(
+        "All excluded by github.exclude",
+      );
+    });
+
+    it("still names a real failure, whichever is listed first", () => {
+      for (const names of [
+        ["gitlab-api", "bad"],
+        ["bad", "gitlab-api"],
+      ])
+        expect(state(names).empty).toEqual({
+          text: "Unavailable: gh: rate limited",
+          fg: theme.red,
+        });
+    });
+
+    it("is plain emptiness beside a repo with no remote", () => {
+      expect(state(["gitlab-api", "local"]).empty.text).toBe(
+        "Nothing open here",
+      );
+    });
+  });
+
   it("says there is no repository when nothing answered at all", () => {
     const repos = buildSourceRepos({
       prs: { repos: [], errors: [] },

@@ -10,6 +10,7 @@ import {
   badgeText,
   branchPRs,
   createRepoFacts,
+  factsCount,
   mergeRepoFacts,
   suppliedKeys,
 } from "./repo-facts";
@@ -258,6 +259,42 @@ describe("mergeRepoFacts", () => {
     );
     expect(mergeRepoFacts([local], [warm("/repo")])[0]).toEqual(warm("/repo"));
     expect(mergeRepoFacts([warm("/repo")], [local])[0]?.counts).toBeUndefined();
+  });
+  it("drops a repo's counts and badges the moment it is excluded, with no stale mark", () => {
+    const excluded: WireRepoFacts = {
+      ...bare("/repo"),
+      worktrees: warm("/repo").worktrees,
+      excluded: { value: true, updatedAt: 9, stale: false },
+    };
+    // The daemon sends `excluded` in place of counts and branch PRs. Read as
+    // a cold restart, that would carry both over, stale, for good.
+    const [merged] = mergeRepoFacts([warm("/repo")], [excluded]);
+    expect(merged).toBe(excluded);
+    expect(merged?.counts).toBeUndefined();
+    expect(merged?.branchPRs).toBeUndefined();
+    // Even inside a restart hold that names every old fact.
+    const held = new Set(suppliedKeys([warm("/repo")]));
+    expect(mergeRepoFacts([warm("/repo")], [excluded], held)[0]).toBe(excluded);
+    expect(factsCount([excluded], "start")).toBeUndefined();
+    expect(factsCount([excluded, warm("/other")], "start")).toBe(
+      factsCount([warm("/other")], "start"),
+    );
+  });
+  it("carries an exclusion through a restart, and replaces it once the repo is let back in", () => {
+    const excluded: WireRepoFacts = {
+      ...bare("/repo"),
+      excluded: { value: true, updatedAt: 1, stale: false },
+    };
+    const held = new Set(suppliedKeys([excluded]));
+    expect(
+      mergeRepoFacts([excluded], [bare("/repo")], held)[0]?.excluded?.stale,
+    ).toBe(false);
+    expect(mergeRepoFacts([excluded], [bare("/repo")])[0]?.excluded?.stale).toBe(
+      true,
+    );
+    expect(mergeRepoFacts([excluded], [warm("/repo")])[0]).toEqual(
+      warm("/repo"),
+    );
   });
   it("leaves a repo the fresh answer no longer lists out", () => {
     expect(

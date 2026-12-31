@@ -190,6 +190,9 @@ export interface IssueListError {
    *  It stays in `errors` because a client older than the field shows the
    *  `error`. Absent from an older daemon. */
   noRemote?: true;
+  /** This repo is in `github.exclude`, so `gh` was not asked: settled like
+   *  `noRemote`, and in `errors` for the same reason. */
+  excluded?: true;
 }
 
 /** Body of `GET /issues`. */

@@ -26,6 +26,7 @@ import {
   DEFAULT_WORKTREE_PATH,
   isWorktreePathTemplate,
 } from "../lib/worktree-layout";
+import { GITHUB_EXCLUDE_SHAPE, isGithubExclude } from "../lib/github-exclude";
 import { VALID_ICON_STYLES, type IconStyle } from "../lib/icons";
 import { BUILTIN_THEME_NAMES, DEFAULT_THEME_NAME } from "../tui/themes";
 import { resolveThemeVerbose } from "../tui/theme";
@@ -201,6 +202,7 @@ export function completableConfigKeys(): string[] {
   return [
     ...Object.keys(KNOWN_KEYS),
     "ageFade.after",
+    "github.exclude",
     "headerFacts.pr",
     "sidebar.width",
     "sidebar.position",
@@ -342,7 +344,7 @@ export function createConfigCommand(): Command {
         if (!spec) {
           console.error(`Unknown key: ${key}`);
           console.error(
-            `Valid keys: ${Object.keys(KNOWN_KEYS).join(", ")}, columns.<row>.<side>, breakpoints.<name>, ageFade.after, sidebar.<key>, notifications.<key>, statusBar.<key>, worktree.path`,
+            `Valid keys: ${Object.keys(KNOWN_KEYS).join(", ")}, columns.<row>.<side>, breakpoints.<name>, ageFade.after, github.exclude, sidebar.<key>, notifications.<key>, statusBar.<key>, worktree.path`,
           );
           process.exit(1);
         }
@@ -364,6 +366,25 @@ export function createConfigCommand(): Command {
         }
         await setPreferencesOrExit({ headerFacts: { pr: value === "true" } });
         console.log(`${key} = ${value}`);
+        return;
+      }
+      if (key === "github.exclude") {
+        let exclude: unknown;
+        try {
+          exclude = JSON.parse(value);
+        } catch {
+          exclude = undefined;
+        }
+        if (!isGithubExclude(exclude)) {
+          console.error(`Invalid value for ${key}: ${value}`);
+          console.error(
+            `  Must be ${GITHUB_EXCLUDE_SHAPE} (e.g. '["~/work/gitlab-*"]')`,
+          );
+          process.exit(1);
+        }
+        const prefs = await getPreferences();
+        await setPreferencesOrExit({ github: { ...prefs.github, exclude } });
+        console.log(`${key} = ${JSON.stringify(exclude)}`);
         return;
       }
       if (key === "ageFade.after") {
@@ -649,7 +670,7 @@ export function createConfigCommand(): Command {
 
       console.error(`Unknown key: ${key}`);
       console.error(
-        `Valid keys: ${Object.keys(KNOWN_KEYS).join(", ")}, columns.<row>.<side>, breakpoints.<name>, ageFade.after, sidebar.<key>, notifications.<key>, statusBar.<key>, worktree.path`,
+        `Valid keys: ${Object.keys(KNOWN_KEYS).join(", ")}, columns.<row>.<side>, breakpoints.<name>, ageFade.after, github.exclude, sidebar.<key>, notifications.<key>, statusBar.<key>, worktree.path`,
       );
       process.exit(1);
     });

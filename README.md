@@ -853,6 +853,7 @@ ccmux config list
 | `promptDisplay`              | `inline`, `row2`, `off`                                                      | `inline`           | Prompt display: inline on row 1, its own row, or hidden                                                                            |
 | `backgroundAgents`           | `true`, `false`                                                              | `true`             | Show Claude background agents as rows (daemon restart required)                                                                    |
 | `additionalClaudeConfigDirs` | array of paths                                                               | `[]`               | Additional Claude config dirs to watch (daemon restart required; see [Multiple Claude Config Dirs](#-multiple-claude-config-dirs)) |
+| `github.exclude`             | array of paths or globs                                                      | `[]`               | Repos ccmux never asks GitHub about in the background (see [Excluding Repos from GitHub](#-excluding-repos-from-github))           |
 | `searchPaneContent`          | `true`, `false`                                                              | `true`             | Include captured pane content in TUI search                                                                                        |
 | `searchPaneLines`            | `10`–`500`                                                                   | `100`              | Lines of pane content scanned in TUI search                                                                                        |
 | `searchTranscript`           | `true`, `false`                                                              | `true`             | Search live Claude/Codex transcripts (full history + assistant text) via the daemon                                                |
@@ -1080,6 +1081,24 @@ ccmux daemon restart
 
 > [!NOTE]
 > If you add a dir later, re-run `ccmux setup --agent claude`. The daemon warns at startup about any configured dir still missing hooks.
+
+### 🚫 Excluding Repos from GitHub
+
+ccmux asks `gh` about every repo your sessions are in: PR badges, the open PR and issue lists, and their counts. For a repo where the answer is noise or an error (a GitLab or Gitea remote, a GitHub Enterprise host `gh` is not logged in to, a mirror, an archive), list it in `github.exclude`:
+
+```bash
+ccmux config set github.exclude '["~/work/gitlab-*", "~/mirrors/**"]'
+```
+
+Each entry is a path or a glob, matched against the repo's main checkout, so one entry covers the repo and every worktree of it. `*` stays inside one directory level and `**` crosses them, so `~/work/*` is the repos directly in `~/work` and `~/work/**` is every repo below it. A plain path is that one repo, not everything under it. An entry must be absolute or start with `~/` or `**/`; there is no matching by `owner/repo`. Set `'[]'` to exclude nothing again.
+
+For an excluded repo:
+
+- **Sessions** still shows its sessions, without PR badges.
+- **Worktrees** still lists its worktrees, which is local git. Checking what is safe to remove still asks `gh` about a branch's PR, because that answer is what makes a removal safe.
+- **PRs & issues** lists nothing for it. It adds nothing to the counts and never causes a `~`; narrow the view to it and it says the repo is excluded.
+
+A running daemon picks the change up by itself: at once while a picker or sidebar is open, within a couple of minutes otherwise. `ccmux config set` refuses a value it cannot use. In a hand-edited `ccmux.json`, an unusable entry is skipped and named in the daemon log (`~/.config/ccmux/ccmux.log`), and the rest still apply.
 
 ## 🔗 Session Matching with Hooks
 

@@ -859,13 +859,14 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
 
   /** The narrowed repo's name, or null for all repos. */
   const scopeName = () => (scope() === null ? null : basename(scope()!));
-  /** The first GitHub failure known so far. A repo with no GitHub remote is
-   *  not one, so it neither shows here nor hides a failure listed after it. */
+  /** The first GitHub failure known so far. A repo with no GitHub remote, or
+   *  one in `github.exclude`, is not one, so it neither shows here nor hides
+   *  a failure listed after it. */
   const sourceError = () =>
     prError() ??
     issueError() ??
-    prs()?.errors.find((e) => !e.noRemote)?.error ??
-    issues()?.errors.find((e) => !e.noRemote)?.error ??
+    prs()?.errors.find((e) => !e.noRemote && !e.excluded)?.error ??
+    issues()?.errors.find((e) => !e.noRemote && !e.excluded)?.error ??
     null;
   /**
    * What the rowless surface says. The gate above is a loading state, not an

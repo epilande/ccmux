@@ -52,6 +52,8 @@ export type SourceSectionStatus =
   | { kind: "ready"; count: number }
   /** The repo has no GitHub remote: settled, and nothing to list. */
   | { kind: "no-remote" }
+  /** The repo is in `github.exclude`: settled, and GitHub was not asked. */
+  | { kind: "excluded" }
   | { kind: "unavailable"; reason: string | null };
 
 /** The scope both lists take, meaning exactly what it means on `/worktrees`. */

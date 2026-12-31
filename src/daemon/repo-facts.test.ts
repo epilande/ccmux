@@ -168,6 +168,155 @@ describe("repo facts", () => {
       stale: false,
     });
   });
+  describe("a repo in github.exclude", () => {
+    /** Two repos on one cache, `/excluded` covered by the setting until
+     *  `allow()`. Every GitHub dependency counts its calls per repo. */
+    function excludeHarness() {
+      let now = 0;
+      let excluded = true;
+      const calls: Record<string, string[]> = { "/repo": [], "/excluded": [] };
+      const seen = (root: string, what: string) => calls[root]?.push(what);
+      let release: (() => void) | undefined;
+      let hold = false;
+      const cache = new RepoFactsCache({
+        now: () => now,
+        roots: async () => ["/repo", "/excluded"],
+        headerPR: async () => true,
+        excluded: (root) => excluded && root === "/excluded",
+        local: async (root) => ({
+          repoRoot: root,
+          repoName: root.slice(1),
+          worktrees: [{ path: root, branch: "feature", isMain: true }],
+        }),
+        prs: async (root) => {
+          seen(root, "prs");
+          if (hold && root === "/excluded") {
+            await new Promise<void>((done) => {
+              release = done;
+            });
+          }
+          return { ok: true, value: [pr] };
+        },
+        issues: async (root) => {
+          seen(root, "issues");
+          return { ok: true, value: [] };
+        },
+        counts: async (root) => {
+          seen(root, "counts");
+          return { ok: true, value: { prs: 1, issues: 3 } };
+        },
+        branchPRs: async (root) => {
+          seen(root, "branchPRs");
+          return { ok: true, value: [pr] };
+        },
+        associate: async (_root, _branch, prs) => ({ ok: true, value: prs }),
+      });
+      const read = async () => {
+        now += 60_001;
+        await cache.refresh(["/repo", "/excluded"], false, {
+          sources: true,
+          counts: true,
+        });
+        const [normal, other] = cache.snapshot(["/repo", "/excluded"]);
+        return { normal: normal!, other: other! };
+      };
+      return {
+        cache,
+        calls,
+        read,
+        exclude: () => {
+          excluded = true;
+        },
+        allow: () => {
+          excluded = false;
+        },
+        holdPRs: () => {
+          hold = true;
+        },
+        releasePRs: () => release?.(),
+      };
+    }
+
+    it("asks GitHub nothing about it, and everything about its neighbour", async () => {
+      const h = excludeHarness();
+      const { normal, other } = await h.read();
+      expect(h.calls["/excluded"]).toEqual([]);
+      expect(h.calls["/repo"]?.sort()).toEqual(["counts", "issues", "prs"]);
+      expect(normal.excluded).toBeUndefined();
+      expect(normal.counts?.value).toEqual({ prs: 1, issues: 3 });
+      expect(normal.branchPRs?.feature?.value).toHaveLength(1);
+      // Settled, with nothing GitHub would have supplied beside it.
+      expect(other.excluded).toMatchObject({ value: true, stale: false });
+      expect(other.counts).toBeUndefined();
+      expect(other.noRemote).toBeUndefined();
+      expect(other.prs).toBeUndefined();
+      expect(other.issues).toBeUndefined();
+      expect(other.branchPRs).toBeUndefined();
+      // The local worktree list is not a GitHub fact, and still arrives.
+      expect(other.worktrees?.value.worktrees).toHaveLength(1);
+      // Forced, it still asks nothing.
+      await h.cache.refresh(["/excluded"], true, {
+        sources: true,
+        counts: true,
+      });
+      expect(h.calls["/excluded"]).toEqual([]);
+    });
+
+    it("is settled on the first read, with nobody drawing totals", async () => {
+      const h = excludeHarness();
+      await h.cache.refresh(["/excluded"]);
+      const [facts] = wireRepoFacts(h.cache.snapshot(["/excluded"]));
+      expect(facts?.excluded).toMatchObject({ value: true, stale: false });
+    });
+
+    it("keeps one settled answer across reads rather than restamping it", async () => {
+      const h = excludeHarness();
+      const first = (await h.read()).other.excluded;
+      expect((await h.read()).other.excluded).toBe(first);
+    });
+
+    it("drops what GitHub said once the repo is excluded, and asks again once it is not", async () => {
+      const h = excludeHarness();
+      h.allow();
+      const before = (await h.read()).other;
+      expect(before.excluded).toBeUndefined();
+      expect(before.counts?.value).toEqual({ prs: 1, issues: 3 });
+      expect(before.branchPRs?.feature?.value).toHaveLength(1);
+      const asked = h.calls["/excluded"]!.length;
+
+      h.exclude();
+      const during = (await h.read()).other;
+      expect(during.excluded?.stale).toBe(false);
+      expect(during.counts).toBeUndefined();
+      expect(during.prs).toBeUndefined();
+      expect(during.issues).toBeUndefined();
+      expect(during.branchPRs).toBeUndefined();
+      expect(h.calls["/excluded"]).toHaveLength(asked);
+
+      h.allow();
+      const after = (await h.read()).other;
+      expect(after.excluded).toBeUndefined();
+      expect(after.counts?.value).toEqual({ prs: 1, issues: 3 });
+      expect(after.branchPRs?.feature?.value).toHaveLength(1);
+      expect(h.calls["/excluded"]!.length).toBeGreaterThan(asked);
+    });
+
+    it("drops an answer that lands after the repo was excluded", async () => {
+      const h = excludeHarness();
+      h.allow();
+      h.holdPRs();
+      const reading = h.read();
+      // `gh` is still running for the PR list when the setting is edited.
+      await Bun.sleep(0);
+      expect(h.calls["/excluded"]).toContain("prs");
+      h.exclude();
+      h.releasePRs();
+      const { other } = await reading;
+      expect(other.prs).toBeUndefined();
+      expect(other.counts).toBeUndefined();
+      expect(other.branchPRs).toBeUndefined();
+    });
+  });
   it("joins concurrent refreshes and throttles key repeat", async () => {
     const h = harness();
     await Promise.all([

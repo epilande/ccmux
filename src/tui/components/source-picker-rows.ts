@@ -260,7 +260,12 @@ function sectionStatus<T extends { repoRoot: string }>(
   repoRoot: string,
   response: {
     repos: T[];
-    errors: { repoRoot: string; error: string; noRemote?: true }[];
+    errors: {
+      repoRoot: string;
+      error: string;
+      noRemote?: true;
+      excluded?: true;
+    }[];
   } | null,
   error: string | null,
   count: (repo: T) => number,
@@ -268,6 +273,7 @@ function sectionStatus<T extends { repoRoot: string }>(
   if (error) return { kind: "unavailable", reason: error };
   if (!response) return { kind: "pending" };
   const failed = response.errors.find((row) => row.repoRoot === repoRoot);
+  if (failed?.excluded) return { kind: "excluded" };
   if (failed?.noRemote) return { kind: "no-remote" };
   if (failed) return { kind: "unavailable", reason: failed.error };
   const repo = response.repos.find((row) => row.repoRoot === repoRoot);
@@ -428,6 +434,8 @@ export function sectionText(
       return `${label} ${status.count}`;
     case "no-remote":
       return `${label} none: no GitHub remote`;
+    case "excluded":
+      return `${label} none: excluded by github.exclude`;
     case "unavailable":
       return status.reason
         ? `${label} unavailable: ${oneLine(status.reason)}`
@@ -451,6 +459,21 @@ export function hasRows(repos: SourceRepo[]): boolean {
   return repos.some((repo) => repo.prs.length > 0 || repo.issues.length > 0);
 }
 
+/** The answers that are not a list, and how the rowless surface says each:
+ *  about the one repo in view, and about every repo in view. */
+const SETTLED_WITHOUT_A_LIST = [
+  {
+    kind: "no-remote",
+    one: "has no GitHub remote",
+    every: "No GitHub remotes here",
+  },
+  {
+    kind: "excluded",
+    one: "is excluded by github.exclude",
+    every: "All excluded by github.exclude",
+  },
+] as const;
+
 /**
  * What to say instead of a list, when there is no row anywhere.
  *
@@ -464,10 +487,11 @@ export function hasRows(repos: SourceRepo[]): boolean {
  * doing and is the most likely reason, so it is answered first, before any
  * report about GitHub — the query is what they would change.
  *
- * A real failure outranks a repo with no GitHub remote wherever either sits
- * in the list, and the latter is said in the ordinary color: it is an answer.
- * `width` breaks that line after the repo's name where one line is too long,
- * which reads better than a wrap that leaves `remote` alone on the second.
+ * A real failure outranks a repo with no GitHub remote, or one in
+ * `github.exclude`, wherever either sits in the list, and the latter is said
+ * in the ordinary color: it is an answer. `width` breaks that line after the
+ * repo's name where one line is too long, which reads better than a wrap that
+ * leaves `remote` alone on the second.
  */
 export function emptyStateText(
   repos: SourceRepo[],
@@ -494,16 +518,18 @@ export function emptyStateText(
       fg: theme.red,
     };
   }
-  if (sections.every((status) => status.kind === "no-remote")) {
-    if (repos.length > 1)
-      return { text: "No GitHub remotes here", fg: theme.subtext };
+  const settled = SETTLED_WITHOUT_A_LIST.find(({ kind }) =>
+    sections.every((status) => status.kind === kind),
+  );
+  if (settled) {
+    if (repos.length > 1) return { text: settled.every, fg: theme.subtext };
     const { repoName } = repos[0]!;
-    const line = `${repoName} has no GitHub remote`;
+    const line = `${repoName} ${settled.one}`;
     return {
       text:
         displayWidth(line) <= width
           ? line
-          : `${truncateText(repoName, width)}\nhas no GitHub remote`,
+          : `${truncateText(repoName, width)}\n${settled.one}`,
       fg: theme.subtext,
     };
   }

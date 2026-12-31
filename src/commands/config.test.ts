@@ -594,6 +594,8 @@ describe("completableConfigKeys() parity with config set", () => {
         return "3"; // integer 0-MAX_PROMPT_LINES
       case "headerFacts.pr":
         return "false";
+      case "github.exclude":
+        return '["~/work/gitlab-*"]'; // JSON array of paths or globs
       case "notifications.delayMs":
         return "500"; // non-negative integer
       case "statusBar.waitingIcon":
@@ -640,6 +642,58 @@ describe("completableConfigKeys() parity with config set", () => {
       restoreExit();
       errorSpy.mockRestore();
       logSpy.mockRestore();
+    }
+  });
+});
+
+describe("github.exclude", () => {
+  it("accepts a JSON array of paths and globs, and keeps the rest of github", async () => {
+    store = { github: { exclude: ["/old"] } };
+    const logSpy = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const value = '["~/work/gitlab-*", "/srv/mirrors/**", "**/vendor"]';
+      expect(await runConfigSet("github.exclude", value)).toBeNull();
+      expect(store.github?.exclude).toEqual([
+        "~/work/gitlab-*",
+        "/srv/mirrors/**",
+        "**/vendor",
+      ]);
+      expect(getNestedValue(store, ["github", "exclude"])).toEqual(
+        store.github?.exclude,
+      );
+      // An empty array is how the setting is cleared.
+      expect(await runConfigSet("github.exclude", "[]")).toBeNull();
+      expect(store.github?.exclude).toEqual([]);
+      expect(completableConfigKeys()).toContain("github.exclude");
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it("refuses anything else and leaves the value alone", async () => {
+    store = { github: { exclude: ["/old"] } };
+    const restoreExit = withExitSentinel();
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const value of [
+        "~/work/api",
+        '"~/work/api"',
+        '["owner/repo"]',
+        '["~/work/api", 3]',
+        '[""]',
+        "{}",
+      ]) {
+        errorSpy.mockClear();
+        expect((await runConfigSet("github.exclude", value))?.code).toBe(1);
+        expect(store.github?.exclude).toEqual(["/old"]);
+        expect(String(errorSpy.mock.calls[0]?.[0])).toBe(
+          `Invalid value for github.exclude: ${value}`,
+        );
+        expect(String(errorSpy.mock.calls[1]?.[0])).toContain("JSON array");
+      }
+    } finally {
+      restoreExit();
+      errorSpy.mockRestore();
     }
   });
 });

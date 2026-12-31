@@ -446,6 +446,52 @@ describe("SourcePicker", () => {
     }
   });
 
+  /** A `github.exclude` repo's entry in `errors`. */
+  const excluded = {
+    repoRoot: "/gitlab-api",
+    repoName: "gitlab-api",
+    error: "Excluded by github.exclude",
+    excluded: true as const,
+  };
+
+  it("draws the same view with or without a repo in github.exclude", async () => {
+    const without = await (await mountWithErrors([], { repo: null })).frame();
+    setup!.renderer.destroy();
+    fetchSpy!.mockRestore();
+    const beside = await (
+      await mountWithErrors([excluded], { repo: null })
+    ).frame();
+    expect(beside).toContain("#156 park the renderer while hidden");
+    expect(beside).toBe(without);
+  });
+
+  it("shows a real failure listed after a repo in github.exclude", async () => {
+    const harness = await mountWithErrors([excluded, failing], {
+      repo: null,
+      width: 120,
+    });
+    const frame = await harness.frame();
+    expect(frame).toContain("gh: rate limited");
+    expect(frame).not.toContain("Excluded by");
+  });
+
+  it("says once, by name, that the narrowed repo is excluded", async () => {
+    for (const width of [120, 80, 40]) {
+      const harness = await mountWithErrors(
+        [excluded],
+        { repo: "/gitlab-api", width },
+        [],
+      );
+      const frame = await harness.frame();
+      expect(frame.split("is excluded by github.exclude")).toHaveLength(2);
+      expect(frame).toContain("gitlab-api");
+      expect(frame).not.toContain("Unavailable");
+      expect(frame).toContain("s all repos");
+      setup!.renderer.destroy();
+      fetchSpy!.mockRestore();
+    }
+  });
+
   it("marks a PR whose head a worktree holds, by SHA", async () => {
     const harness = await mountSettled({
       prs: [openPR()],

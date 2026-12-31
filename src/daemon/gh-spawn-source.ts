@@ -132,6 +132,9 @@ export type SourceResult<T> =
       /** The repo has no remote at all: a settled answer (it has no PRs or
        *  issues) rather than a lookup that failed. See {@link settleNoRemote}. */
       noRemote?: true;
+      /** The repo is in `github.exclude`: settled the same way, and `gh` was
+       *  never asked. */
+      excluded?: true;
     };
 
 /**

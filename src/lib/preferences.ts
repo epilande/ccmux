@@ -380,6 +380,13 @@ export interface Preferences {
   columnHeader?: ColumnHeaderMode;
   /** Show and refresh GitHub facts in session headers (default true). */
   headerFacts?: { pr?: boolean };
+  /**
+   * `exclude`: repos ccmux never asks GitHub about in the background, as
+   * paths or globs matched against the main checkout root (default none).
+   * Their sessions and worktrees still show, without PR badges, and PRs &
+   * issues lists nothing for them. See `src/lib/github-exclude.ts`.
+   */
+  github?: { exclude?: string[] };
   showPreview?: boolean;
   /** Draw the picker's row of view tabs (default true). Off, `h`/`l` do
    *  nothing and `W`/`N` still open the other two views. */

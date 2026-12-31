@@ -424,6 +424,33 @@ it("counts a repo with no GitHub remote as answered, and any other as not", asyn
   expect(await start([local])).toBe("PRs & issues");
 });
 
+it("counts a repo in github.exclude as answered, adding nothing", async () => {
+  const fact = <T,>(value: T, stale = false) => ({
+    value,
+    updatedAt: 1,
+    stale,
+  });
+  const named = (name: string) => ({ repoRoot: `/${name}`, repoName: name });
+  const github = {
+    ...named("github"),
+    counts: fact({ prs: 10, issues: 14 }),
+  };
+  const excluded = { ...named("gitlab"), excluded: fact(true as const) };
+  const start = async (facts: RepoFacts[], scope: string | null = null) =>
+    (await strip(100, { facts, scope })).match(
+      /PRs & issues( \([^)]*\))?/,
+    )?.[0];
+
+  expect(await start([excluded, github])).toBe("PRs & issues (24)");
+  expect(await start([excluded, github])).toBe(await start([github]));
+  // Alone, there is nothing to count and nothing unconfirmed.
+  expect(await start([excluded])).toBe("PRs & issues");
+  // Narrowed to the other repo, the total is not made partial by it.
+  expect(await start([excluded, github], "/github")).toBe(
+    "PRs & issues (24/24)",
+  );
+});
+
 const fgOf = (text: string) =>
   setup
     .captureSpans()

@@ -27,6 +27,9 @@ export interface RepoFacts {
   /** The repo has no remote, so there is nothing to count: the settled
    *  alternative to `counts`, never beside it. */
   noRemote?: RepoFact<true>;
+  /** The repo is in `github.exclude`, so GitHub is never asked about it:
+   *  settled like `noRemote`, and beside neither it nor `counts`. */
+  excluded?: RepoFact<true>;
   branchPRs?: Record<string, RepoFact<BranchPR[]>>;
 }
 /** What `/repo-facts` sends. The source lists stay daemon-side for branch
@@ -57,6 +60,9 @@ const INTEREST_MS = 10_000;
 interface Dependencies {
   roots: () => Promise<string[]>;
   local: (root: string) => Promise<WorktreeInventory | null>;
+  /** Whether `github.exclude` covers this repo. Read on every refresh and
+   *  again as each answer lands, so an edit applies without a restart. */
+  excluded?: (root: string) => boolean;
   prs: (root: string, refresh: boolean) => Promise<SourceResult<OpenPR[]>>;
   issues: (
     root: string,
@@ -148,13 +154,31 @@ export class RepoFactsCache {
     await mapWithConcurrency([...new Set(roots)], 3, async (root) => {
       const wanted = (kind: keyof FactsInterest) =>
         (this.interest[kind].get(root) ?? 0) > this.now();
-      const sources = wanted("sources");
-      const github = headerPR || sources;
+      const excluded = () => this.deps.excluded?.(root) === true;
+      const sources = !excluded() && wanted("sources");
+      const github = !excluded() && (headerPR || sources);
       const facts: RepoFacts = this.facts.get(root) ?? {
         repoRoot: root,
         repoName: basename(root),
       };
       this.facts.set(root, facts);
+      /** Decided here rather than by a lookup, so it is settled on the first
+       *  read and whoever is or is not drawing totals. Everything GitHub
+       *  said before the repo was excluded goes with it: a count or a badge
+       *  left behind would be drawn as current. */
+      const settleExcluded = () => {
+        if (!excluded()) {
+          delete facts.excluded;
+          return;
+        }
+        facts.excluded ??= { value: true, updatedAt: this.now(), stale: false };
+        delete facts.counts;
+        delete facts.noRemote;
+        delete facts.prs;
+        delete facts.issues;
+        delete facts.branchPRs;
+      };
+      settleExcluded();
       const update = <K extends "worktrees" | "prs" | "issues">(
         key: K,
         read: () => Promise<
@@ -164,6 +188,8 @@ export class RepoFactsCache {
         this.run(`${root}\n${key}`, force, async () => {
           try {
             const value = await read();
+            // Excluded while this was in flight: the answer is dropped.
+            if (key !== "worktrees" && excluded()) return;
             if (value === null) throw new Error("unavailable");
             // The generic key and value are correlated by the read signature.
             Object.assign(facts, {
@@ -183,6 +209,7 @@ export class RepoFactsCache {
       ) =>
         this.run(`${root}\ncounts`, force, async () => {
           const result = await read().catch(() => null);
+          if (excluded()) return;
           const fresh = { updatedAt: this.now(), stale: false };
           if (result?.ok) {
             facts.counts = { value: result.value, ...fresh };
@@ -257,6 +284,7 @@ export class RepoFactsCache {
                 this.deps.associate ?? associatedBranchPRs
               )(root, branch, result.value);
               if (!associated.ok) throw new Error("unavailable");
+              if (excluded()) return;
               const value = associated.value.map((pr) => ({
                 id: String(pr.number),
                 href: pr.url,
@@ -278,6 +306,9 @@ export class RepoFactsCache {
           }),
         );
       }
+      // Again, for a repo excluded while its lookups were running: the ones
+      // that had already landed are dropped with the ones still to land.
+      settleExcluded();
     });
   }
   /** A branch cut from origin/main tracks `main`, so its PR is only found under
