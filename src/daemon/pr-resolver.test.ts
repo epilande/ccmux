@@ -1,5 +1,12 @@
 import { describe, it, expect } from "bun:test";
-import { PRResolver, foldChecks, type PRLookupFn } from "./pr-resolver";
+import {
+  PRResolver,
+  foldChecks,
+  ghPRLookup,
+  type PRLookupFn,
+} from "./pr-resolver";
+import type { GhRun } from "./gh-spawn-source";
+import type { GitRun } from "./worktree-git";
 import type { BranchPR } from "../types/session";
 
 const PR_25: BranchPR = {
@@ -222,6 +229,54 @@ describe("PRResolver", () => {
     expect(changes).toHaveLength(0);
   });
 
+  it("keeps the last PRs through a failed or thrown lookup, for the failure TTL", async () => {
+    for (const fail of [
+      async () => null,
+      async () => {
+        throw new Error("gh hiccup");
+      },
+    ]) {
+      const changes: string[] = [];
+      let calls = 0;
+      const resolver = new PRResolver({
+        lookup: () => {
+          calls++;
+          return calls === 1 ? Promise.resolve([PR_25]) : fail();
+        },
+        ghMissing: () => false,
+        onChange: (_cwd, branch) => changes.push(branch),
+        successTtlMs: 0,
+        failureTtlMs: 60 * 60_000,
+      });
+
+      resolver.get("/repo", "feat/x");
+      await settle();
+      resolver.get("/repo", "feat/x");
+      await settle();
+      expect(calls).toBe(2);
+      expect(resolver.peek("/repo", "feat/x")).toEqual([PR_25]);
+      // Backed off: the kept value is not a success to refresh again.
+      expect(resolver.get("/repo", "feat/x")).toEqual([PR_25]);
+      await settle();
+      expect(calls).toBe(2);
+      expect(changes).toEqual(["feat/x"]);
+    }
+  });
+
+  it("clears the kept PRs once a lookup answers that there are none", async () => {
+    const answers: Array<BranchPR[] | null> = [[PR_25], null, []];
+    const resolver = new PRResolver({
+      lookup: async () => answers.shift() ?? [],
+      successTtlMs: 0,
+      failureTtlMs: 0,
+    });
+    for (let i = 0; i < 3; i++) {
+      resolver.get("/repo", "feat/x");
+      await settle();
+    }
+    expect(resolver.peek("/repo", "feat/x")).toEqual([]);
+  });
+
   it("disables itself for good when a throw coincides with gh missing", async () => {
     let callCount = 0;
     const resolver = new PRResolver({
@@ -261,6 +316,96 @@ describe("PRResolver", () => {
     resolver.get("/repo", "feat/y");
     await settle();
     expect(resolver.get("/repo", "feat/y")).toEqual([PR_25]);
+  });
+});
+
+describe("ghPRLookup", () => {
+  const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+  const failed = { exitCode: 1, stdout: "", stderr: "" };
+
+  /** A clone whose `origin/HEAD` is `trunk`, with `tip` on every branch. */
+  const gitAt =
+    (tip: string | null, head: string | null = "trunk"): GitRun =>
+    async (_cwd, args) => {
+      if (args[0] === "symbolic-ref")
+        return head ? ok(`refs/remotes/origin/${head}\n`) : failed;
+      if (args.includes("--git-common-dir")) return ok("/pr-lookup/.git\n");
+      return tip ? ok(`${tip}\n`) : failed;
+    };
+  const row = (number: number, isCrossRepository: boolean, oid: string) => ({
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    isCrossRepository,
+    headRefOid: oid,
+  });
+  function gh(rows: unknown[]): { run: GhRun; argv: string[][] } {
+    const argv: string[][] = [];
+    return {
+      argv,
+      run: async (_cwd, args) => {
+        argv.push(args);
+        return ok(JSON.stringify(rows));
+      },
+    };
+  }
+  const ids = (prs: BranchPR[] | null) => prs?.map((pr) => pr.id);
+
+  it("drops a fork's namesake PR and keeps the repo's own", async () => {
+    const { run } = gh([row(1, true, "theirs"), row(2, false, "pushed")]);
+    // Local commits ahead of the pushed head do not cost the own PR its match.
+    expect(ids(await ghPRLookup("/r", "patch-1", run, gitAt("local")))).toEqual(
+      ["2"],
+    );
+  });
+
+  it("keeps a fork PR whose head commit is the local tip", async () => {
+    const { run } = gh([row(1, true, "theirs"), row(3, true, "local")]);
+    expect(ids(await ghPRLookup("/r", "patch-1", run, gitAt("local")))).toEqual(
+      ["3"],
+    );
+  });
+
+  it("proves no fork PR when the branch has no local tip, or gh omits the fields", async () => {
+    const fork = gh([row(1, true, "theirs")]);
+    expect(await ghPRLookup("/r", "patch-1", fork.run, gitAt(null))).toEqual(
+      [],
+    );
+    const bare = gh([{ number: 1, url: "u" }]);
+    expect(await ghPRLookup("/r", "patch-1", bare.run, gitAt("local"))).toEqual(
+      [],
+    );
+  });
+
+  it("asks for enough PRs that forks cannot crowd out the user's own", async () => {
+    const { run, argv } = gh([]);
+    await ghPRLookup("/r", "patch-1", run, gitAt("local"));
+    expect(argv[0]?.slice(-2)).toEqual(["--limit", "50"]);
+  });
+
+  it("answers no PRs for the default branch without asking gh", async () => {
+    const { run, argv } = gh([row(1, true, "local"), row(2, false, "local")]);
+    expect(await ghPRLookup("/r", "trunk", run, gitAt("local"))).toEqual([]);
+    expect(argv).toEqual([]);
+  });
+
+  it("throws rather than guess when the default branch is unknown", async () => {
+    await expect(
+      ghPRLookup("/r", "trunk", async () => failed, gitAt("local", null)),
+    ).rejects.toThrow();
+  });
+
+  it("reports a gh failure as null and a gh that cannot start as a throw", async () => {
+    expect(
+      await ghPRLookup("/r", "patch-1", async () => failed, gitAt("local")),
+    ).toBeNull();
+    await expect(
+      ghPRLookup(
+        "/r",
+        "patch-1",
+        async () => ({ ...failed, spawnError: "ENOENT" }),
+        gitAt("local"),
+      ),
+    ).rejects.toThrow("ENOENT");
   });
 });
 

@@ -130,6 +130,7 @@ import { noInvokeModeMessage } from "./invokers/helpers";
 import { capabilitiesFor } from "./invokers/invoker";
 import type { InvokeInput, InvokeResult } from "./invokers/types";
 import type { HookAdapter } from "./hook-adapter";
+import { defaultBranchOf } from "./default-branch";
 import { PRResolver } from "./pr-resolver";
 import { findOrdinaryTmuxSessions } from "./ordinary-tmux-sessions";
 import {
@@ -884,6 +885,7 @@ export class DaemonServer {
       this.branchPRCache.answer(`${root}\0${branch}`, refresh === true, () =>
         listOpenPRs(root, undefined, branch),
       ),
+    defaultBranch: (root) => defaultBranchOf(root),
     issues: (root, refresh) => this.openIssuesFor(root, refresh),
     headerPR: async () => {
       this.headerPR = (await getPreferences()).headerFacts?.pr !== false;

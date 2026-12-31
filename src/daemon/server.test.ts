@@ -225,11 +225,15 @@ function createServer(
     null,
     getScanHealth,
   );
+  const internals = server as unknown as ServerInternals;
+  // The real lookup spawns gh and git in the background, which would outlive
+  // its test and land in a later one's `stubGitSpawn`.
+  internals.prResolver = new PRResolver({ lookup: async () => null });
   return {
     manager: mgr,
     server,
     tracker: attn,
-    internals: server as unknown as ServerInternals,
+    internals,
   };
 }
 
