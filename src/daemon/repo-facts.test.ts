@@ -335,6 +335,36 @@ describe("repo facts", () => {
     });
   });
 
+  it("applies an exclusion to a repo still queued behind slow reads", async () => {
+    let out = "/d";
+    let release!: () => void;
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    const roots = ["/a", "/b", "/c", "/d", "/e"];
+    const cache = new RepoFactsCache({
+      roots: async () => roots,
+      headerPR: async () => false,
+      excluded: (root) => root === out,
+      local: async (root) => {
+        await gate;
+        return { repoRoot: root, repoName: root.slice(1), worktrees: [] };
+      },
+      prs: async () => ({ ok: true, value: [] }),
+      issues: async () => ({ ok: true, value: [] }),
+    });
+    const shown = () =>
+      cache.snapshot(roots).flatMap((r) => (r.excluded ? [r.repoRoot] : []));
+    const reads = [cache.refresh(roots)];
+    await Bun.sleep(0);
+    expect(shown()).toEqual(["/d"]);
+    out = "/e";
+    reads.push(cache.refresh(roots));
+    await Bun.sleep(0);
+    expect(shown()).toEqual(["/e"]);
+    release();
+    await Promise.all(reads);
+  });
   it("starts no queued lookup once the repo is excluded", async () => {
     const many = Array.from({ length: PR_LIST_LIMIT }, () => pr);
     for (const [at, expected] of [

@@ -153,39 +153,16 @@ export class RepoFactsCache {
       if (want.counts) this.interest.counts.set(root, until);
     }
     const headerPR = await this.deps.headerPR();
+    // Every repo before any lookup: one queued behind slow reads would keep
+    // showing what it was before the edit.
+    for (const root of roots) this.settleExcluded(root);
     await mapWithConcurrency([...new Set(roots)], 3, async (root) => {
       const wanted = (kind: keyof FactsInterest) =>
         (this.interest[kind].get(root) ?? 0) > this.now();
       const excluded = () => this.deps.excluded?.(root) === true;
       const sources = !excluded() && wanted("sources");
       const github = !excluded() && (headerPR || sources);
-      const facts: RepoFacts = this.facts.get(root) ?? {
-        repoRoot: root,
-        repoName: basename(root),
-      };
-      this.facts.set(root, facts);
-      /** Decided here rather than by a lookup, so it is settled on the first
-       *  read and whoever is or is not drawing totals. Everything GitHub
-       *  said before the repo was excluded goes with it: a count or a badge
-       *  left behind would be drawn as current. */
-      const settleExcluded = () => {
-        if (!excluded()) {
-          if (!facts.excluded) return;
-          delete facts.excluded;
-          // Allowed again: ask now, not once the timer comes round to a
-          // repo it last asked about before the exclusion.
-          for (const key of this.attempted.keys())
-            if (key.startsWith(`${root}\n`)) this.attempted.delete(key);
-          return;
-        }
-        facts.excluded ??= { value: true, updatedAt: this.now(), stale: false };
-        delete facts.counts;
-        delete facts.noRemote;
-        delete facts.prs;
-        delete facts.issues;
-        delete facts.branchPRs;
-      };
-      settleExcluded();
+      const facts = this.settleExcluded(root);
       const update = <K extends "worktrees" | "prs" | "issues">(
         key: K,
         read: () => Promise<
@@ -339,8 +316,35 @@ export class RepoFactsCache {
       }
       // Again, for a repo excluded while its lookups were running: the ones
       // that had already landed are dropped with the ones still to land.
-      settleExcluded();
+      this.settleExcluded(root);
     });
+  }
+  /** A repo's facts, with `github.exclude` applied. Decided here rather than
+   *  by a lookup, so it is settled on the first read and whoever is or is not
+   *  drawing totals. Everything GitHub said before the repo was excluded goes
+   *  with it: a count or a badge left behind would be drawn as current. */
+  private settleExcluded(root: string): RepoFacts {
+    const facts: RepoFacts = this.facts.get(root) ?? {
+      repoRoot: root,
+      repoName: basename(root),
+    };
+    this.facts.set(root, facts);
+    if (this.deps.excluded?.(root) !== true) {
+      if (!facts.excluded) return facts;
+      delete facts.excluded;
+      // Allowed again: ask now, not once the timer comes round to a repo it
+      // last asked about before the exclusion.
+      for (const key of this.attempted.keys())
+        if (key.startsWith(`${root}\n`)) this.attempted.delete(key);
+      return facts;
+    }
+    facts.excluded ??= { value: true, updatedAt: this.now(), stale: false };
+    delete facts.counts;
+    delete facts.noRemote;
+    delete facts.prs;
+    delete facts.issues;
+    delete facts.branchPRs;
+    return facts;
   }
   /** A branch cut from origin/main tracks `main`, so its PR is only found under
    *  its own name; query both when the upstream head differs. Never the
