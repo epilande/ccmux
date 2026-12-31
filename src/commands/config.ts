@@ -10,6 +10,7 @@ import {
   BREAKPOINT_NAMES,
   COLUMN_FIELDS,
   MAX_PROMPT_LINES,
+  PreferencesFileError,
   VALID_NOTIFICATION_BACKENDS,
   VALID_NOTIFICATION_EVENTS,
   isStatusBarColor,
@@ -382,8 +383,15 @@ export function createConfigCommand(): Command {
           );
           process.exit(1);
         }
-        const prefs = await getPreferences();
-        await setPreferencesOrExit({ github: { ...prefs.github, exclude } });
+        // Hand-edited, so it can be anything: spreading a string or an array
+        // would write its characters or elements in as keys.
+        const github: unknown = (await getPreferences()).github ?? {};
+        if (typeof github !== "object" || Array.isArray(github)) {
+          const problem = new PreferencesFileError("github must be an object");
+          console.error(problem.message);
+          process.exit(1);
+        }
+        await setPreferencesOrExit({ github: { ...github, exclude } });
         console.log(`${key} = ${JSON.stringify(exclude)}`);
         return;
       }
