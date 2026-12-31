@@ -899,6 +899,95 @@ describe("SourcePicker keys", () => {
   });
 });
 
+describe("SourcePicker's first cursor", () => {
+  /** Issues answered, PRs held until `release`; other repos' rows included. */
+  async function issuesFirst(
+    prs: () => Response,
+    opts: Parameters<typeof mount>[1] = {},
+  ) {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const at = (name: string) => ({ repoRoot: `/${name}`, repoName: name });
+    const harness = await mount(
+      {
+        prs: async () => {
+          await gate;
+          return prs();
+        },
+        issues: async () =>
+          json({
+            repos: [
+              {
+                ...at("repo"),
+                issues: [openIssue(), openIssue({ number: 145 })],
+              },
+            ],
+            errors: [],
+          } satisfies IssueListResponse),
+        worktrees: async () =>
+          json({
+            repos: [{ ...at("repo"), worktrees: [] }],
+          } satisfies WorktreeListResponse),
+      },
+      opts,
+    );
+    await harness.frame();
+    expect(await harness.frame()).toContain("#144");
+    return {
+      ...harness,
+      /** Let the PRs in, then press Enter on whatever the cursor is on. */
+      async enterAfterPRs() {
+        release();
+        await harness.frame();
+        await harness.frame();
+        harness.keys.pressEnter();
+        await harness.frame();
+        return [
+          ...harness.picked.prs.map((p) => p.cursor),
+          ...harness.picked.issues.map((i) => i.cursor),
+        ];
+      },
+    };
+  }
+  const prsIn = (name: string) => () =>
+    json({
+      repos: [{ repoRoot: `/${name}`, repoName: name, prs: [openPR()] }],
+      errors: [],
+    } satisfies PRListResponse);
+
+  it("is the first PR even when issues answer first", async () => {
+    const h = await issuesFirst(prsIn("repo"));
+    expect(await h.enterAfterPRs()).toEqual(["pr:/repo#156"]);
+  });
+
+  it("is the first PR even below a repo with only issues", async () => {
+    const h = await issuesFirst(prsIn("zoo"), { repo: null });
+    expect(await h.enterAfterPRs()).toEqual(["pr:/zoo#156"]);
+  });
+
+  it("stays where the user moved it before the PRs answered", async () => {
+    const h = await issuesFirst(prsIn("repo"));
+    h.keys.pressKey("j");
+    await h.frame();
+    expect(await h.enterAfterPRs()).toEqual(["issue:/repo#145"]);
+  });
+
+  it("stays on the issue the user clicked, already under it", async () => {
+    const h = await issuesFirst(prsIn("repo"));
+    const lines = (await h.frame()).split("\n");
+    await h.mouse.click(
+      10,
+      lines.findIndex((l) => l.includes("#144")),
+    );
+    expect(await h.enterAfterPRs()).toEqual(["issue:/repo#144"]);
+  });
+
+  it("stays on the first issue when there are no PRs", async () => {
+    const h = await issuesFirst(() => json({ repos: [], errors: [] }));
+    expect(await h.enterAfterPRs()).toEqual(["issue:/repo#144"]);
+  });
+});
+
 describe("SourcePicker filter", () => {
   // Behind a dialog the filter is still drawn, and OpenTUI focuses whatever a
   // left click lands on: typing meant for the dialog's field would edit the
