@@ -1,4 +1,7 @@
 import type { BranchPR } from "../types/session";
+import { defaultBranchOf } from "./default-branch";
+import { runGh, type GhRun } from "./gh-spawn-source";
+import { runMetadataGit, type GitRun } from "./worktree-git";
 
 /**
  * Resolves open PRs for a session's (cwd, branch) via the `gh` CLI,
@@ -13,7 +16,8 @@ import type { BranchPR } from "../types/session";
  * without it, idle sessions would show stale PRs until their next event.
  */
 
-/** Returns open PRs, or null when the lookup failed (cached as negative). */
+/** Returns open PRs, or null when the lookup failed (the last answer is kept
+ *  and the next try backs off). */
 export type PRLookupFn = (
   cwd: string,
   branch: string,
@@ -46,7 +50,8 @@ const PR_CACHE_FAILURE_TTL_MS = 10 * 60_000;
  */
 const MAX_CONCURRENT_REFRESHES = 4;
 
-/** Default branches never have a meaningful head-branch PR; skip the call. */
+/** Default branches never have a meaningful head-branch PR; skip the call.
+ *  Only the conventional names: {@link ghPRLookup} asks for the repo's own. */
 const SKIP_BRANCHES = new Set(["main", "master", "HEAD"]);
 
 /** One `statusCheckRollup` entry as gh flattens it: a union of CheckRun
@@ -134,49 +139,79 @@ export function normalizeReviewDecision(
     : null;
 }
 
+/** Enough that forks sharing a branch name cannot crowd out the user's own PR
+ *  before {@link ghPRLookup} drops them. */
+const LOOKUP_LIMIT = "50";
+
 /**
  * Default lookup via `gh pr list --head <branch>`. Run with the session's
- * cwd so gh resolves the right repo/remote. Throws only when spawning gh
- * itself fails (binary missing) — the resolver treats a throw as
- * "environment can't do this" and disables itself for the daemon's
- * lifetime. A non-zero exit (not a repo, no GitHub remote, unauthed) is a
- * per-key failure and returns null.
+ * cwd so gh resolves the right repo/remote.
+ *
+ * `--head` matches the branch NAME in every fork, so a cross-repository PR is
+ * kept only when its head commit is the local branch tip. The repo's default
+ * branch answers no PRs without asking.
+ *
+ * Throws when gh cannot be started, or when the default branch is unknown
+ * (which a missing gh also causes): the resolver probes for the binary on a
+ * throw, and disables itself for the daemon's lifetime only if it is gone. A
+ * non-zero exit (not a repo, no GitHub remote, unauthed) is a per-key failure
+ * and returns null.
  */
 export async function ghPRLookup(
   cwd: string,
   branch: string,
+  run: GhRun = runGh,
+  git: GitRun = runMetadataGit,
 ): Promise<BranchPR[] | null> {
-  const proc = Bun.spawn(
-    [
-      "gh",
-      "pr",
-      "list",
-      "--head",
-      branch,
-      "--state",
-      "open",
-      "--json",
-      "number,url,reviewDecision,statusCheckRollup",
-      "--limit",
-      "5",
-    ],
-    { cwd, stdout: "pipe", stderr: "pipe" },
-  );
-  const exitCode = await proc.exited;
-  if (exitCode !== 0) return null;
+  const defaultBranch = await defaultBranchOf(cwd, run, git);
+  if (!defaultBranch.ok) throw new Error(defaultBranch.error);
+  if (defaultBranch.value === branch) return [];
+  const result = await run(cwd, [
+    "pr",
+    "list",
+    "--head",
+    branch,
+    "--state",
+    "open",
+    "--json",
+    "number,url,reviewDecision,statusCheckRollup,isCrossRepository,headRefOid",
+    "--limit",
+    LOOKUP_LIMIT,
+  ]);
+  if (result.spawnError) throw new Error(result.spawnError);
+  if (result.timedOut || result.exitCode !== 0) return null;
   try {
-    const rows = (await new Response(proc.stdout).json()) as Array<{
+    const rows = JSON.parse(result.stdout) as Array<{
       number: number;
       url: string;
       reviewDecision?: string;
       statusCheckRollup?: RollupEntry[];
+      isCrossRepository?: boolean;
+      headRefOid?: string;
     }>;
-    return rows.map((r) => ({
-      id: String(r.number),
-      href: r.url,
-      reviewDecision: normalizeReviewDecision(r.reviewDecision),
-      ciStatus: foldChecks(r.statusCheckRollup),
-    }));
+    let tip = "";
+    if (rows.some((r) => r.isCrossRepository !== false)) {
+      const read = await git(cwd, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/heads/${branch}`,
+      ]);
+      // Exit 1 is "no such branch", which proves no fork PR. Anything else is
+      // git failing to answer.
+      if (read.exitCode !== 0 && read.exitCode !== 1) return null;
+      tip = read.exitCode === 0 ? read.stdout.trim() : "";
+    }
+    return rows
+      .filter(
+        (r) => r.isCrossRepository === false || (!!tip && r.headRefOid === tip),
+      )
+      .map((r) => ({
+        id: String(r.number),
+        href: r.url,
+        reviewDecision: normalizeReviewDecision(r.reviewDecision),
+        ciStatus: foldChecks(r.statusCheckRollup),
+      }));
   } catch {
     return null;
   }
@@ -260,20 +295,22 @@ export class PRResolver {
       .then((prs) => {
         const prev = this.cache.get(key)?.prs ?? null;
         const ttl = prs === null ? this.failureTtlMs : this.successTtlMs;
-        this.cache.set(key, { prs, expiresAt: Date.now() + ttl });
-        if (!samePRs(prev, prs)) this.onChange?.(cwd, branch);
+        // A failure says nothing about the PR, so the last answer stands.
+        const next = prs ?? prev;
+        this.cache.set(key, { prs: next, expiresAt: Date.now() + ttl });
+        if (!samePRs(prev, next)) this.onChange?.(cwd, branch);
       })
       .catch(() => {
         // A throw is ambiguous: Bun.spawn throws both when the gh binary
         // is missing AND when the key's cwd no longer exists (deleted
         // worktree). Only the former is grounds for a lifetime disable —
-        // probe the binary to tell them apart, and negative-cache the key
+        // probe the binary to tell them apart, and back the key off
         // otherwise so a dead cwd can't kill the feature daemon-wide.
         if (this.ghMissing()) {
           this.disabled = true;
         } else {
           this.cache.set(key, {
-            prs: null,
+            prs: this.cache.get(key)?.prs ?? null,
             expiresAt: Date.now() + this.failureTtlMs,
           });
         }
