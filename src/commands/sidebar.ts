@@ -424,7 +424,7 @@ export async function repinSidebarPaneWidth(
     )
       .split(" ")
       .map(Number);
-    if (!Number.isInteger(current) || current === width || zoomed) return;
+    if (!current || current === width || zoomed) return;
     await tmux("resize-pane", "-t", paneId, "-x", String(width));
   } catch {
     // Pane died mid-boot; nothing to pin.
