@@ -585,6 +585,7 @@ describe("SourcePicker", () => {
     /** What the daemon would answer for `/web` when asked now. */
     let webExcluded = false;
     let reads = 0;
+    let held: Promise<void> | undefined;
     const answer = <T,>(rows: T) =>
       json({
         repos: [
@@ -601,9 +602,15 @@ describe("SourcePicker", () => {
       {
         prs: async () => {
           reads += 1;
-          return answer({ prs: [openPR()] });
+          const response = answer({ prs: [openPR()] });
+          await held;
+          return response;
         },
-        issues: async () => answer({ issues: [] }),
+        issues: async () => {
+          const response = answer({ issues: [] });
+          await held;
+          return response;
+        },
         worktrees: async () => json({ repos: [] }),
       },
       {
@@ -638,6 +645,24 @@ describe("SourcePicker", () => {
     await harness.frame();
     expect(await rows()).toBe(2);
     expect(reads).toBe(3);
+
+    // Undone while a list that left it out is still on its way.
+    setFacts(factsOf("/web"));
+    webExcluded = true;
+    let release!: () => void;
+    held = new Promise<void>((done) => {
+      release = done;
+    });
+    harness.keys.pressKey("R");
+    await harness.frame();
+    expect(reads).toBe(4);
+    held = undefined;
+    webExcluded = false;
+    setFacts(factsOf());
+    release();
+    await harness.frame();
+    expect(await rows()).toBe(2);
+    expect(reads).toBe(5);
   });
 
   it("moves the cursor off a repo header that github.exclude just hid", async () => {

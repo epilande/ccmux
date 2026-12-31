@@ -394,15 +394,15 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     },
   );
   // Taken out of the list again: rows that were only hidden are back by
-  // themselves, but a list read while it was excluded has none to show.
+  // themselves, but a list read while it was excluded has none to show, and
+  // one still loading may be about to say the same.
   createEffect(
     on(excludedRoots, (now, before) => {
+      const back = [...(before ?? [])].filter((root) => !now.has(root));
+      if (back.length === 0) return;
+      const pending = (!prs() && !prError()) || (!issues() && !issueError());
       const lists = [...(prs()?.errors ?? []), ...(issues()?.errors ?? [])];
-      if (
-        lists.some(
-          (e) => e.excluded && before?.has(e.repoRoot) && !now.has(e.repoRoot),
-        )
-      )
+      if (pending || lists.some((e) => e.excluded && back.includes(e.repoRoot)))
         load();
     }),
   );
