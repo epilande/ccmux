@@ -1,7 +1,7 @@
 import { useStatusIcon } from "../utils/useStatusIcon";
 import { GroupHeader } from "./GroupHeader";
 import { viewTitle, type ViewMemory } from "../actions";
-import { narrowedTotal } from "../utils/repo-facts";
+import { cappedTotal, narrowedTotal } from "../utils/repo-facts";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
 import type { PanelEffects } from "./WorktreesPanel";
 import { useRenderer } from "@opentui/solid";
@@ -859,14 +859,22 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
 
   /** The narrowed repo's name, or null for all repos. */
   const scopeName = () => (scope() === null ? null : basename(scope()!));
-  /** The first GitHub failure known so far. A repo with no GitHub remote is
-   *  not one, so it neither shows here nor hides a failure listed after it. */
+  /** The repos GitHub could not be read for, PR failures first. One with no
+   *  GitHub remote is not among them: that is an answer. */
+  const repoErrors = () =>
+    [...(prs()?.errors ?? []), ...(issues()?.errors ?? [])].filter(
+      (e) => !e.noRemote,
+    );
+  /** The first GitHub failure known so far. */
   const sourceError = () =>
-    prError() ??
-    issueError() ??
-    prs()?.errors.find((e) => !e.noRemote)?.error ??
-    issues()?.errors.find((e) => !e.noRemote)?.error ??
-    null;
+    prError() ?? issueError() ?? repoErrors()[0]?.error ?? null;
+  /** The footer's version of a per-repo failure: whose it is, then why. */
+  const repoErrorNote = () => {
+    const first = repoErrors()[0];
+    if (!first) return null;
+    const more = new Set(repoErrors().map((e) => e.repoRoot)).size - 1;
+    return `${first.repoName}${more ? ` (+${more} more)` : ""}: ${oneLine(first.error)}`;
+  };
   /**
    * What the rowless surface says. The gate above is a loading state, not an
    * absence: `emptyStateText` over it would read "No repository here".
@@ -902,6 +910,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
         sidebar={props.compact}
         tabs={props.tabs}
         note={note() ?? sourceNotice() ?? undefined}
+        noteYields={!note() && !prError() && !issueError()}
         noteColor={note() ? theme.yellow : theme.subtext}
       />
     </Show>
@@ -946,12 +955,34 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       { width: age, text: cells.age, fg: theme.overlay },
     ].filter((cell) => cell.width > 0);
   };
+  /** What a header's count is out of. A list cut at its cap says how many are
+   *  really open, narrowed or not; a search counts its matches instead. */
+  const headerTotal = (repo: SourceRepo) => {
+    const facts = props.facts?.repos;
+    const capped = filter().trim()
+      ? undefined
+      : cappedTotal(facts, repo.repoRoot, {
+          prs: repo.prs.length,
+          issues: repo.issues.length,
+        });
+    return (
+      capped ??
+      narrowedTotal(
+        facts,
+        "start",
+        scope(),
+        repo.prs.length + repo.issues.length,
+      )
+    );
+  };
   const sourceNotice = () => {
     // With no row to draw, the body already says this, and at 40 columns the
     // footer's `s all repos` is the only thing left naming the filter.
     if (scope() !== null && !hasRows(visible())) return null;
     return (
-      sourceError() ??
+      prError() ??
+      issueError() ??
+      repoErrorNote() ??
       (prs() === null || issues() === null ? "Checking GitHub…" : null)
     );
   };
@@ -1145,12 +1176,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
                           <GroupHeader
                             label={repo.repoName}
                             count={repo.prs.length + repo.issues.length}
-                            total={narrowedTotal(
-                              props.facts?.repos,
-                              "start",
-                              scope(),
-                              repo.prs.length + repo.issues.length,
-                            )}
+                            total={headerTotal(repo)}
                             width={listWidth()}
                             // Rows here have no right padding, so neither does
                             // the header: its rule ends where they do.

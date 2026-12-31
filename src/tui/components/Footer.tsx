@@ -214,6 +214,11 @@ function previewFocusHints(
  * full length keeps them so, with the droppable hints fitted into what is
  * left. A longer one (an error and its remedy) shrinks them to their bare
  * keys first, and only truncates if it still does not fit.
+ *
+ * `noteYields` is for a note about one repo of many, which is not worth the
+ * line: it is cut to what the hints leave, or to a third of the width where
+ * they leave less, before a pinned hint loses its words. Only a line with no
+ * room for that either falls back to the keys.
  */
 export function hintLine(
   view: View,
@@ -226,6 +231,7 @@ export function hintLine(
     removable?: boolean;
     tabs?: boolean;
     note?: string;
+    noteYields?: boolean;
   } = {},
 ): { note: string; hints: string } {
   const all = footerHints(view, opts);
@@ -244,6 +250,18 @@ export function hintLine(
   const pinned = all.filter((s) => s.rank === PINNED);
   const full = pinned.map((s) => s.text).join(HINT_SEPARATOR);
   const keys = pinned.map((s) => s.short ?? s.text).join(HINT_SEPARATOR);
+  if (opts.noteYields) {
+    const beside = (hints: string) =>
+      width - NOTE_GAP.length - displayWidth(hints);
+    const room = Math.max(
+      beside(fit(width)),
+      Math.min(beside(full), Math.floor(width / 3)),
+    );
+    if (room >= NOTE_MIN) {
+      const note = truncateText(opts.note, room) + NOTE_GAP;
+      return { note, hints: fit(width - displayWidth(note)) };
+    }
+  }
   const noted = displayWidth(opts.note) + NOTE_GAP.length;
   if (noted + displayWidth(full) <= width)
     return { note: opts.note + NOTE_GAP, hints: fit(width - noted) };
@@ -259,6 +277,9 @@ export function hintLine(
 }
 
 const NOTE_GAP = "  ";
+/** The least room a `noteYields` note is worth: a short repo name and a word
+ *  of its error. */
+const NOTE_MIN = 16;
 
 /** The rows `FooterBar` takes: its top border and its line. */
 export const FOOTER_BAR_ROWS = 2;
@@ -290,6 +311,8 @@ export const HintLine: Component<{
   removable?: boolean;
   tabs?: boolean;
   note?: string;
+  /** See {@link hintLine}. */
+  noteYields?: boolean;
   noteColor?: string;
 }> = (props) => {
   const line = () => hintLine(props.view, props.width, props);
