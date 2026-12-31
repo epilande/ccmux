@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import {
   ghProblem,
   runGh,
@@ -44,11 +45,12 @@ export async function defaultBranchOf(
     "--path-format=absolute",
     "--git-common-dir",
   ]);
-  if (common.exitCode !== 0)
+  const commonDir = common.stdout.trim();
+  // git before 2.31 echoes the path-format flag back and still exits 0, which
+  // would file every repo under one key.
+  if (common.exitCode !== 0 || !isAbsolute(commonDir))
     return { ok: false, error: "Cannot read the repository" };
-  return askedCache.answer(common.stdout.trim(), false, () =>
-    askGitHub(cwd, run),
-  );
+  return askedCache.answer(commonDir, false, () => askGitHub(cwd, run));
 }
 
 async function askGitHub(

@@ -42,6 +42,21 @@ describe("defaultBranchOf", () => {
     expect(asked).toBe(1);
   });
 
+  it("is unknown when an old git echoes the flag instead of a path", async () => {
+    let asked = 0;
+    const run: GhRun = async () => {
+      asked++;
+      return ok("trunk\n");
+    };
+    const answer = await defaultBranchOf(
+      "/d",
+      run,
+      git("--path-format=absolute\n.git"),
+    );
+    expect(answer.ok).toBe(false);
+    expect(asked).toBe(0);
+  });
+
   it("is unknown, not absent, when neither can say", async () => {
     const answer = await defaultBranchOf(
       "/c",
