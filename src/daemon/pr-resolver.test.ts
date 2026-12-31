@@ -389,9 +389,8 @@ describe("ghPRLookup", () => {
   });
 
   it("throws rather than guess when the default branch is unknown", async () => {
-    const run: GhRun = async () => ({ ...failed, spawnError: "ENOENT" });
     await expect(
-      ghPRLookup("/r", "trunk", run, gitAt("local", null)),
+      ghPRLookup("/r", "trunk", async () => failed, gitAt("local", null)),
     ).rejects.toThrow();
   });
 

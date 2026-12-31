@@ -10,10 +10,11 @@ import { runMetadataGit, type GitRun } from "./worktree-git";
 const ORIGIN_PREFIX = "refs/remotes/origin/";
 
 /** GitHub's answers, keyed by git common dir so linked worktrees share one. A
- *  default branch rarely moves, so a success is held far longer than a list. */
+ *  default branch rarely moves, so a success is held far longer than a list's;
+ *  a failure is held as long as one, so a refresh recovers both together. */
 const askedCache = new RepoAnswerCache<string>({
   ttlMs: 60 * 60_000,
-  failureTtlMs: 60_000,
+  failureTtlMs: 15_000,
 });
 
 /**

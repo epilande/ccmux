@@ -200,7 +200,7 @@ export async function ghPRLookup(
       // Exit 1 is "no such branch", which proves no fork PR. Anything else is
       // git failing to answer.
       if (read.exitCode !== 0 && read.exitCode !== 1) return null;
-      tip = read.stdout.trim();
+      tip = read.exitCode === 0 ? read.stdout.trim() : "";
     }
     return rows
       .filter(
