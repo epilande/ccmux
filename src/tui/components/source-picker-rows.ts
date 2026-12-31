@@ -172,6 +172,9 @@ export function buildSourceRepos(input: {
   issueError: string | null;
   worktrees: WorktreeListResponse | null;
   home: string | null;
+  /** Repos known to be in `github.exclude` now, which outranks lists read
+   *  before they were: their rows go without waiting for a re-read. */
+  excluded?: ReadonlySet<string>;
 }): SourceRepo[] {
   const names = new Map<string, string>();
   const note = (repoRoot: string, repoName: string) => {
@@ -194,6 +197,18 @@ export function buildSourceRepos(input: {
 
   const built: SourceRepo[] = [];
   for (const [repoRoot, repoName] of names) {
+    if (input.excluded?.has(repoRoot)) {
+      const section = { kind: "excluded" } as const;
+      built.push({
+        repoRoot,
+        repoName,
+        prs: [],
+        issues: [],
+        prSection: section,
+        issueSection: section,
+      });
+      continue;
+    }
     const worktrees = worktreesByRoot.get(repoRoot) ?? [];
     const prs = (
       input.prs?.repos.find((r) => r.repoRoot === repoRoot)?.prs ?? []

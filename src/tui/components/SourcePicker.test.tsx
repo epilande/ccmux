@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testRender } from "@opentui/solid";
+import { createSignal } from "solid-js";
 import { createMockKeys, createMockMouse } from "@opentui/core/testing";
 import {
   deliverEscape,
@@ -567,6 +568,76 @@ describe("SourcePicker", () => {
       setup!.renderer.destroy();
       fetchSpy!.mockRestore();
     }
+  });
+
+  it("follows an edit to github.exclude while it is open", async () => {
+    const factsOf = (...out: string[]): SourcePickerProps["facts"] => ({
+      headerPR: true,
+      repos: ["/repo", "/web"].map((repoRoot) => ({
+        repoRoot,
+        repoName: repoRoot.slice(1),
+        ...(out.includes(repoRoot)
+          ? { excluded: { value: true as const, updatedAt: 1, stale: false } }
+          : {}),
+      })),
+    });
+    const [facts, setFacts] = createSignal(factsOf());
+    /** What the daemon would answer for `/web` when asked now. */
+    let webExcluded = false;
+    let reads = 0;
+    const answer = <T,>(rows: T) =>
+      json({
+        repos: [
+          { repoRoot: "/repo", repoName: "repo", ...rows },
+          ...(webExcluded
+            ? []
+            : [{ repoRoot: "/web", repoName: "web", ...rows }]),
+        ],
+        errors: webExcluded
+          ? [{ ...excluded, repoRoot: "/web", repoName: "web" }]
+          : [],
+      });
+    const harness = await mount(
+      {
+        prs: async () => {
+          reads += 1;
+          return answer({ prs: [openPR()] });
+        },
+        issues: async () => answer({ issues: [] }),
+        worktrees: async () => json({ repos: [] }),
+      },
+      {
+        repo: null,
+        get facts() {
+          return facts();
+        },
+      },
+    );
+    const rows = async () =>
+      (await harness.frame()).split("#156 park the renderer").length - 1;
+    expect(await rows()).toBe(2);
+
+    // Its rows go on the next poll, with nothing asked again.
+    setFacts(factsOf("/web"));
+    expect(await rows()).toBe(1);
+    expect(reads).toBe(1);
+
+    // Undone, the rows it already had are simply back.
+    setFacts(factsOf());
+    expect(await rows()).toBe(2);
+    expect(reads).toBe(1);
+
+    // Undone after a refresh that left it out, it has to be asked.
+    setFacts(factsOf("/web"));
+    webExcluded = true;
+    harness.keys.pressKey("R");
+    expect(await rows()).toBe(1);
+    expect(reads).toBe(2);
+    webExcluded = false;
+    setFacts(factsOf());
+    await harness.frame();
+    expect(await rows()).toBe(2);
+    expect(reads).toBe(3);
   });
 
   it("marks a PR whose head a worktree holds, by SHA", async () => {

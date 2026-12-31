@@ -378,6 +378,35 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
   // dependency: cursor, fetched rows and local s changes must not re-fetch.
   createEffect(on(() => props.repo, rescope));
 
+  /** The repos in `github.exclude` as of the last facts poll, which sees an
+   *  edit while this view, loaded once, still holds the rows from before. */
+  const excludedRoots = createMemo(
+    () =>
+      new Set(
+        (props.facts?.repos ?? [])
+          .filter((r) => r.excluded)
+          .map((r) => r.repoRoot),
+      ),
+    undefined,
+    {
+      equals: (a, b) =>
+        a.size === b.size && [...a].every((root) => b.has(root)),
+    },
+  );
+  // Taken out of the list again: rows that were only hidden are back by
+  // themselves, but a list read while it was excluded has none to show.
+  createEffect(
+    on(excludedRoots, (now, before) => {
+      const lists = [...(prs()?.errors ?? []), ...(issues()?.errors ?? [])];
+      if (
+        lists.some(
+          (e) => e.excluded && before?.has(e.repoRoot) && !now.has(e.repoRoot),
+        )
+      )
+        load();
+    }),
+  );
+
   /** Every repo in scope, with each source's rows and state. */
   const repos = createMemo(() =>
     buildSourceRepos({
@@ -387,6 +416,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       issueError: issueError(),
       worktrees: worktrees(),
       home: scope(),
+      excluded: excludedRoots(),
     }),
   );
 
@@ -882,7 +912,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
    *  answer. */
   const repoErrors = () =>
     [...(prs()?.errors ?? []), ...(issues()?.errors ?? [])].filter(
-      (e) => !e.noRemote && !e.excluded,
+      (e) => !e.noRemote && !e.excluded && !excludedRoots().has(e.repoRoot),
     );
   /** The first GitHub failure known so far. */
   const sourceError = () =>
