@@ -13680,3 +13680,138 @@ describe("a picker window nobody is viewing", () => {
     expect(captureCount).toBe(1);
   });
 });
+
+describe("what App asks the daemon to refresh", () => {
+  let original: typeof fetch;
+  let polls: URL[] = [];
+  beforeEach(() => {
+    original = globalThis.fetch;
+    polls = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.startsWith("/repo-facts")) polls.push(url);
+      if (url.pathname.includes("prune-candidates"))
+        return Response.json({ candidates: [], skipped: [] });
+      const repo = { repoRoot: "/code/myapp", repoName: "myapp" };
+      if (url.pathname === "/worktrees")
+        return Response.json({
+          repos: [
+            {
+              ...repo,
+              worktrees: [
+                {
+                  ...repo,
+                  path: "/code/myapp",
+                  name: "myapp",
+                  branch: "main",
+                  tip: "abc",
+                  detached: false,
+                  isMain: true,
+                  locked: false,
+                  dirty: { dirty: false, modified: 0, untracked: 0 },
+                  upstream: null,
+                  sessions: [],
+                },
+              ],
+            },
+          ],
+        });
+      return Response.json({ repos: [], errors: [], headerPR: true });
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = original;
+  });
+
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await new Promise((done) => setTimeout(done, 0));
+      await setup.renderOnce();
+    }
+  };
+  const press = async (key: string) => {
+    setup.mockInput.pressKey(key);
+    await settle();
+  };
+  /** One project group, with the cursor on its header. */
+  const open = async (props: Record<string, unknown>) => {
+    await renderApp(120, 20, {
+      groupBy: "project",
+      persistent: true,
+      initialPreview: false,
+      ...props,
+    });
+    sseCallbacks!.onConnectionStateChange!("connected");
+    sseCallbacks!.onInit(
+      [
+        mockEnrichedSession({
+          id: "s1",
+          project: "myapp",
+          cwd: "/code/myapp",
+          mainRepoRoot: "/code/myapp",
+          worktreeRoot: "/code/myapp",
+          tmuxPane: "%1",
+        }),
+      ],
+      null,
+    );
+    await settle();
+  };
+  /** What the next read asks for, which `R` makes at once. */
+  const asked = async () => {
+    polls = [];
+    await press("R");
+    const query = polls.at(-1)?.searchParams;
+    return {
+      issues: query?.get("sources") === "1",
+      counts: query?.get("counts") === "1",
+    };
+  };
+
+  it("asks for counts, not issues, on Sessions with the tab strip", async () => {
+    await open({});
+    expect(await asked()).toEqual({ issues: false, counts: true });
+  });
+
+  it("asks for neither on Sessions with showTabs off, or in the sidebar", async () => {
+    await open({ showTabs: false });
+    expect(await asked()).toEqual({ issues: false, counts: false });
+    await open({ sidebar: true });
+    expect(await asked()).toEqual({ issues: false, counts: false });
+  });
+
+  for (const props of [{ showTabs: false }, { sidebar: true }])
+    it(`asks for issues only while PRs & issues is open, with ${JSON.stringify(props)}`, async () => {
+      await open(props);
+      await press("N");
+      // Narrowed to the cursor's repo, whose header reads `(n of total)`.
+      expect(await asked()).toEqual({ issues: true, counts: true });
+      await press("s");
+      expect(await asked()).toEqual({ issues: true, counts: false });
+      await press("q");
+      expect(await asked()).toEqual({ issues: false, counts: false });
+    });
+
+  it("asks for counts while a repo's preview shows them", async () => {
+    await open({ showTabs: false, initialPreview: true });
+    expect(setup.captureCharFrame()).toContain("│");
+    expect(await asked()).toEqual({ issues: false, counts: true });
+    await press("j");
+    expect(await asked()).toEqual({ issues: false, counts: false });
+    await press("k");
+    expect(await asked()).toEqual({ issues: false, counts: true });
+    await press("P");
+    expect(await asked()).toEqual({ issues: false, counts: false });
+  });
+
+  it("asks for counts in Worktrees while the cursor is on a repo header", async () => {
+    await open({ showTabs: false, initialPreview: true });
+    await press("W");
+    expect(await asked()).toEqual({ issues: false, counts: false });
+    await press("k");
+    expect(await asked()).toEqual({ issues: false, counts: true });
+    await press("q");
+    await press("P");
+    expect(await asked()).toEqual({ issues: false, counts: false });
+  });
+});

@@ -340,6 +340,7 @@ it("keeps a partial total's ~ through a restart that briefly omits a repo with n
         cache = createRepoFacts({
           connected: () => false,
           sources: () => false,
+          counts: () => true,
           cwd: () => "/github",
         });
         return (

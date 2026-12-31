@@ -44,7 +44,7 @@ function harness() {
   let now = 0;
   let enabled = true;
   let answer: SourceResult<OpenPR[]> = { ok: true, value: [pr] };
-  const calls = { local: 0, prs: 0, issues: 0 };
+  const calls = { local: 0, prs: 0, issues: 0, counts: 0 };
   const cache = new RepoFactsCache({
     now: () => now,
     roots: async () => ["/repo"],
@@ -60,6 +60,10 @@ function harness() {
     issues: async () => {
       calls.issues++;
       return { ok: true, value: [] };
+    },
+    counts: async () => {
+      calls.counts++;
+      return { ok: true, value: { prs: 1, issues: 0 } };
     },
   });
   return {
@@ -138,7 +142,7 @@ describe("repo facts", () => {
     const next = async (result: SourceResult<Counts>) => {
       answer = result;
       now += 60_001;
-      await cache.refresh(["/repo"]);
+      await cache.refresh(["/repo"], false, { counts: true });
       return cache.snapshot(["/repo"])[0]!;
     };
 
@@ -217,9 +221,62 @@ describe("repo facts", () => {
     const h = harness();
     h.disable();
     await h.cache.refresh(["/repo"]);
-    expect(h.calls).toEqual({ local: 1, prs: 0, issues: 0 });
-    await h.cache.refresh(["/repo"], false, true);
-    expect(h.calls).toEqual({ local: 1, prs: 1, issues: 1 });
+    expect(h.calls).toEqual({ local: 1, prs: 0, issues: 0, counts: 0 });
+    // Counts alone do not switch GitHub back on.
+    await h.cache.refresh(["/repo"], false, { counts: true });
+    expect(h.calls).toEqual({ local: 1, prs: 0, issues: 0, counts: 0 });
+    h.advance(10_001);
+    await h.cache.refresh(["/repo"], false, { sources: true });
+    expect(h.calls).toEqual({ local: 1, prs: 1, issues: 1, counts: 0 });
+    await h.cache.refresh(["/repo"], false, { sources: true, counts: true });
+    expect(h.calls).toEqual({ local: 1, prs: 1, issues: 1, counts: 1 });
+  });
+  it("reads PRs but neither issues nor counts for a client drawing neither", async () => {
+    const h = harness();
+    for (let i = 0; i < 3; i++) {
+      await h.cache.refresh(["/repo"]);
+      h.advance(60_001);
+    }
+    expect(h.calls).toEqual({ local: 3, prs: 3, issues: 0, counts: 0 });
+    // Nor does a forced refresh ask for what is not on screen.
+    await h.cache.refresh(["/repo"], true);
+    expect(h.calls).toEqual({ local: 4, prs: 4, issues: 0, counts: 0 });
+  });
+  it("reads issues and counts as soon as a client draws them", async () => {
+    const h = harness();
+    await h.cache.refresh(["/repo"]);
+    h.advance(100);
+    await h.cache.refresh(["/repo"], false, { counts: true });
+    expect(h.calls).toMatchObject({ prs: 1, issues: 0, counts: 1 });
+    expect(h.cache.snapshot(["/repo"])[0]?.counts?.value.prs).toBe(1);
+    await h.cache.refresh(["/repo"], false, { sources: true });
+    expect(h.calls).toMatchObject({ prs: 1, issues: 1, counts: 1 });
+  });
+  it("keeps what one client draws refreshing while another reads less", async () => {
+    const h = harness();
+    // Two pickers and a sidebar, each polling every 2s for three minutes.
+    for (let i = 0; i < 90; i++) {
+      await h.cache.refresh(["/repo"], false, { sources: true });
+      await h.cache.refresh(["/repo"], false, { counts: true });
+      await h.cache.refresh(["/repo"]);
+      h.advance(2_000);
+    }
+    expect(h.calls).toMatchObject({ prs: 3, issues: 3, counts: 3 });
+  });
+  it("stops reading issues and counts once nobody draws them, keeping the answer", async () => {
+    const h = harness();
+    await h.cache.refresh(["/repo"], false, { sources: true, counts: true });
+    expect(h.calls).toMatchObject({ issues: 1, counts: 1 });
+    for (let i = 0; i < 90; i++) {
+      h.advance(2_000);
+      await h.cache.refresh(["/repo"]);
+    }
+    expect(h.calls).toMatchObject({ prs: 4, issues: 1, counts: 1 });
+    // A dropped fact would read to the TUI as a restarted daemon.
+    expect(h.cache.snapshot(["/repo"])[0]?.counts).toMatchObject({
+      value: { prs: 1, issues: 0 },
+      stale: false,
+    });
   });
   it("publishes the local answer while GitHub is still pending", async () => {
     let resolve!: (answer: SourceResult<OpenPR[]>) => void;
@@ -396,6 +453,38 @@ describe("branch facts", () => {
       updatedAt: now,
       stale: false,
     });
+  });
+  it("does not trust a total nobody has refreshed to vouch for a full list", async () => {
+    let now = 0;
+    let branchReads = 0;
+    const cache = new RepoFactsCache({
+      now: () => now,
+      associate: async (_root, _branch, prs) => ({ ok: true, value: prs }),
+      upstream: async (_root, branch) => branch,
+      roots: async () => ["/repo"],
+      headerPR: async () => true,
+      local: async () => localRepo,
+      prs: async () => ({
+        ok: true,
+        value: Array.from({ length: 50 }, (_, i) => ({ ...pr, number: i + 1 })),
+      }),
+      issues: async () => failed,
+      counts: async () => ({ ok: true, value: { prs: 50, issues: 0 } }),
+      branchPRs: async () => {
+        branchReads++;
+        return { ok: true, value: [{ ...pr, number: 99 }] };
+      },
+    });
+    // The total says the 50 listed are all of them.
+    await cache.refresh(["/repo"], false, { counts: true });
+    expect(branchReads).toBe(0);
+    // An hour later, with the counts off screen, there may be a 51st.
+    now += 3_600_000;
+    await cache.refresh(["/repo"]);
+    expect(branchReads).toBe(1);
+    expect(
+      cache.snapshot(["/repo"])[0]?.branchPRs?.feature?.value.map((p) => p.id),
+    ).toEqual(["99"]);
   });
   it("finds a capped branch's PR under its own name when it tracks main", async () => {
     const queried: string[] = [];

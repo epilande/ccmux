@@ -119,7 +119,7 @@ describe("a repo with no remote", () => {
     }
     const facts = async () => {
       const body = (await (
-        await get(server, `/repo-facts?sources=1&${repoParam}`)
+        await get(server, `/repo-facts?sources=1&counts=1&${repoParam}`)
       ).json()) as { repos: { noRemote?: { stale: boolean } }[] };
       return body.repos[0]?.noRemote;
     };
