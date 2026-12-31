@@ -126,8 +126,10 @@ function carryFacts(
       merged.noRemote = carry("noRemote", prior.noRemote);
       carried = true;
     }
-    if (prior.excluded) {
-      merged.excluded = carry("excluded", prior.excluded);
+    // Read from the config, not from GitHub, so only a restarted daemon can
+    // be yet to send it. A running one that stops has let the repo back in.
+    if (prior.excluded && hold.has(holdKey(prior.repoRoot, "excluded"))) {
+      merged.excluded = prior.excluded;
       carried = true;
     }
   }
@@ -136,8 +138,7 @@ function carryFacts(
   const branches = repo.excluded
     ? []
     : Object.entries(prior.branchPRs ?? {}).filter(
-        ([branch]) =>
-          !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
+        ([branch]) => !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
       );
   if (branches.length) {
     merged.branchPRs = {
@@ -159,7 +160,8 @@ function carryFacts(
  *
  * A running daemon never deletes a fact it once had (a failed refresh only
  * marks it stale), except to swap `counts`, `noRemote` and `excluded` for
- * each other, which `carryFacts` treats as one. So a fact missing from the fresh answer
+ * each other, which `carryFacts` treats as one, and to drop `excluded` once
+ * the repo is let back in. So any other fact missing from the fresh answer
  * for a repo it still lists means a NEW daemon whose cache is still cold.
  * Replacing the data wholesale blanked every count, the group label and the
  * PR badges for the seconds the new daemon took to recompute them. Each such

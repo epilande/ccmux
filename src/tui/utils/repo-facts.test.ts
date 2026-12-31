@@ -280,7 +280,7 @@ describe("mergeRepoFacts", () => {
       factsCount([warm("/other")], "start"),
     );
   });
-  it("carries an exclusion through a restart, and replaces it once the repo is let back in", () => {
+  it("carries an exclusion through a restart, and drops it once the repo is let back in", () => {
     const excluded: WireRepoFacts = {
       ...bare("/repo"),
       excluded: { value: true, updatedAt: 1, stale: false },
@@ -289,9 +289,11 @@ describe("mergeRepoFacts", () => {
     expect(
       mergeRepoFacts([excluded], [bare("/repo")], held)[0]?.excluded?.stale,
     ).toBe(false);
-    expect(mergeRepoFacts([excluded], [bare("/repo")])[0]?.excluded?.stale).toBe(
-      true,
-    );
+    // No restart to wait out: a running daemon that stops sending it has let
+    // the repo back in, whether or not anyone is polling its counts.
+    expect(
+      mergeRepoFacts([excluded], [bare("/repo")])[0]?.excluded,
+    ).toBeUndefined();
     expect(mergeRepoFacts([excluded], [warm("/repo")])[0]).toEqual(
       warm("/repo"),
     );
