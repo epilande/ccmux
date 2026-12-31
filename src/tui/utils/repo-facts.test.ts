@@ -764,3 +764,64 @@ it("keeps the badge on a branch pushed without -u that has one local commit", as
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+describe("reading counts as they come on screen", () => {
+  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  /** A connected cache, with the `counts` param of every read it makes. */
+  function reader(initial: boolean) {
+    const reads: boolean[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      url: URL,
+    ) => {
+      reads.push(url.searchParams.get("counts") === "1");
+      return Response.json({ repos: [], headerPR: true });
+    }) as unknown as typeof fetch);
+    const [counts, setCounts] = createSignal(initial);
+    const dispose = createRoot((d) => {
+      createRepoFacts({
+        connected: () => true,
+        sources: () => false,
+        counts,
+        cwd: () => "/repo",
+      });
+      return d;
+    });
+    return {
+      reads,
+      setCounts,
+      dispose: () => {
+        dispose();
+        fetchSpy.mockRestore();
+      },
+    };
+  }
+
+  it("asks for them soon after, and again once they can have arrived", async () => {
+    const h = reader(false);
+    try {
+      await wait(0);
+      expect(h.reads).toEqual([false]);
+      h.setCounts(true);
+      await wait(1_100);
+      expect(h.reads).toEqual([false, true, true]);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("asks for nothing when they only pass by", async () => {
+    const h = reader(false);
+    try {
+      await wait(0);
+      for (let i = 0; i < 5; i++) {
+        h.setCounts(true);
+        await wait(5);
+        h.setCounts(false);
+      }
+      await wait(1_100);
+      expect(h.reads).toEqual([false]);
+    } finally {
+      h.dispose();
+    }
+  });
+});

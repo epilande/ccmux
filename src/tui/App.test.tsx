@@ -13689,7 +13689,7 @@ describe("what App asks the daemon to refresh", () => {
     polls = [];
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.pathname === "/repo-facts") polls.push(url);
+      if (url.pathname.startsWith("/repo-facts")) polls.push(url);
       if (url.pathname.includes("prune-candidates"))
         return Response.json({ candidates: [], skipped: [] });
       const repo = { repoRoot: "/code/myapp", repoName: "myapp" };
@@ -13757,7 +13757,10 @@ describe("what App asks the daemon to refresh", () => {
     );
     await settle();
   };
-  const asked = () => {
+  /** What the next read asks for, which `R` makes at once. */
+  const asked = async () => {
+    polls = [];
+    await press("R");
     const query = polls.at(-1)?.searchParams;
     return {
       issues: query?.get("sources") === "1",
@@ -13767,16 +13770,14 @@ describe("what App asks the daemon to refresh", () => {
 
   it("asks for counts, not issues, on Sessions with the tab strip", async () => {
     await open({});
-    expect(asked()).toEqual({ issues: false, counts: true });
+    expect(await asked()).toEqual({ issues: false, counts: true });
   });
 
   it("asks for neither on Sessions with showTabs off, or in the sidebar", async () => {
     await open({ showTabs: false });
-    expect(asked()).toEqual({ issues: false, counts: false });
-    polls = [];
+    expect(await asked()).toEqual({ issues: false, counts: false });
     await open({ sidebar: true });
-    expect(polls.length).toBeGreaterThan(0);
-    expect(asked()).toEqual({ issues: false, counts: false });
+    expect(await asked()).toEqual({ issues: false, counts: false });
   });
 
   for (const props of [{ showTabs: false }, { sidebar: true }])
@@ -13784,41 +13785,33 @@ describe("what App asks the daemon to refresh", () => {
       await open(props);
       await press("N");
       // Narrowed to the cursor's repo, whose header reads `(n of total)`.
-      expect(asked()).toEqual({ issues: true, counts: true });
+      expect(await asked()).toEqual({ issues: true, counts: true });
       await press("s");
-      expect(asked()).toEqual({ issues: true, counts: false });
+      expect(await asked()).toEqual({ issues: true, counts: false });
       await press("q");
-      expect(asked()).toEqual({ issues: false, counts: false });
+      expect(await asked()).toEqual({ issues: false, counts: false });
     });
 
   it("asks for counts while a repo's preview shows them", async () => {
     await open({ showTabs: false, initialPreview: true });
     expect(setup.captureCharFrame()).toContain("│");
-    expect(asked()).toEqual({ issues: false, counts: true });
+    expect(await asked()).toEqual({ issues: false, counts: true });
     await press("j");
-    expect(asked()).toEqual({ issues: false, counts: false });
+    expect(await asked()).toEqual({ issues: false, counts: false });
     await press("k");
-    expect(asked()).toEqual({ issues: false, counts: true });
+    expect(await asked()).toEqual({ issues: false, counts: true });
     await press("P");
-    expect(asked()).toEqual({ issues: false, counts: false });
+    expect(await asked()).toEqual({ issues: false, counts: false });
   });
 
   it("asks for counts in Worktrees while the cursor is on a repo header", async () => {
     await open({ showTabs: false, initialPreview: true });
     await press("W");
-    expect(asked()).toEqual({ issues: false, counts: false });
+    expect(await asked()).toEqual({ issues: false, counts: false });
     await press("k");
-    expect(asked()).toEqual({ issues: false, counts: true });
+    expect(await asked()).toEqual({ issues: false, counts: true });
     await press("q");
     await press("P");
-    expect(asked()).toEqual({ issues: false, counts: false });
-  });
-
-  it("reads again shortly after counts come on screen", async () => {
-    await open({ showTabs: false });
-    await press("N");
-    const before = polls.length;
-    await new Promise((done) => setTimeout(done, 1_000));
-    expect(polls.length).toBeGreaterThan(before);
+    expect(await asked()).toEqual({ issues: false, counts: false });
   });
 });

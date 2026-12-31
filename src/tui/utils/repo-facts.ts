@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { prColorOf } from "../components/session-columns";
 import { theme } from "../theme";
 import { getDaemonUrl } from "../../lib/config";
@@ -183,6 +183,9 @@ export function mergeRepoFacts(
  */
 const RESTART_HOLD_MS = 10_000;
 
+/** Counts have to stay on screen this long to be asked for, so a cursor
+ *  passing over a repo header on its way elsewhere costs no `gh` call. */
+const COUNTS_SETTLE_MS = 150;
 /** A poll returns before the count query it starts, which takes about half a
  *  second, so counts coming on screen are read again this soon. */
 const COUNTS_CATCH_UP_MS = 700;
@@ -312,19 +315,26 @@ export function createRepoFacts(options: {
   createEffect(() => {
     const connected = options.connected();
     const visible = options.visible?.() ?? true;
-    const counts = options.counts();
     void options.sources();
     generation++;
     onCleanup(() => {
       generation++;
     });
     if (!connected || !visible) return;
-    void refresh();
+    // Untracked: counts coming or going must not restart the poll.
+    untrack(() => void refresh());
     const timer = setInterval(() => void refresh(), 2_000);
     onCleanup(() => clearInterval(timer));
-    if (!counts) return;
-    const catchUp = setTimeout(() => void refresh(), COUNTS_CATCH_UP_MS);
-    onCleanup(() => clearTimeout(catchUp));
+  });
+  // Counts leaving the screen need no poll: the interest just lapses.
+  createEffect(() => {
+    if (!options.counts() || !options.connected()) return;
+    if (!(options.visible?.() ?? true)) return;
+    const timers = [
+      COUNTS_SETTLE_MS,
+      COUNTS_SETTLE_MS + COUNTS_CATCH_UP_MS,
+    ].map((ms) => setTimeout(() => void refresh(), ms));
+    onCleanup(() => timers.forEach(clearTimeout));
   });
   return { data, refresh };
 }
