@@ -301,6 +301,23 @@ describe("repo facts", () => {
       expect(h.calls["/excluded"]!.length).toBeGreaterThan(asked);
     });
 
+    it("asks again at once when the exclusion is undone inside the timer's interval", async () => {
+      const h = excludeHarness();
+      h.allow();
+      await h.read();
+      const asked = h.calls["/excluded"]!.length;
+      const want = { sources: true, counts: true };
+      // No clock advance: both edits land well inside the 60s interval.
+      h.exclude();
+      await h.cache.refresh(["/excluded"], false, want);
+      h.allow();
+      await h.cache.refresh(["/excluded"], false, want);
+      const [facts] = h.cache.snapshot(["/excluded"]);
+      expect(h.calls["/excluded"]!.length).toBeGreaterThan(asked);
+      expect(facts?.excluded).toBeUndefined();
+      expect(facts?.counts?.value).toEqual({ prs: 1, issues: 3 });
+    });
+
     it("drops an answer that lands after the repo was excluded", async () => {
       const h = excludeHarness();
       h.allow();

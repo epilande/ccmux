@@ -168,7 +168,12 @@ export class RepoFactsCache {
        *  left behind would be drawn as current. */
       const settleExcluded = () => {
         if (!excluded()) {
+          if (!facts.excluded) return;
           delete facts.excluded;
+          // Allowed again: ask now, not once the timer comes round to a
+          // repo it last asked about before the exclusion.
+          for (const key of this.attempted.keys())
+            if (key.startsWith(`${root}\n`)) this.attempted.delete(key);
           return;
         }
         facts.excluded ??= { value: true, updatedAt: this.now(), stale: false };
