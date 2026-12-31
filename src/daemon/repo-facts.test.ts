@@ -688,6 +688,63 @@ describe("branch facts", () => {
       cache.snapshot(["/repo"])[0]?.branchPRs?.feature?.value.map((p) => p.id),
     ).toEqual(["2"]);
   });
+  it("never badges or queries the default branch of a capped repo", async () => {
+    const queried: string[] = [];
+    let trunk: SourceResult<string> = { ok: true, value: "trunk" };
+    let now = 0;
+    const cache = new RepoFactsCache({
+      now: () => now,
+      // Every PR would match, so only the default-branch rule can hold one back.
+      associate: async (_root, _branch, prs) => ({ ok: true, value: prs }),
+      upstream: async () => "trunk",
+      defaultBranch: async () => trunk,
+      roots: async () => ["/repo"],
+      headerPR: async () => true,
+      local: async () => ({
+        ...repo,
+        worktrees: [
+          { path: "/repo", branch: "trunk", isMain: true },
+          { path: "/repo-feature", branch: "feature", isMain: false },
+        ],
+      }),
+      prs: async () => ({
+        ok: true,
+        value: Array.from({ length: 50 }, (_, i) => ({ ...pr, number: i + 1 })),
+      }),
+      issues: async () => failed,
+      branchPRs: async (_root, branch) => {
+        queried.push(branch);
+        return { ok: true, value: [pr] };
+      },
+    });
+    await cache.refresh(["/repo"]);
+    const facts = () => cache.snapshot(["/repo"])[0]?.branchPRs;
+    // `feature` tracks trunk, and is still only asked about by its own name.
+    expect(queried).toEqual(["feature"]);
+    expect(facts()?.trunk).toEqual({ value: [], updatedAt: 0, stale: false });
+    expect(facts()?.feature?.value.map((p) => p.id)).toEqual(["2"]);
+
+    // Unknown is not "none": nothing is queried that might be the default.
+    trunk = failed;
+    now = 60_001;
+    await cache.refresh(["/repo"]);
+    expect(queried).toEqual(["feature"]);
+    expect(facts()?.feature?.stale).toBe(true);
+    expect(facts()?.feature?.value.map((p) => p.id)).toEqual(["2"]);
+  });
+  it("badges no default branch from a complete list either", async () => {
+    const cache = new RepoFactsCache({
+      associate: async (_root, _branch, prs) => ({ ok: true, value: prs }),
+      defaultBranch: async () => ({ ok: true, value: "feature" }),
+      roots: async () => ["/repo"],
+      headerPR: async () => true,
+      local: async () => localRepo,
+      prs: async () => ({ ok: true, value: [pr] }),
+      issues: async () => failed,
+    });
+    await cache.refresh(["/repo"]);
+    expect(cache.snapshot(["/repo"])[0]?.branchPRs?.feature?.value).toEqual([]);
+  });
   for (const name of ["constructor", "toString", "__proto__"]) {
     it(`does not fabricate stale facts for an unanswered ${name} branch`, async () => {
       const local = {

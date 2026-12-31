@@ -1,7 +1,8 @@
 /**
  * Route tests for the preview detail reads: `GET /worktrees/detail`,
  * `GET /prs/detail` and `GET /issues/detail`, and for what `GET /prs`,
- * `GET /issues` and `GET /repo-facts` say about a repo with no remote.
+ * `GET /issues` and `GET /repo-facts` say about a repo with no GitHub
+ * remote.
  *
  * The repo is a real one in a temp dir, because what the worktree route
  * guards is git's own list of registered worktrees; `gh` is a stub through
@@ -96,14 +97,14 @@ afterAll(() => {
 const get = (server: Internals, path: string) =>
   server.handleRequest(new Request(`http://localhost${path}`));
 
-// `gh` is the machine's own here, on purpose: git settles that a repo has no
-// remote, so the answer is the same with gh missing, logged out or working.
-describe("a repo with no remote", () => {
+describe("a repo with no GitHub remote", () => {
   type List = { repos: unknown[]; errors: { noRemote?: boolean }[] };
   const list = async (server: Internals, path: string) =>
     (await (await get(server, path)).json()) as List;
 
-  it("is a settled answer on every route, until a remote is added", async () => {
+  // `gh` is the machine's own here, on purpose: git settles that a repo has no
+  // remote, so the answer is the same with gh missing, logged out or working.
+  it("is a settled answer on every route", async () => {
     const local = join(dir, "local-only");
     mkdirSync(local);
     git(local, "init", "-q", "-b", "main");
@@ -126,14 +127,42 @@ describe("a repo with no remote", () => {
     const deadline = Date.now() + 4_000;
     while (!(await facts()) && Date.now() < deadline) await Bun.sleep(20);
     expect(await facts()).toMatchObject({ value: true, stale: false });
+  });
 
-    // A host gh does not know: a failure, not a missing remote. The refresh
-    // asks again rather than serving the held answer.
-    git(local, "remote", "add", "origin", "git@ghe.example.test:o/r.git");
-    for (const path of ["/prs", "/issues"]) {
-      const answer = await list(server, `${path}?refresh=1&${repoParam}`);
-      expect(answer.errors).toHaveLength(1);
-      expect(answer.errors[0]).not.toHaveProperty("noRemote");
+  it("is settled by gh's own word for a host it does not know, and asked again on refresh", async () => {
+    const mirror = join(dir, "mirror");
+    const bin = join(dir, "bin");
+    mkdirSync(mirror);
+    mkdirSync(bin);
+    git(mirror, "init", "-q", "-b", "main");
+    git(mirror, "remote", "add", "origin", "git@gitlab.example.test:o/r.git");
+    const stubGh = (stderr: string) =>
+      writeFileSync(
+        join(bin, "gh"),
+        `#!/bin/sh\nprintf '%s\\n' '${stderr}' >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      const server = createServer();
+      const repoParam = `repo=${encodeURIComponent(mirror)}`;
+      stubGh(
+        "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`",
+      );
+      for (const route of ["/prs", "/issues"]) {
+        const answer = await list(server, `${route}?${repoParam}`);
+        expect(answer.errors).toMatchObject([{ noRemote: true }]);
+      }
+      // Any other failure on the same repo is still one.
+      stubGh("HTTP 502: Bad Gateway");
+      for (const route of ["/prs", "/issues"]) {
+        const answer = await list(server, `${route}?refresh=1&${repoParam}`);
+        expect(answer.errors).toHaveLength(1);
+        expect(answer.errors[0]).not.toHaveProperty("noRemote");
+      }
+    } finally {
+      process.env.PATH = path;
     }
   });
 });

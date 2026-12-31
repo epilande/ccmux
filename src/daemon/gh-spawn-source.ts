@@ -15,9 +15,11 @@
 
 import { localBranchExists, withRepoLock } from "./worktree-create";
 import {
+  classifyRemoteHosting,
   hasNoRemote,
   listWorktrees,
   runGit,
+  runMetadataGit,
   type GitRun,
 } from "./worktree-git";
 
@@ -129,26 +131,39 @@ export type SourceResult<T> =
   | {
       ok: false;
       error: string;
-      /** The repo has no remote at all: a settled answer (it has no PRs or
-       *  issues) rather than a lookup that failed. See {@link settleNoRemote}. */
+      /** The repo has no remote `gh` can serve: a settled answer (it has no PRs
+       *  or issues) rather than a lookup that failed. See {@link settleNoRemote}. */
       noRemote?: true;
       /** The repo is in `github.exclude`: settled the same way, and `gh` was
        *  never asked. */
       excluded?: true;
     };
 
+/** gh's own words for a repo whose remotes are all on hosts it has no login
+ *  for. `gh api` puts a prefix of its own in front. */
+const UNKNOWN_HOST = /none of the git remotes .*point to a known GitHub host/i;
+
 /**
- * `result`, marked `noRemote` when it failed in a repo that has no remote.
+ * `result`, marked `noRemote` when it failed in a repo with no GitHub remote:
+ * no remote at all, or only ones on hosts `gh` does not know (GitLab, say).
+ *
+ * The second takes gh's word for it, except about a github.com remote: a `gh`
+ * logged in to an Enterprise host alone does not know github.com either, and
+ * that is a missing login, not a missing remote.
  *
  * Asked only once `gh` has failed, so a repo that answers pays nothing for
- * it, and asked again on every lookup, so a remote added later is seen.
+ * it, and asked again on every lookup, so a remote or a login added later is
+ * seen.
  */
 export async function settleNoRemote<T>(
   cwd: string,
   result: SourceResult<T>,
 ): Promise<SourceResult<T>> {
-  if (result.ok || !(await hasNoRemote(cwd))) return result;
-  return { ...result, noRemote: true };
+  if (result.ok) return result;
+  const settled = UNKNOWN_HOST.test(result.error)
+    ? (await classifyRemoteHosting(cwd, runMetadataGit)) === "unknown"
+    : await hasNoRemote(cwd);
+  return settled ? { ...result, noRemote: true } : result;
 }
 
 export function readString(

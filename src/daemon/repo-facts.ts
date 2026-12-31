@@ -24,7 +24,7 @@ export interface RepoFacts {
   prs?: RepoFact<OpenPR[]>;
   issues?: RepoFact<OpenIssue[]>;
   counts?: RepoFact<RepoSourceCounts>;
-  /** The repo has no remote, so there is nothing to count: the settled
+  /** The repo has no GitHub remote, so there is nothing to count: the settled
    *  alternative to `counts`, never beside it. */
   noRemote?: RepoFact<true>;
   /** The repo is in `github.exclude`, so GitHub is never asked about it:
@@ -76,6 +76,8 @@ interface Dependencies {
   ) => Promise<SourceResult<OpenPR[]>>;
   associate?: typeof associatedBranchPRs;
   upstream?: (root: string, branch: string) => Promise<string>;
+  /** The repo's default branch, which never carries a badge. */
+  defaultBranch?: (root: string) => Promise<SourceResult<string>>;
   headerPR: () => Promise<boolean>;
   now?: () => number;
 }
@@ -261,6 +263,13 @@ export class RepoFactsCache {
               ) ?? [],
           ),
         ];
+        let asked: Promise<SourceResult<string>> | undefined;
+        const defaultBranch = async (): Promise<string | null> => {
+          if (!this.deps.defaultBranch) return null;
+          const answer = await (asked ??= this.deps.defaultBranch(root));
+          if (!answer.ok) throw new Error(answer.error);
+          return answer.value;
+        };
         await mapWithConcurrency(branches, 3, (branch) =>
           this.run(`${root}\nbranch:${branch}`, force, async () => {
             const previous =
@@ -270,6 +279,18 @@ export class RepoFactsCache {
             try {
               const all = facts.prs;
               if (!all || all.stale) throw new Error("unavailable");
+              // Nothing to match means nothing to rule out, so a repo with no
+              // PRs (or no remote) never asks.
+              const trunk = all.value.length ? await defaultBranch() : null;
+              if (trunk === branch) {
+                // An empty answer rather than none: the TUI carries a missing
+                // one over from the daemon before a restart.
+                facts.branchPRs = {
+                  ...facts.branchPRs,
+                  [branch]: { value: [], updatedAt: this.now(), stale: false },
+                };
+                return;
+              }
               // A full repo snapshot can answer every branch without another
               // request. At the display cap, query the branch independently so
               // older PRs on an active checkout cannot disappear from badges.
@@ -283,7 +304,7 @@ export class RepoFactsCache {
                   facts.counts.value.prs <= all.value.length);
               const result = complete
                 ? { ok: true as const, value: all.value }
-                : await this.branchQuery(root, branch, force);
+                : await this.branchQuery(root, branch, trunk, force);
               if (!result?.ok) throw new Error("unavailable");
               const associated = await (
                 this.deps.associate ?? associatedBranchPRs
@@ -317,10 +338,12 @@ export class RepoFactsCache {
     });
   }
   /** A branch cut from origin/main tracks `main`, so its PR is only found under
-   *  its own name; query both when the upstream head differs. */
+   *  its own name; query both when the upstream head differs. Never the
+   *  default branch: forks open PRs from theirs, and none are this branch's. */
   private async branchQuery(
     root: string,
     branch: string,
+    trunk: string | null,
     force: boolean,
   ): Promise<SourceResult<OpenPR[]> | undefined> {
     const lookup = this.deps.branchPRs;
@@ -329,7 +352,8 @@ export class RepoFactsCache {
       root,
       branch,
     );
-    const names = upstream === branch ? [branch] : [upstream, branch];
+    const names =
+      upstream === branch || upstream === trunk ? [branch] : [upstream, branch];
     const results = await Promise.all(
       names.map((name) => lookup(root, name, force)),
     );
