@@ -10,7 +10,18 @@ import {
   PREFS_FILE,
   resolvedHomeDir,
 } from "../lib/config";
-import { getPreferences } from "../lib/preferences";
+import {
+  getPreferences,
+  getPreferencesSync,
+  PreferencesFileError,
+  readPreferencesFile,
+  type Preferences,
+} from "../lib/preferences";
+import {
+  GITHUB_EXCLUDED_MESSAGE,
+  githubExcludeFrom,
+  type GithubExclude,
+} from "../lib/github-exclude";
 import {
   resolveWorktreePath,
   validateWorktreeConfig,
@@ -591,6 +602,17 @@ type PRListAnswer = Awaited<ReturnType<typeof listOpenPRs>>;
 type IssueListAnswer = Awaited<ReturnType<typeof listOpenIssues>>;
 
 /**
+ * What every list and total answers for a repo in `github.exclude`, without
+ * asking `gh`. Shaped as a failure for the same reason `noRemote` is: a
+ * client older than the `excluded` field shows the `error`.
+ */
+const GITHUB_EXCLUDED_RESULT = {
+  ok: false,
+  error: GITHUB_EXCLUDED_MESSAGE,
+  excluded: true,
+} as const;
+
+/**
  * How many per-item answers each detail cache (`GET /prs/detail`,
  * `GET /issues/detail`) keeps. Keys are `<root>#<n>` and grow with every row
  * a cursor settles on, so unlike the per-repo caches this one needs a bound.
@@ -872,12 +894,32 @@ export class DaemonServer {
    *  getAgentByType accessor pattern so the server never imports daemon state. */
   private getScanHealth: () => DaemonHealth;
   private headerPR = true;
+  /**
+   * The compiled `github.exclude` preference: the repos, by main checkout
+   * root, that no background or list `gh` call is made for. Read before the
+   * server answers anything (`loadGithubExclude` in the constructor), since
+   * the first SSE `init` already starts PR lookups, and re-read wherever
+   * `headerFacts.pr` is, so an edit applies without a restart. A plain field
+   * so a test can stub it through `ServerInternals`.
+   *
+   * Every gate is HERE and in `RepoFactsCache`, and deliberately not inside
+   * `PRResolver`: the prune scan reads PR state through that same resolver,
+   * and a worktree is only safe to remove once GitHub has said its PR is not
+   * open, excluded repo or not.
+   */
+  private githubExclude: GithubExclude;
+  /** The raw value `githubExclude` was compiled from, to recompile (and
+   *  report a problem) once per change rather than once per poll. */
+  private githubExcludeRaw: string;
+  /** Why `ccmux.json` could not be read last time, to report it once. */
+  private preferencesProblem: string | null = null;
   /** Names this daemon instance on every `/repo-facts` answer (see
    *  `RepoFactsResponse.daemonId`). */
   private readonly daemonId = crypto.randomUUID();
   private repoFacts = new RepoFactsCache({
     roots: () => this.cachedSessionRepoRoots(),
     local: (root) => listRepoWorktreeInventory(root),
+    excluded: (root) => this.githubExclude.matches(root),
     counts: async (root) =>
       settleNoRemote(root, await readRepoSourceCounts(root)),
     prs: (root, refresh) => this.openPRsFor(root, refresh),
@@ -885,10 +927,18 @@ export class DaemonServer {
       this.branchPRCache.answer(`${root}\0${branch}`, refresh === true, () =>
         listOpenPRs(root, undefined, branch),
       ),
-    defaultBranch: (root) => defaultBranchOf(root),
+    // Checked again at the `gh` call, which comes after two git reads. It
+    // throws because a rejection is not cached, where a failure would be.
+    defaultBranch: (root) =>
+      defaultBranchOf(root, async (cwd, args) => {
+        if (this.githubExclude.matches(root))
+          throw new Error(GITHUB_EXCLUDED_MESSAGE);
+        return runGh(cwd, args);
+      }),
     issues: (root, refresh) => this.openIssuesFor(root, refresh),
     headerPR: async () => {
-      this.headerPR = (await getPreferences()).headerFacts?.pr !== false;
+      const preferences = await this.reloadPreferences();
+      this.headerPR = preferences.headerFacts?.pr !== false;
       return this.headerPR;
     },
   });
@@ -1094,6 +1144,73 @@ export class DaemonServer {
         this.onBranchPRsChanged(cwd, branch);
       },
     });
+    const { github } = getPreferencesSync();
+    this.githubExcludeRaw = JSON.stringify(github ?? null);
+    this.githubExclude = this.compileGithubExclude(github);
+  }
+
+  private compileGithubExclude(github: unknown): GithubExclude {
+    const compiled = githubExcludeFrom(github, { home: this.homeDir });
+    // The daemon log is where a hand-edited value is reported; `ccmux config
+    // set` refuses the same values before they are written.
+    for (const problem of compiled.problems) {
+      console.warn(`ccmux: github.exclude: ${problem}`);
+    }
+    return compiled;
+  }
+
+  /**
+   * The preferences as they are now, with `github.exclude` applied. A file
+   * that can't be read or parsed (a stray comma) gives no preferences, like
+   * {@link getPreferences}, but says nothing about the exclude list: the last
+   * valid one stays, or one typo would ask GitHub about every excluded repo.
+   */
+  private async reloadPreferences(): Promise<Preferences> {
+    try {
+      const preferences = await readPreferencesFile();
+      this.preferencesProblem = null;
+      this.loadGithubExclude(preferences);
+      return preferences;
+    } catch (err) {
+      if (!(err instanceof PreferencesFileError)) throw err;
+      if (err.reason !== this.preferencesProblem) {
+        this.preferencesProblem = err.reason;
+        console.warn(
+          `ccmux: github.exclude: cannot read ${PREFS_FILE}: ${err.reason}; keeping the last valid list`,
+        );
+      }
+      return {};
+    }
+  }
+
+  /**
+   * Take `github.exclude` from a fresh read of the preferences. When it
+   * changed, every visible row is re-sent: a repo just excluded loses its
+   * badges now rather than at its next organic event, and one just let back
+   * in starts its lookups.
+   */
+  private loadGithubExclude(preferences: Preferences): void {
+    const raw = JSON.stringify(preferences.github ?? null);
+    if (raw === this.githubExcludeRaw) return;
+    this.githubExcludeRaw = raw;
+    this.githubExclude = this.compileGithubExclude(preferences.github);
+    for (const id of this.visibleSessions) this.rebroadcastSession(id);
+  }
+
+  /**
+   * Whether the per-session PR lookup is off for `cwd` because its repo is
+   * excluded. Read from the git cache alone (an expired entry still names
+   * the right repo). With an exclude list set, a cwd git has not answered
+   * for yet is treated as excluded: its repo is unknown, and the lookup
+   * starts on the answer anyway. With none set this is always false, so
+   * nothing changes for a user who never touches the setting.
+   */
+  private prLookupsExcluded(
+    cwd: string,
+    info: GitInfo | undefined = this.gitInfoCache.get(cwd)?.info,
+  ): boolean {
+    if (this.githubExclude.empty) return false;
+    return !info || this.githubExclude.matches(info.mainRepoRoot);
   }
 
   /**
@@ -1137,6 +1254,7 @@ export class DaemonServer {
     for (let i = 0; i < len; i++) {
       const session = sessions[(this.sweepOffset + i) % len];
       const cwd = this.effectiveCwd(session, paneCache);
+      if (this.prLookupsExcluded(cwd)) continue;
       const branch =
         this.gitInfoCache.get(cwd)?.info.branch ?? session.gitBranch;
       this.prResolver.get(cwd, branch);
@@ -1411,11 +1529,10 @@ export class DaemonServer {
   /** Refresh the PRs for the branch a git answer gives `cwd` (or, when it
    *  names none, the session's own), for a row the daemon sends. */
   private refreshPRs(cwd: string, branch: string | null): void {
-    if (!this.headerPR || !branch) return;
-    this.scheduleRefresh(
-      `pr\0${cwd}\0${branch}`,
-      () => void this.prResolver.get(cwd, branch),
-    );
+    if (!this.headerPR || !branch || this.prLookupsExcluded(cwd)) return;
+    this.scheduleRefresh(`pr\0${cwd}\0${branch}`, () => {
+      if (!this.prLookupsExcluded(cwd)) this.prResolver.get(cwd, branch);
+    });
   }
 
   /**
@@ -1438,7 +1555,7 @@ export class DaemonServer {
     if (this.gitProjectName(gitInfo.mainRepoRoot, cwd) === null) {
       deriveProject(cwd, session.project, { homeDir: this.homeDir });
     }
-    if (!localOnly && this.headerPR) {
+    if (!localOnly && this.headerPR && !this.prLookupsExcluded(cwd, gitInfo)) {
       this.prResolver.get(cwd, gitInfo.branch ?? session.gitBranch);
     }
     return this.composeSession(session, paneInfo, gitInfo, localOnly);
@@ -1469,9 +1586,12 @@ export class DaemonServer {
     const facts = this.gitFacts(session, effectiveCwd, gitInfo);
     // The cached value only. Refreshes start elsewhere, once git has
     // answered, and onBranchPRsChanged re-broadcasts when one lands a new
-    // value.
+    // value. The exclude check is not redundant with the ones on the
+    // lookups: a prune scan fills this same cache for an excluded repo.
     const branchPRs =
-      localOnly || !this.headerPR
+      localOnly ||
+      !this.headerPR ||
+      this.prLookupsExcluded(effectiveCwd, gitInfo)
         ? null
         : this.prResolver.peek(effectiveCwd, facts.gitBranch);
     // Derived exactly like tmuxTarget, off the same paneInfo: a Claude
@@ -1777,13 +1897,13 @@ export class DaemonServer {
     // TTL plus this interval; landed changes broadcast through
     // onBranchPRsChanged like any other refresh.
     this.prSweepInterval = setInterval(() => {
-      // sweepBranchPRs is synchronous; a throw here would otherwise escape
-      // uncaught from a setInterval callback and crash the daemon.
-      try {
-        this.sweepBranchPRs();
-      } catch (err) {
-        console.error("PR sweep failed:", err);
-      }
+      // `github.exclude` is otherwise re-read only while a client polls
+      // `/repo-facts`. With none open, an edit would leave this sweep asking
+      // about a repo that was just excluded until the next restart.
+      void this.reloadPreferences()
+        .then(() => this.sweepBranchPRs())
+        // A throw here would otherwise go unhandled and crash the daemon.
+        .catch((err) => console.error("PR sweep failed:", err));
     }, PR_SWEEP_INTERVAL_MS);
 
     console.log(`Daemon server listening on ${DAEMON_HOST}:${DAEMON_PORT}`);
@@ -2248,6 +2368,9 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     const showAll = url.searchParams.get("all") === "true";
+    // A session read starts PR lookups, so it takes an edit made since the
+    // last poll or sweep first (`ccmux show`, or a picker just opened).
+    await this.reloadPreferences();
     let sessions = this.sessionManager.getSessions();
     if (!showAll) sessions = sessions.filter((s) => isVisibleSession(s));
     return Response.json(
@@ -2777,6 +2900,9 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     try {
+      // An edit made a moment ago applies to this answer: the list is read
+      // on a key press, which can come before the next poll or sweep.
+      await this.reloadPreferences();
       const sessions = await this.enrichSessions(
         this.sessionManager.getSessions(),
       );
@@ -2811,6 +2937,7 @@ export class DaemonServer {
             repoName,
             error: result.error,
             ...(result.noRemote ? { noRemote: true } : {}),
+            ...(result.excluded ? { excluded: true } : {}),
           });
         }
       }
@@ -2826,6 +2953,9 @@ export class DaemonServer {
 
   /** One repo's open PRs, through the cache that is also the per-repo lock. */
   private openPRsFor(repoRoot: string, refresh = false): Promise<PRListAnswer> {
+    if (this.githubExclude.matches(repoRoot)) {
+      return Promise.resolve(GITHUB_EXCLUDED_RESULT);
+    }
     return this.prListCache.answer(repoRoot, refresh, async () =>
       settleNoRemote(repoRoot, await listOpenPRs(repoRoot)),
     );
@@ -2851,6 +2981,7 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     try {
+      await this.reloadPreferences();
       const sessions = await this.enrichSessions(
         this.sessionManager.getSessions(),
       );
@@ -2879,6 +3010,7 @@ export class DaemonServer {
             repoName,
             error: result.error,
             ...(result.noRemote ? { noRemote: true } : {}),
+            ...(result.excluded ? { excluded: true } : {}),
           });
         }
       }
@@ -2897,6 +3029,9 @@ export class DaemonServer {
     repoRoot: string,
     refresh = false,
   ): Promise<IssueListAnswer> {
+    if (this.githubExclude.matches(repoRoot)) {
+      return Promise.resolve(GITHUB_EXCLUDED_RESULT);
+    }
     return this.issueListCache.answer(repoRoot, refresh, async () =>
       settleNoRemote(repoRoot, await listOpenIssues(repoRoot)),
     );
@@ -3291,6 +3426,7 @@ export class DaemonServer {
       );
     }
 
+    await this.reloadPreferences();
     return Response.json(
       { session: await this.enrichSession(session) },
       { headers },
@@ -5334,6 +5470,7 @@ export class DaemonServer {
     const stream = new ReadableStream<string>({
       start: async (controller) => {
         await this.prefetchGitInfo();
+        await this.reloadPreferences();
         // Gone while git was answering: never registered, nothing to undo.
         if (cancelled) return;
 

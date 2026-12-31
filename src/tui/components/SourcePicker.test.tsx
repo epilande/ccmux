@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testRender } from "@opentui/solid";
+import { createSignal } from "solid-js";
 import { createMockKeys, createMockMouse } from "@opentui/core/testing";
 import {
   deliverEscape,
@@ -521,6 +522,193 @@ describe("SourcePicker", () => {
       setup!.renderer.destroy();
       fetchSpy!.mockRestore();
     }
+  });
+
+  /** A `github.exclude` repo's entry in `errors`. */
+  const excluded = {
+    repoRoot: "/gitlab-api",
+    repoName: "gitlab-api",
+    error: "Excluded by github.exclude",
+    excluded: true as const,
+  };
+
+  it("draws the same view with or without a repo in github.exclude", async () => {
+    const without = await (await mountWithErrors([], { repo: null })).frame();
+    setup!.renderer.destroy();
+    fetchSpy!.mockRestore();
+    const beside = await (
+      await mountWithErrors([excluded], { repo: null })
+    ).frame();
+    expect(beside).toContain("#156 park the renderer while hidden");
+    expect(beside).toBe(without);
+  });
+
+  it("shows a real failure listed after a repo in github.exclude", async () => {
+    const harness = await mountWithErrors([excluded, failing], {
+      repo: null,
+      width: 120,
+    });
+    const frame = await harness.frame();
+    expect(frame).toContain("gh: rate limited");
+    expect(frame).not.toContain("Excluded by");
+  });
+
+  it("says once, by name, that the narrowed repo is excluded", async () => {
+    for (const width of [120, 80, 40]) {
+      const harness = await mountWithErrors(
+        [excluded],
+        { repo: "/gitlab-api", width },
+        [],
+      );
+      const frame = await harness.frame();
+      expect(frame.split("is excluded by github.exclude")).toHaveLength(2);
+      expect(frame).toContain("gitlab-api");
+      expect(frame).not.toContain("Unavailable");
+      expect(frame).toContain("s all repos");
+      setup!.renderer.destroy();
+      fetchSpy!.mockRestore();
+    }
+  });
+
+  it("follows an edit to github.exclude while it is open", async () => {
+    const factsOf = (...out: string[]): SourcePickerProps["facts"] => ({
+      headerPR: true,
+      repos: ["/repo", "/web"].map((repoRoot) => ({
+        repoRoot,
+        repoName: repoRoot.slice(1),
+        ...(out.includes(repoRoot)
+          ? { excluded: { value: true as const, updatedAt: 1, stale: false } }
+          : {}),
+      })),
+    });
+    const [facts, setFacts] = createSignal(factsOf());
+    /** What the daemon would answer for `/web` when asked now. */
+    let webExcluded = false;
+    let reads = 0;
+    let held: Promise<void> | undefined;
+    const answer = <T,>(rows: T) =>
+      json({
+        repos: [
+          { repoRoot: "/repo", repoName: "repo", ...rows },
+          ...(webExcluded
+            ? []
+            : [{ repoRoot: "/web", repoName: "web", ...rows }]),
+        ],
+        errors: webExcluded
+          ? [{ ...excluded, repoRoot: "/web", repoName: "web" }]
+          : [],
+      });
+    const harness = await mount(
+      {
+        prs: async () => {
+          reads += 1;
+          const response = answer({ prs: [openPR()] });
+          await held;
+          return response;
+        },
+        issues: async () => {
+          const response = answer({ issues: [] });
+          await held;
+          return response;
+        },
+        worktrees: async () => json({ repos: [] }),
+      },
+      {
+        repo: null,
+        get facts() {
+          return facts();
+        },
+      },
+    );
+    const rows = async () =>
+      (await harness.frame()).split("#156 park the renderer").length - 1;
+    expect(await rows()).toBe(2);
+
+    // Its rows go on the next poll, with nothing asked again.
+    setFacts(factsOf("/web"));
+    expect(await rows()).toBe(1);
+    expect(reads).toBe(1);
+
+    // Undone, the rows it already had are simply back.
+    setFacts(factsOf());
+    expect(await rows()).toBe(2);
+    expect(reads).toBe(1);
+
+    // Undone after a refresh that left it out, it has to be asked.
+    setFacts(factsOf("/web"));
+    webExcluded = true;
+    harness.keys.pressKey("R");
+    expect(await rows()).toBe(1);
+    expect(reads).toBe(2);
+    webExcluded = false;
+    setFacts(factsOf());
+    await harness.frame();
+    expect(await rows()).toBe(2);
+    expect(reads).toBe(3);
+
+    // Undone while a list that left it out is still on its way.
+    setFacts(factsOf("/web"));
+    webExcluded = true;
+    let release!: () => void;
+    held = new Promise<void>((done) => {
+      release = done;
+    });
+    harness.keys.pressKey("R");
+    await harness.frame();
+    expect(reads).toBe(4);
+    held = undefined;
+    webExcluded = false;
+    setFacts(factsOf());
+    release();
+    await harness.frame();
+    expect(await rows()).toBe(2);
+    expect(reads).toBe(5);
+  });
+
+  it("moves the cursor off a repo header that github.exclude just hid", async () => {
+    const factsOf = (webExcluded: boolean): SourcePickerProps["facts"] => ({
+      headerPR: true,
+      repos: [
+        {
+          repoRoot: "/web",
+          repoName: "web",
+          ...(webExcluded
+            ? { excluded: { value: true, updatedAt: 1, stale: false } }
+            : {}),
+        },
+      ],
+    });
+    const [facts, setFacts] = createSignal(factsOf(false));
+    const scopes: (string | null)[] = [];
+    const harness = await mount(
+      {
+        prs: async () =>
+          json({
+            repos: [
+              { repoRoot: "/repo", repoName: "repo", prs: [openPR()] },
+              { repoRoot: "/web", repoName: "web", prs: [openPR()] },
+            ],
+            errors: [],
+          }),
+        issues: async () => json({ repos: [], errors: [] }),
+        worktrees: async () => json({ repos: [] }),
+      },
+      {
+        repo: null,
+        initialCursor: "repo:/web",
+        get facts() {
+          return facts();
+        },
+        actions: { onScope: (scope) => scopes.push(scope) },
+      },
+    );
+    await harness.frame();
+    setFacts(factsOf(true));
+    await harness.frame();
+    // `s` narrows to the repo the cursor is on.
+    harness.keys.pressKey("s");
+    await harness.frame();
+    expect(scopes).toEqual(["/repo"]);
   });
 
   it("marks a PR whose head a worktree holds, by SHA", async () => {

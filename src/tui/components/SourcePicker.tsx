@@ -378,6 +378,35 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
   // dependency: cursor, fetched rows and local s changes must not re-fetch.
   createEffect(on(() => props.repo, rescope));
 
+  /** The repos in `github.exclude` as of the last facts poll, which sees an
+   *  edit while this view, loaded once, still holds the rows from before. */
+  const excludedRoots = createMemo(
+    () =>
+      new Set(
+        (props.facts?.repos ?? [])
+          .filter((r) => r.excluded)
+          .map((r) => r.repoRoot),
+      ),
+    undefined,
+    {
+      equals: (a, b) =>
+        a.size === b.size && [...a].every((root) => b.has(root)),
+    },
+  );
+  // Taken out of the list again: rows that were only hidden are back by
+  // themselves, but a list read while it was excluded has none to show, and
+  // one still loading may be about to say the same.
+  createEffect(
+    on(excludedRoots, (now, before) => {
+      const back = [...(before ?? [])].filter((root) => !now.has(root));
+      if (back.length === 0) return;
+      const pending = (!prs() && !prError()) || (!issues() && !issueError());
+      const lists = [...(prs()?.errors ?? []), ...(issues()?.errors ?? [])];
+      if (pending || lists.some((e) => e.excluded && back.includes(e.repoRoot)))
+        load();
+    }),
+  );
+
   /** Every repo in scope, with each source's rows and state. */
   const repos = createMemo(() =>
     buildSourceRepos({
@@ -387,6 +416,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       issueError: issueError(),
       worktrees: worktrees(),
       home: scope(),
+      excluded: excludedRoots(),
     }),
   );
 
@@ -416,7 +446,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       ]),
   );
   const headerRepo = () =>
-    visible().find((r) => `repo:${r.repoRoot}` === cursorKey());
+    visible().find(
+      (r) =>
+        r.prs.length + r.issues.length > 0 &&
+        `repo:${r.repoRoot}` === cursorKey(),
+    );
   const currentRepo = () =>
     headerRepo()?.repoRoot ?? cursorRow()?.repoRoot ?? scope();
   /**
@@ -878,10 +912,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
   /** The narrowed repo's name, or null for all repos. */
   const scopeName = () => (scope() === null ? null : basename(scope()!));
   /** The repos GitHub could not be read for, PR failures first. One with no
-   *  GitHub remote is not among them: that is an answer. */
+   *  GitHub remote, or one in `github.exclude`, is not among them: that is an
+   *  answer. */
   const repoErrors = () =>
     [...(prs()?.errors ?? []), ...(issues()?.errors ?? [])].filter(
-      (e) => !e.noRemote,
+      (e) => !e.noRemote && !e.excluded && !excludedRoots().has(e.repoRoot),
     );
   /** The first GitHub failure known so far. */
   const sourceError = () =>

@@ -380,6 +380,13 @@ export interface Preferences {
   columnHeader?: ColumnHeaderMode;
   /** Show and refresh GitHub facts in session headers (default true). */
   headerFacts?: { pr?: boolean };
+  /**
+   * `exclude`: repos ccmux never asks GitHub about in the background, as
+   * paths or globs matched against the main checkout root (default none).
+   * Their sessions and worktrees still show, without PR badges, and PRs &
+   * issues lists nothing for them. See `src/lib/github-exclude.ts`.
+   */
+  github?: { exclude?: string[] };
   showPreview?: boolean;
   /** Draw the picker's row of view tabs (default true). Off, `h`/`l` do
    *  nothing and `W`/`N` still open the other two views. */
@@ -461,7 +468,7 @@ export interface Preferences {
 
 /** `ccmux.json` exists but can't be used, so writing would discard it. */
 export class PreferencesFileError extends Error {
-  constructor(reason: string) {
+  constructor(readonly reason: string) {
     super(
       `Cannot update ${PREFS_FILE}: ${reason}\n` +
         "The file was left unchanged. Fix it, then try again.",
@@ -474,7 +481,7 @@ export class PreferencesFileError extends Error {
  * Returns empty object only if the file doesn't exist.
  * @throws {PreferencesFileError} if it is unreadable or not a JSON object
  */
-async function readPreferencesFile(): Promise<Preferences> {
+export async function readPreferencesFile(): Promise<Preferences> {
   let parsed: unknown;
   try {
     parsed = await Bun.file(PREFS_FILE).json();
@@ -509,10 +516,13 @@ export async function getPreferences(): Promise<Preferences> {
  */
 export function getPreferencesSync(): Preferences {
   try {
-    return JSON.parse(readFileSync(PREFS_FILE, "utf-8"));
+    const parsed: unknown = JSON.parse(readFileSync(PREFS_FILE, "utf-8"));
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return parsed;
   } catch {
-    return {};
+    // Missing or malformed: no preferences.
   }
+  return {};
 }
 
 /**

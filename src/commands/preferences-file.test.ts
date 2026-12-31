@@ -71,6 +71,26 @@ describe("a ccmux.json that can't be used", () => {
     }
   }
 
+  for (const github of ['"~/work/*"', '["~/work/*"]', "7", "false"]) {
+    it(`survives config set github.exclude with github set to ${github}`, () => {
+      const content = `{ "theme": "nord", "github": ${github} }`;
+      writeFileSync(file, content);
+      const { exitCode, stdout, stderr } = run(
+        "config",
+        "set",
+        "github.exclude",
+        '["~/mirrors/**"]',
+      );
+      expect(exitCode).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toBe(
+        `Cannot update ${file}: github must be an object\n` +
+          "The file was left unchanged. Fix it, then try again.\n",
+      );
+      expect(readFileSync(file, "utf-8")).toBe(content);
+    });
+  }
+
   it("survives a sidebar width drag", () => {
     writeFileSync(file, TRAILING_COMMA);
     const { exitCode, stderr } = run("sidebar", "--apply-width", "35");
@@ -95,6 +115,26 @@ describe("a ccmux.json that can't be used", () => {
     const { exitCode, stdout } = run("config", "get", "theme");
     expect(exitCode).toBe(0);
     expect(stdout).toBe("theme: (not set)\n");
+  });
+
+  // The daemon reads it this way while it starts, where a throw is a daemon
+  // that does not come up.
+  it("still reads as no preferences synchronously", () => {
+    for (const content of [TRAILING_COMMA, "null", '["nord"]']) {
+      writeFileSync(file, content);
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          "-e",
+          'import { getPreferencesSync } from "./src/lib/preferences"; console.log(JSON.stringify(getPreferencesSync()));',
+        ],
+        {
+          cwd: join(import.meta.dir, "../.."),
+          env: { ...process.env, CCMUX_HOME: home },
+        },
+      );
+      expect(result.stdout.toString()).toBe("{}\n");
+    }
   });
 });
 

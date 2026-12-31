@@ -15,8 +15,9 @@ import type { BranchPR, EnrichedSession } from "../../types/session";
 /**
  * How many rows `view` has across `facts`, or in `repoRoot` alone. The strip
  * counts with it, and the narrowed group headers take their total from it.
- * A repo that never answered, or has no GitHub remote, adds nothing rather
- * than blanking the total for every other repo; undefined when none did.
+ * A repo that never answered, has no GitHub remote, or is in
+ * `github.exclude` adds nothing rather than blanking the total for every
+ * other repo; undefined when none did.
  */
 export function factsCount(
   facts: RepoFacts[],
@@ -90,6 +91,7 @@ export function suppliedKeys(repos: WireRepoFacts[]): string[] {
     ...(repo.worktrees ? [holdKey(repo.repoRoot, "worktrees")] : []),
     ...(repo.counts ? [holdKey(repo.repoRoot, "counts")] : []),
     ...(repo.noRemote ? [holdKey(repo.repoRoot, "noRemote")] : []),
+    ...(repo.excluded ? [holdKey(repo.repoRoot, "excluded")] : []),
     ...Object.keys(repo.branchPRs ?? {}).map((branch) =>
       holdKey(repo.repoRoot, `branch:${branch}`),
     ),
@@ -112,9 +114,10 @@ function carryFacts(
     merged.worktrees = carry("worktrees", prior.worktrees);
     carried = true;
   }
-  // One settled answer in two shapes: a fresh one of either kind replaces
-  // both, so counts never outlive the remote they were read from.
-  if (!repo.counts && !repo.noRemote) {
+  // One settled answer in three shapes: a fresh one of any kind replaces
+  // them all, so counts never outlive the remote they were read from, nor
+  // the edit that put the repo in `github.exclude`.
+  if (!repo.counts && !repo.noRemote && !repo.excluded) {
     if (prior.counts) {
       merged.counts = carry("counts", prior.counts);
       carried = true;
@@ -123,10 +126,20 @@ function carryFacts(
       merged.noRemote = carry("noRemote", prior.noRemote);
       carried = true;
     }
+    // Read from the config, not from GitHub, so only a restarted daemon can
+    // be yet to send it. A running one that stops has let the repo back in.
+    if (prior.excluded && hold.has(holdKey(prior.repoRoot, "excluded"))) {
+      merged.excluded = prior.excluded;
+      carried = true;
+    }
   }
-  const branches = Object.entries(prior.branchPRs ?? {}).filter(
-    ([branch]) => !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
-  );
+  // An excluded repo has no badges to wait for: the daemon dropped them on
+  // purpose, and carrying the old ones would keep them on screen for good.
+  const branches = repo.excluded
+    ? []
+    : Object.entries(prior.branchPRs ?? {}).filter(
+        ([branch]) => !repo.branchPRs || !Object.hasOwn(repo.branchPRs, branch),
+      );
   if (branches.length) {
     merged.branchPRs = {
       ...Object.fromEntries(
@@ -146,8 +159,9 @@ function carryFacts(
  * Fold a fresh `/repo-facts` answer over the facts already on screen.
  *
  * A running daemon never deletes a fact it once had (a failed refresh only
- * marks it stale), except to swap `counts` and `noRemote` for each other,
- * which `carryFacts` treats as one. So a fact missing from the fresh answer
+ * marks it stale), except to swap `counts`, `noRemote` and `excluded` for
+ * each other, which `carryFacts` treats as one, and to drop `excluded` once
+ * the repo is let back in. So any other fact missing from the fresh answer
  * for a repo it still lists means a NEW daemon whose cache is still cold.
  * Replacing the data wholesale blanked every count, the group label and the
  * PR badges for the seconds the new daemon took to recompute them. Each such
