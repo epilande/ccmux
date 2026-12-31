@@ -2338,6 +2338,9 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     const showAll = url.searchParams.get("all") === "true";
+    // A session read starts PR lookups, so it takes an edit made since the
+    // last poll or sweep first (`ccmux show`, or a picker just opened).
+    this.loadGithubExclude(await getPreferences());
     let sessions = this.sessionManager.getSessions();
     if (!showAll) sessions = sessions.filter((s) => isVisibleSession(s));
     return Response.json(
@@ -3393,6 +3396,7 @@ export class DaemonServer {
       );
     }
 
+    this.loadGithubExclude(await getPreferences());
     return Response.json(
       { session: await this.enrichSession(session) },
       { headers },
@@ -5436,6 +5440,7 @@ export class DaemonServer {
     const stream = new ReadableStream<string>({
       start: async (controller) => {
         await this.prefetchGitInfo();
+        this.loadGithubExclude(await getPreferences());
         // Gone while git was answering: never registered, nothing to undo.
         if (cancelled) return;
 

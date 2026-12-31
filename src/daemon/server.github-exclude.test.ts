@@ -292,6 +292,29 @@ describe("an edit to github.exclude", () => {
       warn.mockRestore();
     }
   });
+
+  it("reaches a session read the daemon has not loaded it for yet", async () => {
+    for (const path of ["/sessions", "/sessions/gitlab", "/events"]) {
+      const daemon = startDaemon();
+      await threeRows(daemon);
+      daemon.lookups.length = 0;
+      daemon.internals.prResolver = daemon.resolver();
+      const read = spyOn(preferences, "getPreferences").mockResolvedValue({
+        github: { exclude: ["/repos/gitlab-*"] },
+      });
+      try {
+        const response = await daemon.internals.handleRequest(
+          new Request(`http://localhost${path}`),
+        );
+        await settle();
+        await response.body?.cancel();
+        expect(daemon.lookups).not.toContain(GITLAB);
+        expect(daemon.lookups).not.toContain(GITLAB_WORKTREE);
+      } finally {
+        read.mockRestore();
+      }
+    }
+  });
 });
 
 describe("the list routes for a repo in github.exclude", () => {
