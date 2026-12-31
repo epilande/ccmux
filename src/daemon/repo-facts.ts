@@ -43,6 +43,17 @@ export interface RepoFactsResponse {
 export function wireRepoFacts(repos: RepoFacts[]): WireRepoFacts[] {
   return repos.map(({ prs: _prs, issues: _issues, ...rest }) => rest);
 }
+/** What the client reading a snapshot is drawing beyond PR badges. Each costs
+ *  `gh` calls of its own, so it is refreshed only while some client asks. */
+export interface FactsInterest {
+  /** PRs & issues is open: the source lists, even with `headerFacts.pr` off. */
+  sources?: boolean;
+  /** Open PR and issue totals are on screen. */
+  counts?: boolean;
+}
+/** How long one read keeps its interest alive. Clients poll every 2 seconds. */
+const INTEREST_MS = 10_000;
+
 interface Dependencies {
   roots: () => Promise<string[]>;
   local: (root: string) => Promise<WorktreeInventory | null>;
@@ -66,7 +77,8 @@ interface Dependencies {
 /** Read-through snapshots never await GitHub. Each source publishes independently;
  * a failure preserves only an answer that really succeeded, marked stale.
  * The timer runs only while snapshots are being read: with no client
- * watching, it would spend the user's GitHub quota for nobody. */
+ * watching, it would spend the user's GitHub quota for nobody. The issue
+ * list and the totals are narrower still, see {@link FactsInterest}. */
 export class RepoFactsCache {
   private facts = new Map<string, RepoFacts>();
   private inFlight = new Map<
@@ -74,7 +86,12 @@ export class RepoFactsCache {
     { promise: Promise<void>; force: boolean }
   >();
   private attempted = new Map<string, number>();
-  private requestedSources = new Map<string, number>();
+  /** Per repo, when each interest lapses. A read only ever extends these, so
+   *  a client that wants less never cancels what another one is drawing. */
+  private interest = {
+    sources: new Map<string, number>(),
+    counts: new Map<string, number>(),
+  };
   private timer: ReturnType<typeof setInterval> | undefined;
   private readAt: number | undefined;
   private now: () => number;
@@ -119,11 +136,17 @@ export class RepoFactsCache {
   async refresh(
     roots: string[],
     force = false,
-    sources = false,
+    want: FactsInterest = {},
   ): Promise<void> {
     const headerPR = await this.deps.headerPR();
     await mapWithConcurrency([...new Set(roots)], 3, async (root) => {
-      if (sources) this.requestedSources.set(root, this.now() + 10_000);
+      const until = this.now() + INTEREST_MS;
+      if (want.sources) this.interest.sources.set(root, until);
+      if (want.counts) this.interest.counts.set(root, until);
+      const wanted = (kind: keyof FactsInterest) =>
+        (this.interest[kind].get(root) ?? 0) > this.now();
+      const sources = wanted("sources");
+      const github = headerPR || sources;
       const facts: RepoFacts = this.facts.get(root) ?? {
         repoRoot: root,
         repoName: basename(root),
@@ -175,21 +198,25 @@ export class RepoFactsCache {
         result.ok ? result.value : result.noRemote ? [] : null;
       await Promise.all([
         update("worktrees", () => this.deps.local(root)),
-        ...(headerPR || (this.requestedSources.get(root) ?? 0) > this.now()
+        ...(github && this.deps.counts && wanted("counts")
+          ? [updateCounts(() => this.deps.counts!(root))]
+          : []),
+        ...(github
           ? [
-              ...(this.deps.counts
-                ? [updateCounts(() => this.deps.counts!(root))]
-                : []),
               update("prs", async () =>
                 listed(await this.deps.prs(root, force)),
               ),
+            ]
+          : []),
+        ...(sources
+          ? [
               update("issues", async () =>
                 listed(await this.deps.issues(root, force)),
               ),
             ]
           : []),
       ]);
-      if (headerPR || (this.requestedSources.get(root) ?? 0) > this.now()) {
+      if (github) {
         const branches = [
           ...new Set(
             facts.worktrees?.value.worktrees
@@ -211,10 +238,13 @@ export class RepoFactsCache {
               // A full repo snapshot can answer every branch without another
               // request. At the display cap, query the branch independently so
               // older PRs on an active checkout cannot disappear from badges.
+              // Totals nobody is drawing stop refreshing without going stale,
+              // so an old one cannot vouch for the list.
               const complete =
                 all.value.length < PR_LIST_LIMIT ||
                 (facts.counts &&
                   !facts.counts.stale &&
+                  this.now() - facts.counts.updatedAt <= 2 * this.intervalMs &&
                   facts.counts.value.prs <= all.value.length);
               const result = complete
                 ? { ok: true as const, value: all.value }

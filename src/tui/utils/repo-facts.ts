@@ -183,9 +183,16 @@ export function mergeRepoFacts(
  */
 const RESTART_HOLD_MS = 10_000;
 
+/** A poll returns before the count query it starts, which takes about half a
+ *  second, so counts coming on screen are read again this soon. */
+const COUNTS_CATCH_UP_MS = 700;
+
 export function createRepoFacts(options: {
   connected: () => boolean;
+  /** PRs & issues is open. */
   sources: () => boolean;
+  /** Open PR and issue totals are on screen; the daemon counts only then. */
+  counts: () => boolean;
   cwd: () => string;
   /** A hidden sidebar stops polling and catches up when shown again. */
   visible?: () => boolean;
@@ -263,6 +270,7 @@ export function createRepoFacts(options: {
     );
     url.searchParams.set("cwd", options.cwd());
     if (options.sources()) url.searchParams.set("sources", "1");
+    if (options.counts()) url.searchParams.set("counts", "1");
     try {
       const response = await fetch(url, {
         method: force ? "POST" : "GET",
@@ -304,6 +312,7 @@ export function createRepoFacts(options: {
   createEffect(() => {
     const connected = options.connected();
     const visible = options.visible?.() ?? true;
+    const counts = options.counts();
     void options.sources();
     generation++;
     onCleanup(() => {
@@ -313,6 +322,9 @@ export function createRepoFacts(options: {
     void refresh();
     const timer = setInterval(() => void refresh(), 2_000);
     onCleanup(() => clearInterval(timer));
+    if (!counts) return;
+    const catchUp = setTimeout(() => void refresh(), COUNTS_CATCH_UP_MS);
+    onCleanup(() => clearTimeout(catchUp));
   });
   return { data, refresh };
 }

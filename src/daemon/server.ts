@@ -1948,11 +1948,10 @@ export class DaemonServer {
         url.searchParams.get("cwd"),
       );
       void this.repoFacts
-        .refresh(
-          roots,
-          req.method === "POST",
-          url.searchParams.get("sources") === "1",
-        )
+        .refresh(roots, req.method === "POST", {
+          sources: url.searchParams.get("sources") === "1",
+          counts: url.searchParams.get("counts") === "1",
+        })
         .catch(() => {});
       return Response.json(
         {

@@ -1607,6 +1607,7 @@ export function App(props: AppProps) {
    * known repo.
    */
   const [worktreeModal, setWorktreeModal] = createSignal(false);
+  const [worktreeRepoPreview, setWorktreeRepoPreview] = createSignal(false);
   let worktreeMemory: ViewMemory | undefined;
   let sourceMemory: ViewMemory | undefined;
   const view = (): View =>
@@ -1625,9 +1626,28 @@ export function App(props: AppProps) {
     store.state.handoffPick === null &&
     !store.state.searchMode &&
     !store.state.previewFocused;
+  /**
+   * Whether open PR and issue totals are on screen, for the daemon to count
+   * only then: the tab strip, a narrowed PRs & issues header, and a repo's
+   * preview in Sessions or Worktrees. The sidebar has no strip and no
+   * preview. Every place that draws `counts` has to be named here.
+   */
+  const drawsCounts = createMemo(() => {
+    if (!props.sidebar && tabs) return true;
+    if (view() === "start") return store.state.scope !== null;
+    if (view() === "worktrees") return worktreeRepoPreview();
+    return (
+      !props.sidebar &&
+      store.state.showPreview &&
+      store.previewFocus().kind !== "lost" &&
+      !store.focusedSession() &&
+      !!store.selectedGroupHeader()?.repoRoot
+    );
+  });
   const repoFacts = createRepoFacts({
     connected: () => store.state.connectionState === "connected",
     sources: () => view() === "start",
+    counts: drawsCounts,
     cwd: () => pickerCwd(),
     visible: () => isVisible(),
   });
@@ -5330,6 +5350,7 @@ export function App(props: AppProps) {
           {(panel: () => NonNullable<typeof store.state.worktrees>) => (
             <WorktreesPanel
               onModalChange={setWorktreeModal}
+              onRepoPreview={setWorktreeRepoPreview}
               activeSessionId={store.state.activeSessionId}
               facts={repoFacts.data()}
               showPreview={!props.sidebar && store.state.showPreview}

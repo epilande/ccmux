@@ -167,6 +167,8 @@ export interface WorktreesPanelProps {
   onScope?: (repo: string | null) => void;
   onRefresh?: () => void;
   onModalChange?: (active: boolean) => void;
+  /** Whether the preview is on a repo header, which draws its open counts. */
+  onRepoPreview?: (shown: boolean) => void;
   onNew?: (cwd: string) => void;
   onRestart?: (id: string) => void;
   onKillAll?: (ids: string[]) => void;
@@ -956,6 +958,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
     generation++;
     clearTimeout(noteTimer);
     props.onModalChange?.(false);
+    props.onRepoPreview?.(false);
   });
   const width = () => Math.max(4, dims().width - (props.embedded ? 2 : 4));
   const previewShown = () => !!props.showPreview && !props.compact;
@@ -1851,6 +1854,9 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       ],
     };
   };
+  createEffect(() =>
+    props.onRepoPreview?.(previewShown() && current()?.kind === "header"),
+  );
   const renderRow = (entry: WorktreePanelRow) => {
     const status = () => leadStatus(rowSessions(entry));
     // The session list's icon for the same status, in the user's style.

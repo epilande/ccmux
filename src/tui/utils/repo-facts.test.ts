@@ -281,6 +281,7 @@ it("with no daemon id to tell a restart by, keeps a missing fact on screen, mark
     return createRepoFacts({
       connected: () => false,
       sources: () => false,
+      counts: () => false,
       cwd: () => "/repo",
     });
   });
@@ -325,6 +326,7 @@ function restartHarness(first: WireRepoFacts[], daemonId = "A") {
     return createRepoFacts({
       connected: () => false,
       sources: () => false,
+      counts: () => false,
       cwd: () => "/repo",
     });
   });
@@ -594,6 +596,7 @@ it("never lets an older poll overwrite a newer applied refresh and ignores dispo
     return createRepoFacts({
       connected: () => false,
       sources: () => false,
+      counts: () => false,
       cwd: () => "/repo",
     });
   });
@@ -634,6 +637,7 @@ it("keeps the applied value when a poll answers with identical facts", async () 
     return createRepoFacts({
       connected: () => false,
       sources: () => false,
+      counts: () => false,
       cwd: () => "/repo",
     });
   });
@@ -658,6 +662,7 @@ it("stops polling while hidden and catches up when shown", async () => {
     return createRepoFacts({
       connected: () => true,
       sources: () => false,
+      counts: () => false,
       cwd: () => "/repo",
       visible,
     });
