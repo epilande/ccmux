@@ -36,7 +36,7 @@ import {
  * list` caps at 30 on its own, and a cap nobody chose is worse than one that
  * is written down.
  */
-const ISSUE_LIST_LIMIT = 50;
+export const ISSUE_LIST_LIMIT = 50;
 
 /** The `--json` fields a row renders, in the order gh takes them. */
 const ISSUE_LIST_FIELDS = [
@@ -186,7 +186,7 @@ export interface IssueListError {
   repoRoot: string;
   repoName: string;
   error: string;
-  /** This repo has no remote, so it has no issues: an answer, not a failure.
+  /** This repo has no GitHub remote, so it has no issues: an answer, not a failure.
    *  It stays in `errors` because a client older than the field shows the
    *  `error`. Absent from an older daemon. */
   noRemote?: true;

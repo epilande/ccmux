@@ -24,7 +24,7 @@ export interface RepoFacts {
   prs?: RepoFact<OpenPR[]>;
   issues?: RepoFact<OpenIssue[]>;
   counts?: RepoFact<RepoSourceCounts>;
-  /** The repo has no remote, so there is nothing to count: the settled
+  /** The repo has no GitHub remote, so there is nothing to count: the settled
    *  alternative to `counts`, never beside it. */
   noRemote?: RepoFact<true>;
   branchPRs?: Record<string, RepoFact<BranchPR[]>>;

@@ -1,4 +1,7 @@
-import { describe, it, expect } from "bun:test";
+import { afterEach, beforeEach, describe, it, expect } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   branchCheckedOutAt,
   checkPRBranch,
@@ -10,6 +13,7 @@ import {
   prRepoMismatch,
   sameRepo,
   seedPrompt,
+  settleNoRemote,
   type GhRun,
   type GhRunResult,
   type PRSource,
@@ -1098,5 +1102,48 @@ describe("seedPrompt", () => {
     const title = `${"x".repeat(197)}\u{1f600}${"y".repeat(50)}`;
     const line = seedPrompt("PR #1", title, "u", undefined).split("\n")[0]!;
     expect(line).toBe(`PR #1: ${"x".repeat(197)}\u{1f600}…`);
+  });
+});
+
+describe("settleNoRemote on a host gh does not know", () => {
+  const unknownHost =
+    "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`";
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ccmux-settle-"));
+    Bun.spawnSync(["git", "init", "-q", dir]);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const settle = async (remote: string, error: string) => {
+    Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", remote]);
+    const result = await settleNoRemote(dir, { ok: false, error });
+    return !result.ok && result.noRemote === true;
+  };
+
+  it("settles in each wording the three lookups produce", async () => {
+    for (const error of [
+      `gh pr list exited 1: ${unknownHost}`,
+      `gh issue list exited 1: ${unknownHost}`,
+      `gh repo counts exited 1: error parsing "owner" value: ${unknownHost}`,
+    ])
+      expect(await settle("https://gitlab.com/o/r.git", error)).toBe(true);
+  });
+
+  it("leaves every other failure one", async () => {
+    for (const error of [
+      "gh pr list exited 4: To get started with GitHub CLI, please run: gh auth login",
+      "gh pr list exited 1: none of the git remotes configured for this repository correspond to the GH_HOST environment variable.",
+      "gh pr list timed out after 15s",
+    ])
+      expect(await settle("https://gitlab.com/o/r.git", error)).toBe(false);
+  });
+
+  it("leaves a github.com remote gh has no login for a failure", async () => {
+    expect(
+      await settle(
+        "git@github.com:o/r.git",
+        `gh pr list exited 1: ${unknownHost}`,
+      ),
+    ).toBe(false);
   });
 });
