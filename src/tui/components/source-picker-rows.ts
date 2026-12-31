@@ -29,6 +29,7 @@ import { oneLine, orderRepos, unhandled, type Phrase } from "./row-segments";
 import {
   PR_MARKER,
   checkoutHolding,
+  describeReview,
   prDetailPhrases,
   prRowKey,
   prRowLabel,
@@ -344,10 +345,10 @@ export function sourceDetailPhrases(
 /**
  * Everything a row can be matched on, lower-cased.
  *
- * Deliberately wide: the number, the title, the author, a PR's branch and an
- * issue's labels. `151`, `epilande`, `spawn-pr` and `bug` should each narrow
- * the list, because a user opening this surface remembers one of those and
- * has no reason to know which field it lives in.
+ * Deliberately wide: the number, the title, the author, the labels, and a PR's
+ * branch, `draft` and review state. `151`, `epilande`, `spawn-pr` and `bug`
+ * should each narrow the list, because a user opening this surface remembers
+ * one of those and has no reason to know which field it lives in.
  */
 export function rowHaystack(row: SourceRow): string {
   const parts =
@@ -357,6 +358,9 @@ export function rowHaystack(row: SourceRow): string {
           row.pr.title,
           row.pr.author ?? "",
           row.pr.headRefName,
+          ...(row.pr.labels ?? []),
+          row.pr.isDraft ? "draft" : "",
+          describeReview(row.pr)?.text ?? "",
         ]
       : [
           `#${row.issue.number}`,
