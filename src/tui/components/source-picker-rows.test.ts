@@ -800,10 +800,36 @@ describe("the empty state", () => {
         });
     });
 
-    it("is plain emptiness beside a repo with no remote", () => {
-      expect(state(["gitlab-api", "local"]).empty.text).toBe(
-        "Nothing open here",
-      );
+    it("says why nothing was asked when the rest have no remote", () => {
+      for (const names of [
+        ["gitlab-api", "local"],
+        ["local", "gitlab-api"],
+      ])
+        expect(state(names).empty).toEqual({
+          text: "Every repo is excluded or has no GitHub remote",
+          fg: theme.subtext,
+        });
+    });
+
+    it("is plain emptiness beside a repo that has nothing open", () => {
+      const errors = [
+        {
+          repoRoot: "/gitlab-api",
+          repoName: "gitlab-api",
+          error: "Excluded by github.exclude",
+          excluded: true as const,
+        },
+      ];
+      const web = { repoRoot: "/web", repoName: "web" };
+      const repos = buildSourceRepos({
+        prs: { repos: [{ ...web, prs: [] }], errors },
+        prError: null,
+        issues: { repos: [{ ...web, issues: [] }], errors },
+        issueError: null,
+        worktrees: { repos: [] },
+        home: null,
+      });
+      expect(emptyStateText(repos, "").text).toBe("Nothing open here");
     });
   });
 

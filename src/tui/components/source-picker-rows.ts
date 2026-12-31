@@ -552,6 +552,17 @@ export function emptyStateText(
       fg: theme.subtext,
     };
   }
+  // A mix of the two: still nothing GitHub was asked and had nothing for.
+  if (
+    sections.every((status) =>
+      SETTLED_WITHOUT_A_LIST.some(({ kind }) => status.kind === kind),
+    )
+  ) {
+    return {
+      text: "Every repo is excluded or has no GitHub remote",
+      fg: theme.subtext,
+    };
+  }
   return { text: "Nothing open here", fg: theme.subtext };
 }
 
