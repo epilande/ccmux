@@ -964,6 +964,8 @@ describe("DaemonServer", () => {
 
     it("resolves branch, worktree and main repo root from a single git spawn", async () => {
       const { internals } = createServer();
+      // The background PR lookup runs git of its own.
+      internals.prResolver = new PRResolver({ lookup: async () => null });
       const git = stubGitSpawn({
         stdout: "feat/x\n/trees/wt\n/repo/.git/worktrees/wt\n/repo/.git\n",
       });
