@@ -545,4 +545,26 @@ describe("hintLine", () => {
     expect(hints).toBe("h/l · s · : · ? · q");
     expect((note + hints).length).toBeLessThanOrEqual(50);
   });
+
+  it("cuts a yielding note before any pinned hint loses its words", () => {
+    const long = `mirror: ${"gh pr list exited 1 ".repeat(12)}`;
+    for (const width of [198, 118, 78]) {
+      const { note, hints } = hintLine("start", width, {
+        note: long,
+        noteYields: true,
+      });
+      expect(note.startsWith("mirror: ")).toBe(true);
+      expect(note.endsWith("…  ")).toBe(true);
+      for (const hint of ["h/l views", "s this repo", ": more", "? help"])
+        expect(hints).toContain(hint);
+      expect(hints.endsWith("q back")).toBe(true);
+      expect((note + hints).length).toBeLessThanOrEqual(width);
+      // With the room, no hint goes at all.
+      if (width === 198) expect(hints).toBe(hintLine("start", width).hints);
+    }
+    // No room for both: the keys stay, and so does the repo's name.
+    const narrow = hintLine("start", 48, { note: long, noteYields: true });
+    expect(narrow.hints).toBe("h/l · s · : · ? · q");
+    expect(narrow.note.startsWith("mirror: ")).toBe(true);
+  });
 });
