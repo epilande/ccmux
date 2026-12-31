@@ -919,7 +919,11 @@ describe("SourcePicker's first cursor", () => {
             repos: [
               {
                 ...at("repo"),
-                issues: [openIssue(), openIssue({ number: 145 })],
+                issues: [
+                  openIssue(),
+                  openIssue({ number: 145 }),
+                  openIssue({ number: 146, title: "parking lot" }),
+                ],
               },
             ],
             errors: [],
@@ -980,6 +984,16 @@ describe("SourcePicker's first cursor", () => {
       lines.findIndex((l) => l.includes("#144")),
     );
     expect(await h.enterAfterPRs()).toEqual(["issue:/repo#144"]);
+  });
+
+  it("stays on the issue a search narrowed to", async () => {
+    // The last key typed is what drops #144, and the PR matches too.
+    const h = await issuesFirst(prsIn("repo"));
+    h.keys.pressKey("/");
+    await h.frame();
+    await h.keys.typeText("pa");
+    await h.frame();
+    expect(await h.enterAfterPRs()).toEqual(["issue:/repo#146"]);
   });
 
   it("stays on the first issue when there are no PRs", async () => {

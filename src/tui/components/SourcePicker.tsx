@@ -530,7 +530,8 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     // which source answered first. A query keeps the first match.
     const first = filter() ? undefined : live.find((row) => row.kind === "pr");
     setCursorKey((first ?? live[0]!).key);
-    provisional = prsPending;
+    // Typing narrowed the list to this row, so it is the user's already.
+    provisional = prsPending && !filterEdited();
   });
 
   const layout = createMemo(() =>
