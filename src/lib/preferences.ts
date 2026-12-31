@@ -516,10 +516,13 @@ export async function getPreferences(): Promise<Preferences> {
  */
 export function getPreferencesSync(): Preferences {
   try {
-    return JSON.parse(readFileSync(PREFS_FILE, "utf-8"));
+    const parsed: unknown = JSON.parse(readFileSync(PREFS_FILE, "utf-8"));
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return parsed;
   } catch {
-    return {};
+    // Missing or malformed: no preferences.
   }
+  return {};
 }
 
 /**

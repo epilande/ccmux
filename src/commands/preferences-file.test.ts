@@ -96,6 +96,26 @@ describe("a ccmux.json that can't be used", () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe("theme: (not set)\n");
   });
+
+  // The daemon reads it this way while it starts, where a throw is a daemon
+  // that does not come up.
+  it("still reads as no preferences synchronously", () => {
+    for (const content of [TRAILING_COMMA, "null", '["nord"]']) {
+      writeFileSync(file, content);
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          "-e",
+          'import { getPreferencesSync } from "./src/lib/preferences"; console.log(JSON.stringify(getPreferencesSync()));',
+        ],
+        {
+          cwd: join(import.meta.dir, "../.."),
+          env: { ...process.env, CCMUX_HOME: home },
+        },
+      );
+      expect(result.stdout.toString()).toBe("{}\n");
+    }
+  });
 });
 
 describe("a usable ccmux.json", () => {
