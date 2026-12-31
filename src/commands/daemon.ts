@@ -249,10 +249,9 @@ export function createDaemonCommand(): Command {
     .description("Restart the daemon")
     .action(async () => {
       const isRunningPid = isDaemonRunning();
-      const isRunningHealth = await isDaemonRunningAsync();
-      // Read before the stop: this is what an outdated but busy daemon's
-      // warning says to run, so it can be the command that ends an upgrade.
-      const { olderVersion } = await probeDaemon();
+      // The version is read before the stop: this is what an outdated but busy
+      // daemon's warning says to run, so it can be what ends an upgrade.
+      const { alive: isRunningHealth, outdatedVersion } = await probeDaemon();
 
       if (isRunningPid || isRunningHealth) {
         console.log("Stopping daemon...");
@@ -278,7 +277,7 @@ export function createDaemonCommand(): Command {
       if (await waitForDaemon()) {
         const pid = getDaemonPid();
         console.log(`Daemon restarted in background (PID: ${pid})`);
-        if (olderVersion) await refreshSidebarsAfterUpgrade();
+        if (outdatedVersion) await refreshSidebarsAfterUpgrade();
       } else {
         console.error("Failed to restart daemon");
         process.exit(1);

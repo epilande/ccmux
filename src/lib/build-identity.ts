@@ -267,19 +267,21 @@ export function classifyDaemonBuild(
 }
 
 /**
- * Whether a daemon's `/server-info` puts it on an older VERSION than this CLI,
- * which is narrower than `outdated`: a rebuild of the same version is not. No
- * identity at all predates the field, so it is older; a withheld one
- * (`publishBuild`) is read from `orphanedBuild`, the usual shape after a
- * package manager deleted the old install.
+ * Whether a daemon's `/server-info` puts it on an outdated VERSION, which is
+ * narrower than the `outdated` verdict: a rebuild of the same version is not.
+ * No identity at all predates the field, so it is. A withheld one
+ * (`publishBuild`) names an uninstalled build, the usual shape after an upgrade
+ * deleted the old install, so any other version than this CLI's counts, a
+ * newer one that was downgraded from included.
  */
-export function isOlderDaemonVersion(
+export function isOutdatedDaemonVersion(
   info: { build?: unknown; orphanedBuild?: unknown },
   cli: BuildIdentity,
 ): boolean {
-  const daemon =
-    parseBuildIdentity(info.build) ?? parseBuildIdentity(info.orphanedBuild);
-  if (!daemon) return true;
+  const daemon = parseBuildIdentity(info.build);
+  if (!daemon) {
+    return parseBuildIdentity(info.orphanedBuild)?.version !== cli.version;
+  }
   const cmp = compareSemver(daemon.version, cli.version);
   return cmp !== null && cmp < 0;
 }

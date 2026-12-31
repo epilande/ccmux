@@ -379,7 +379,7 @@ describe("probeDaemon / settleDaemon split", () => {
       alive: true,
       verdict: "outdated",
       daemonBuild: outdatedBuild,
-      olderVersion: true,
+      outdatedVersion: true,
       busy: { invocations: 0, handoffs: 0 },
     });
     expect(h.launches).toHaveLength(0);
@@ -425,6 +425,8 @@ describe("sidebar refresh after a daemon replacement", () => {
 
   it("reads the version of a daemon whose binary the upgrade removed", async () => {
     expect((await run(withheld(outdatedBuild))).refreshes).toEqual([1]);
+    const uninstalledNewer = { ...cli, version: "1.4.0-rc.1" };
+    expect((await run(withheld(uninstalledNewer))).refreshes).toEqual([1]);
     expect(await run(withheld(cli))).toEqual({
       outcome: "restarted",
       refreshes: [],

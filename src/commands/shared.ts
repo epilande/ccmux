@@ -16,7 +16,7 @@ import {
   BUILD_IDENTITY,
   IS_TRANSIENT_SOURCE_RUN,
   classifyDaemonBuild,
-  isOlderDaemonVersion,
+  isOutdatedDaemonVersion,
   parseBuildIdentity,
   type BuildIdentity,
   type BuildVerdict,
@@ -80,8 +80,8 @@ export interface DaemonProbe {
   /** Fail-open: an unreadable `/server-info` reads as `current`. */
   verdict: BuildVerdict;
   daemonBuild: BuildIdentity | null;
-  /** On an older version than this CLI. False when it could not be read. */
-  olderVersion: boolean;
+  /** See `isOutdatedDaemonVersion`. False when it could not be read. */
+  outdatedVersion: boolean;
   /**
    * Only measured for an `outdated` daemon. `handoffs` is 0 when the count is
    * known (the `busy` field, or a 404 on `/invocations` from a daemon that
@@ -115,7 +115,7 @@ export interface ReconcileDeps {
    * bundle, does the one correct replacement.
    */
   transientSourceRun: boolean;
-  /** Restart the open sidebars, once a daemon of an older version is replaced. */
+  /** Restart the open sidebars, once a daemon of another version is replaced. */
   refreshSidebars: () => Promise<void>;
   /** Progress line channel ("Starting daemon...", "restarting..."). */
   log: (line: string) => void;
@@ -183,7 +183,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function readBuild(deps: ReconcileDeps): Promise<{
   verdict: BuildVerdict;
   build: BuildIdentity | null;
-  olderVersion: boolean;
+  outdatedVersion: boolean;
   info: unknown;
 }> {
   let info: unknown;
@@ -197,7 +197,7 @@ async function readBuild(deps: ReconcileDeps): Promise<{
     return {
       verdict: "current",
       build: null,
-      olderVersion: false,
+      outdatedVersion: false,
       info: null,
     };
   }
@@ -205,7 +205,7 @@ async function readBuild(deps: ReconcileDeps): Promise<{
   return {
     verdict: classifyDaemonBuild(build, deps.cli),
     build: parseBuildIdentity(build),
-    olderVersion: isOlderDaemonVersion(isRecord(info) ? info : {}, deps.cli),
+    outdatedVersion: isOutdatedDaemonVersion(isRecord(info) ? info : {}, deps.cli),
     info,
   };
 }
@@ -280,13 +280,13 @@ export async function probeDaemon(
       alive: false,
       verdict: "current",
       daemonBuild: null,
-      olderVersion: false,
+      outdatedVersion: false,
       busy: null,
     };
   }
-  const { verdict, build, olderVersion, info } = await readBuild(deps);
+  const { verdict, build, outdatedVersion, info } = await readBuild(deps);
   const busy = verdict === "outdated" ? await measureBusy(deps, info) : null;
-  return { alive: true, verdict, daemonBuild: build, olderVersion, busy };
+  return { alive: true, verdict, daemonBuild: build, outdatedVersion, busy };
 }
 
 function isIdle(busy: DaemonProbe["busy"]): boolean {
@@ -337,7 +337,7 @@ export async function settleDaemon(
   // waits until all of that has passed: printed first, it announced a
   // restart that then silently did not happen.
   const listenPid = await deps.findListenPid();
-  const { verdict, olderVersion, info } = await readBuild(deps);
+  const { verdict, outdatedVersion, info } = await readBuild(deps);
   if (verdict !== "outdated") return "raced";
   const busy = await measureBusy(deps, info);
   if (!isIdle(busy)) {
@@ -363,9 +363,7 @@ export async function settleDaemon(
   if ((await deps.findListenPid()) !== listenPid) return "raced";
   deps.log("Daemon is outdated; restarting...");
   if (!(await deps.launch(listenPid))) return "raced";
-  // Only the command that made the replacement does this, so several racing
-  // after an upgrade restart the sidebars once.
-  if (olderVersion) await deps.refreshSidebars();
+  if (outdatedVersion) await deps.refreshSidebars();
   return "restarted";
 }
 
