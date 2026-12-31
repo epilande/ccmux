@@ -80,6 +80,16 @@ export function parseSidebarLaunch(
   };
 }
 
+/**
+ * The pid of the surface that marked this pane, or null. It is the pane's own
+ * process only when the launch command `exec`ed it.
+ */
+export function parseSurfacePid(fields: readonly string[]): number | null {
+  const [marker, panePid] = fields;
+  const [, , surfacePid, markedPanePid] = MARKER_RE.exec(marker) ?? [];
+  return surfacePid && markedPanePid === panePid ? Number(surfacePid) : null;
+}
+
 /** Read the values of {@link PANE_ROLE_FIELDS}, split on the separator. */
 export function parsePaneRole(fields: readonly string[]): PaneRole | null {
   // More than three means some value held the separator. That can be one before

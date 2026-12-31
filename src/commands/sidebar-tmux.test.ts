@@ -358,7 +358,11 @@ await Bun.sleep(60000);
     ).stdout.toString();
     Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
     for (const [, surface] of pids.matchAll(/sidebar:(\d+)/g)) {
-      if (isProcessAlive(Number(surface))) process.kill(Number(surface), "SIGKILL");
+      try {
+        process.kill(Number(surface), "SIGKILL");
+      } catch {
+        // Gone with the server.
+      }
     }
     daemon.stop(true);
     rmSync(home, { recursive: true, force: true });

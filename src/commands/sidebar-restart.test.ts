@@ -71,6 +71,18 @@ describe("parseSidebarPanes", () => {
     ]);
   });
 
+  it("knows a sidebar whose pane process is the shell that launched it", () => {
+    const line = pane("%1", {
+      marker: `sidebar:${process.pid}:4000`,
+      start: "ccmux sidebar",
+    });
+    expect(parseSidebarPanes(line, process.pid).panes).toEqual([]);
+    expect(parseSidebarPanes(line, 1).panes[0].pids).toEqual([
+      4000,
+      process.pid,
+    ]);
+  });
+
   it("lists a pane shared by a session group once, visible if any view is", () => {
     const { panes } = parseSidebarPanes(
       [pane("%1"), pane("%1", { visible: "1" })].join("\n"),
@@ -185,9 +197,19 @@ describe("restartSidebars", () => {
     }
   });
 
-  it("logs a pane it could not restart and still does the others", async () => {
-    const h = harness({ stdout: [pane("%1"), pane("%2", { pid: "4002" })].join("\n") }, (id) =>
-      id === "%1" ? { exitCode: 1, stderr: "respawn pane failed" } : {},
+  it("logs panes it could not restart and still does the others", async () => {
+    const h = harness(
+      {
+        stdout: [pane("%1"), pane("%2", { pid: "4002" }), pane("%3")].join(
+          "\n",
+        ),
+      },
+      (id) => {
+        if (id === "%3") throw new Error("spawn failed");
+        return id === "%1"
+          ? { exitCode: 1, stderr: "respawn pane failed" }
+          : {};
+      },
     );
     const result = await restartSidebars(h.deps);
     expect(result.restarted).toBe(1);
@@ -195,6 +217,7 @@ describe("restartSidebars", () => {
     expect(h.reaped).toEqual([4002]);
     expect(h.logs).toEqual([
       "Could not restart sidebar %1: respawn pane failed",
+      "Could not restart sidebar %3: Error: spawn failed",
     ]);
     expect(result.failures).toEqual(h.logs);
   });

@@ -10,12 +10,14 @@
  */
 
 import { appendFileSync, existsSync } from "fs";
-import { isProcessAlive } from "../daemon/lifecycle";
+import { homedir } from "os";
+import { getProcessCommand, isProcessAlive } from "../daemon/lifecycle";
 import { LOG_FILE } from "../lib/config";
 import {
   PANE_ROLE_FIELDS,
   parsePaneRole,
   parseSidebarLaunch,
+  parseSurfacePid,
 } from "../lib/pane-role";
 import { DEFAULT_SIDEBAR_WIDTH, getPreferences } from "../lib/preferences";
 import { tmuxArgv } from "../lib/tmux-exec";
@@ -45,8 +47,8 @@ const PANE_FIELDS = [
 
 interface SidebarPane {
   paneId: string;
-  /** The sidebar process itself: its launch command `exec`s. */
-  pid: number;
+  /** The pane's process, and the sidebar when that is a child of it. */
+  pids: number[];
   /** See `parseSidebarLaunch`. */
   launcher: string;
   /** Width to restart at; null means the configured one. */
@@ -78,7 +80,10 @@ export function parseSidebarPanes(
     // A dead pane (`remain-on-exit`) is a sidebar the user already quit.
     if (!paneId || dead === "1" || parsePaneRole(role) !== "sidebar") continue;
     const [, panePid, startCommand] = role;
-    if (Number(panePid) === ownPid) continue;
+    const pids = [...new Set([Number(panePid), parseSurfacePid(role) ?? 0])]
+      // A signal to 0 or below reaches whole process groups.
+      .filter((pid) => pid > 0);
+    if (pids.includes(ownPid)) continue;
 
     const launch = parseSidebarLaunch(startCommand);
     if (!launch) {
@@ -96,7 +101,7 @@ export function parseSidebarPanes(
     const fillsWindow = zoomed === "1" || windowPanes === "1";
     panes.set(paneId, {
       paneId,
-      pid: Number(panePid),
+      pids,
       launcher: launch.launcher,
       width: fillsWindow ? launch.width : Number(paneWidth),
       visible: visible === "1",
@@ -156,7 +161,10 @@ async function listSidebars(
  * restarting it. tmux runs it with this process's PATH.
  */
 function launcherExists(launcher: string): boolean {
-  const command = launcher.split(" ").at(-1) ?? "";
+  const command = (launcher.split(" ").at(-1) ?? "").replace(
+    /^~(?=\/)/,
+    homedir(),
+  );
   if (command.startsWith("/")) return existsSync(command);
   if (command.includes("/")) return true;
   return Bun.which(command) !== null;
@@ -171,10 +179,14 @@ function launcherExists(launcher: string): boolean {
  */
 async function reapSidebars(pids: readonly number[]): Promise<void> {
   const deadline = Date.now() + EXIT_GRACE_MS;
-  while (pids.some(isProcessAlive) && Date.now() < deadline) {
+  // Narrowed as they go: a pid seen dead may be someone else's a moment later.
+  let alive = pids.filter(isProcessAlive);
+  while (alive.length > 0 && Date.now() < deadline) {
     await Bun.sleep(25);
+    alive = alive.filter(isProcessAlive);
   }
-  for (const pid of pids.filter(isProcessAlive)) {
+  for (const pid of alive) {
+    if (!(await getProcessCommand(pid))?.includes("sidebar")) continue;
     try {
       process.kill(pid, "SIGKILL");
     } catch {
@@ -251,21 +263,21 @@ export async function restartSidebars(
 
     const replaced: number[] = [];
     await Promise.all(
-      commands.map(async ({ paneId, pid, launcher, command }) => {
+      commands.map(async ({ paneId, pids, launcher, command }) => {
         if (!deps.launcherExists(launcher)) {
           result.failures.push(
             `Could not restart sidebar ${paneId}: ${launcher} not found`,
           );
           return;
         }
-        const { exitCode, stderr } = await deps.tmux(
-          "respawn-pane",
-          "-k",
-          "-t",
-          paneId,
-          command,
-        );
-        if (exitCode === 0) replaced.push(pid);
+        // Caught here, so one that throws cannot skip the reaping below.
+        const { exitCode, stderr } = await deps
+          .tmux("respawn-pane", "-k", "-t", paneId, command)
+          .catch((err) => ({ exitCode: 1, stderr: String(err) }));
+        if (exitCode === 0) {
+          result.restarted++;
+          replaced.push(...pids);
+        }
         // Closed since the listing: nothing left to restart.
         else if (!/can't find pane/.test(stderr)) {
           result.failures.push(
@@ -274,7 +286,6 @@ export async function restartSidebars(
         }
       }),
     );
-    result.restarted = replaced.length;
     if (replaced.length > 0) await deps.reap(replaced);
   } catch (err) {
     result.failures.push(err instanceof Error ? err.message : String(err));
