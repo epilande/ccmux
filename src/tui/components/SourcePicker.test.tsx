@@ -996,6 +996,14 @@ describe("SourcePicker's first cursor", () => {
     expect(await h.enterAfterPRs()).toEqual(["issue:/repo#146"]);
   });
 
+  it("stays on the issue a pasted search still matches", async () => {
+    // Opens with the filter up, so no key follows the seed, only the paste.
+    const h = await issuesFirst(prsIn("repo"), { initialFilter: " " });
+    await h.keys.pasteBracketedText("n");
+    await h.frame();
+    expect(await h.enterAfterPRs()).toEqual(["issue:/repo#144"]);
+  });
+
   it("stays on the first issue when there are no PRs", async () => {
     const h = await issuesFirst(() => json({ repos: [], errors: [] }));
     expect(await h.enterAfterPRs()).toEqual(["issue:/repo#144"]);

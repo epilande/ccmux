@@ -1100,7 +1100,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
             onInput={(value) => {
               // 0.1.97 emits `input` for programmatic assignments too, the
               // seed at mount included, so only a changed value is the user.
-              if (value !== filter()) setFilterEdited(true);
+              if (value !== filter()) {
+                setFilterEdited(true);
+                // A paste is an edit no key handler saw.
+                provisional = false;
+              }
               setFilter(value);
             }}
             enabled={props.enabled !== false}
