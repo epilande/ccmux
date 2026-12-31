@@ -197,7 +197,7 @@ export function createRepoFacts(options: {
   /** Open PR and issue totals are on screen; the daemon counts only then. */
   counts: () => boolean;
   cwd: () => string;
-  /** A hidden sidebar stops polling and catches up when shown again. */
+  /** A hidden sidebar or picker stops polling and catches up when shown. */
   visible?: () => boolean;
 }) {
   const [data, setData] = createSignal<RepoFactsResponse>({
