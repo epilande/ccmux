@@ -225,7 +225,10 @@ describe("repo facts", () => {
     // Counts alone do not switch GitHub back on.
     await h.cache.refresh(["/repo"], false, { counts: true });
     expect(h.calls).toEqual({ local: 1, prs: 0, issues: 0, counts: 0 });
+    h.advance(10_001);
     await h.cache.refresh(["/repo"], false, { sources: true });
+    expect(h.calls).toEqual({ local: 1, prs: 1, issues: 1, counts: 0 });
+    await h.cache.refresh(["/repo"], false, { sources: true, counts: true });
     expect(h.calls).toEqual({ local: 1, prs: 1, issues: 1, counts: 1 });
   });
   it("reads PRs but neither issues nor counts for a client drawing neither", async () => {

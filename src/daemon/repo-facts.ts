@@ -138,11 +138,14 @@ export class RepoFactsCache {
     force = false,
     want: FactsInterest = {},
   ): Promise<void> {
-    const headerPR = await this.deps.headerPR();
-    await mapWithConcurrency([...new Set(roots)], 3, async (root) => {
-      const until = this.now() + INTEREST_MS;
+    // From when the client asked, not when a busy worker reaches the repo.
+    const until = this.now() + INTEREST_MS;
+    for (const root of roots) {
       if (want.sources) this.interest.sources.set(root, until);
       if (want.counts) this.interest.counts.set(root, until);
+    }
+    const headerPR = await this.deps.headerPR();
+    await mapWithConcurrency([...new Set(roots)], 3, async (root) => {
       const wanted = (kind: keyof FactsInterest) =>
         (this.interest[kind].get(root) ?? 0) > this.now();
       const sources = wanted("sources");
