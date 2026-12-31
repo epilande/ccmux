@@ -1,5 +1,10 @@
 import { Command } from "commander";
-import { ensureDaemon, setPreferencesOrExit } from "./shared";
+import {
+  defaultReconcileDeps,
+  ensureDaemon,
+  reconcileDaemon,
+  setPreferencesOrExit,
+} from "./shared";
 import {
   getPreferences,
   DEFAULT_SIDEBAR_WIDTH,
@@ -45,14 +50,19 @@ export function ccmuxPortEnvPrefix(): string {
  * auto-open hook). The resolved width travels with the child: a plain
  * `ccmux sidebar` would re-resolve it from preferences, and the child's boot
  * re-pin would then drag a pane split at a `--width` override back to the
- * stored one, disagreeing with the split and the resize hook.
+ * stored one, disagreeing with the split and the resize hook. A restart passes
+ * the `launcher` the pane already ran, so its port and path stay its own.
  */
-export function sidebarSpawnCmd(delaySeconds: number, width: number): string {
-  return `sleep ${delaySeconds.toFixed(2)} && exec ${ccmuxPortEnvPrefix()}ccmux sidebar --width ${width}`;
+export function sidebarSpawnCmd(
+  delaySeconds: number,
+  width: number,
+  launcher = `${ccmuxPortEnvPrefix()}ccmux`,
+): string {
+  return `sleep ${delaySeconds.toFixed(2)} && exec ${launcher} sidebar --width ${width}`;
 }
 
 /** Base pty-settle delay before the sidebar process boots (seconds). */
-const SPAWN_BASE_DELAY_S = 0.1;
+export const SPAWN_BASE_DELAY_S = 0.1;
 /** Head start for active-window sidebars before any background boot (seconds). */
 const SPAWN_HEAD_START_S = 0.6;
 /** How many background sidebars may boot per stagger step. */
@@ -89,6 +99,10 @@ export function createSidebarCommand(): Command {
       "--toggle",
       "Smart toggle: spawn/kill sidebars across all tmux sessions",
     )
+    .option(
+      "--restart",
+      "Restart every open sidebar in place, without opening or closing any",
+    )
     .option("--resize", "Resize all sidebar panes to configured width")
     .option(
       "--apply-width <number>",
@@ -101,6 +115,7 @@ export function createSidebarCommand(): Command {
     .action(
       async (options: {
         toggle?: boolean;
+        restart?: boolean;
         resize?: boolean;
         applyWidth?: number;
         position?: string;
@@ -115,6 +130,13 @@ export function createSidebarCommand(): Command {
         // and skips getPreferences() since the width is baked into the command.
         if (options.resize) {
           await handleResize(options.width ?? 30, options.socket);
+          return;
+        }
+
+        // Also ahead of the tmux check: it acts on every window of a server,
+        // so it needs no pane of its own.
+        if (options.restart) {
+          await handleRestart();
           return;
         }
 
@@ -383,18 +405,26 @@ async function handleResize(width: number, socket?: string): Promise<void> {
  * until this process has marked its pane, and a server left mid-upgrade can
  * lack that hook entirely, since a pre-`after-new-session` build's toggle-off
  * removed only the hooks it knew. Re-pin here so the pane converges on boot
- * regardless of how it was resized.
+ * regardless of how it was resized. A zoomed window is left alone: resizing a
+ * pane there unzooms it, and a sidebar restarted in one kept its width anyway.
  */
 export async function repinSidebarPaneWidth(
   paneId: string,
   width: number,
 ): Promise<void> {
   try {
-    const current = Number.parseInt(
-      await tmux("display-message", "-p", "-t", paneId, "#{pane_width}"),
-      10,
-    );
-    if (!Number.isInteger(current) || current === width) return;
+    const [current, zoomed] = (
+      await tmux(
+        "display-message",
+        "-p",
+        "-t",
+        paneId,
+        "#{pane_width} #{window_zoomed_flag}",
+      )
+    )
+      .split(" ")
+      .map(Number);
+    if (!Number.isInteger(current) || current === width || zoomed) return;
     await tmux("resize-pane", "-t", paneId, "-x", String(width));
   } catch {
     // Pane died mid-boot; nothing to pin.
@@ -439,6 +469,33 @@ async function handleApplyWidth(
     ...(autoOpenRegistered ? [registerAutoOpenHook(width, position)] : []),
     ...(resizeHookRegistered ? [registerResizeHook(width)] : []),
   ]);
+}
+
+async function handleRestart(): Promise<void> {
+  const { restartSidebars } = await import("./sidebar-restart");
+  const plural = (n: number) => `${n} sidebar${n === 1 ? "" : "s"}`;
+
+  const { restarted, inShell, failures } = await restartSidebars({
+    // An outdated daemon goes first, or the first restarted sidebar to boot
+    // would replace it and restart all the others again.
+    prepare: async () => {
+      await reconcileDaemon(
+        defaultReconcileDeps({ refreshSidebars: async () => {} }),
+      );
+    },
+  });
+  if (restarted > 0 || (inShell === 0 && failures.length === 0)) {
+    console.log(
+      restarted > 0 ? `Restarted ${plural(restarted)}` : "No open sidebars",
+    );
+  }
+  if (inShell > 0) {
+    console.log(
+      `Left ${plural(inShell)} started from a shell alone; quit and rerun by hand`,
+    );
+  }
+  for (const failure of failures) console.error(failure);
+  if (failures.length > 0) process.exitCode = 1;
 }
 
 async function killSidebars(paneIds: string[]): Promise<void> {

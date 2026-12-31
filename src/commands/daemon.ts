@@ -18,7 +18,11 @@ import {
   LOG_FILE,
   getDaemonUrl,
 } from "../lib/config";
-import { printDaemonHealth } from "./shared";
+import {
+  printDaemonHealth,
+  probeDaemon,
+  refreshSidebarsAfterUpgrade,
+} from "./shared";
 import { daemonBody } from "../lib/daemon-json";
 import {
   BUILD_IDENTITY,
@@ -246,6 +250,9 @@ export function createDaemonCommand(): Command {
     .action(async () => {
       const isRunningPid = isDaemonRunning();
       const isRunningHealth = await isDaemonRunningAsync();
+      // Read before the stop: this is what an outdated but busy daemon's
+      // warning says to run, so it can be the command that ends an upgrade.
+      const { olderVersion } = await probeDaemon();
 
       if (isRunningPid || isRunningHealth) {
         console.log("Stopping daemon...");
@@ -271,6 +278,7 @@ export function createDaemonCommand(): Command {
       if (await waitForDaemon()) {
         const pid = getDaemonPid();
         console.log(`Daemon restarted in background (PID: ${pid})`);
+        if (olderVersion) await refreshSidebarsAfterUpgrade();
       } else {
         console.error("Failed to restart daemon");
         process.exit(1);

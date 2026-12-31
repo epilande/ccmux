@@ -5,6 +5,7 @@ import { join, resolve } from "path";
 import { sessionAutoOpenHookCommand } from "./sidebar";
 import { SIDEBAR_PANE_CONDITION } from "../lib/pane-role";
 import { tmuxArgvFor } from "../lib/tmux-exec";
+import { isProcessAlive } from "../daemon/lifecycle";
 
 const tmuxBinary = Bun.which("tmux");
 const root = resolve(import.meta.dir, "../..");
@@ -234,6 +235,132 @@ await Bun.sleep(60000);
     expect(tmux("show-hooks", "-g")).not.toContain("ccmux sidebar");
   } finally {
     Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.skipIf(!tmuxBinary)("--restart respawns only the open sidebars, leaving the layout as it was", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ccmux-sidebar-"));
+  const socket = `/tmp/ccmux-sidebar-${crypto.randomUUID()}`;
+  const bin = join(home, "bin");
+  // A daemon stand-in that reads as current, so no real one is started.
+  const daemon = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new Response("not json"),
+  });
+  const { TMUX: _tmux, TMUX_PANE: _pane, ...inherited } = process.env;
+  const env = {
+    ...inherited,
+    CCMUX_HOME: home,
+    CCMUX_PORT: String(daemon.port),
+    CCMUX_TMUX_SOCKET: socket,
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+  mkdirSync(bin);
+  // Boots like a sidebar: claims its pane, then re-pins it to `--width`.
+  writeFileSync(
+    join(bin, "ccmux"),
+    `#!${process.execPath}
+import { claimOwnPane } from ${JSON.stringify(join(root, "src/lib/pane-role.ts"))};
+import { repinSidebarPaneWidth } from ${JSON.stringify(join(root, "src/commands/sidebar.ts"))};
+const width = process.argv[process.argv.indexOf("--width") + 1];
+await repinSidebarPaneWidth(process.env.TMUX_PANE, Number(width));
+await claimOwnPane("sidebar");
+// Like the real one, which can outlive its pane.
+process.on("SIGHUP", () => {});
+await Bun.sleep(60000);
+`,
+    { mode: 0o755 },
+  );
+
+  function tmux(...args: string[]): string {
+    const result = Bun.spawnSync(
+      tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, ...args),
+      { env },
+    );
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  }
+  // Async: the stand-in daemon answers from this process.
+  async function restart(): Promise<string> {
+    const proc = Bun.spawn(
+      [process.execPath, "src/index.ts", "sidebar", "--restart"],
+      { cwd: root, env, stdout: "pipe", stderr: "pipe" },
+    );
+    const [out, err] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    if ((await proc.exited) !== 0) throw new Error(err);
+    return out.trim();
+  }
+  const pid = (pane: string): string =>
+    tmux("display-message", "-p", "-t", pane, "#{pane_pid}");
+  const role = (pane: string): string =>
+    tmux("display-message", "-p", "-t", pane, "#{@ccmux_role}");
+  const layout = (): string =>
+    tmux("list-panes", "-a", "-F", "#{window_id} #{pane_id} #{pane_width} #{pane_active} #{window_active} #{window_zoomed_flag} #{window_layout}");
+  async function waitFor(what: string, done: () => boolean): Promise<void> {
+    for (let i = 0; i < 100; i++) {
+      if (done()) return;
+      await Bun.sleep(50);
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  }
+  const sidebarIn = (window: string, width: number): string =>
+    tmux("split-window", "-fhbd", "-l", String(width), "-t", window, "-P", "-F", "#{pane_id}", "sleep 0.10 && exec ccmux sidebar --width 30");
+  const newWindow = (command: string): string =>
+    tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "main:", command);
+
+  try {
+    // No server yet.
+    expect(await restart()).toBe("No open sidebars");
+
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "main", "-x", "160", "-y", "40", "sleep 60");
+    tmux("set-option", "-g", "default-shell", "/bin/sh");
+    const plain = tmux("list-panes", "-a", "-F", "#{pane_id}");
+    expect(await restart()).toBe("No open sidebars");
+
+    const resized = sidebarIn(newWindow("sleep 60"), 30);
+    const behindZoom = newWindow("sleep 60");
+    const hidden = sidebarIn(behindZoom, 30);
+    const zoomed = sidebarIn(newWindow("sleep 60"), 30);
+    const shell = newWindow("/bin/sh");
+    tmux("send-keys", "-t", shell, "ccmux sidebar --width 30", "Enter");
+    const sidebars = [resized, hidden, zoomed];
+    await waitFor("the sidebars", () => [...sidebars, shell].every((pane) => role(pane) !== ""));
+    // Dragged after it opened, so its start command still says 30.
+    tmux("resize-pane", "-t", resized, "-x", "44");
+    tmux("resize-pane", "-Z", "-t", behindZoom);
+    tmux("select-pane", "-t", zoomed);
+    tmux("resize-pane", "-Z", "-t", zoomed);
+
+    const before = layout();
+    const oldPids = sidebars.map(pid);
+    const oldRoles = sidebars.map(role);
+    const others = [plain, behindZoom, shell].map(pid);
+
+    expect(await restart()).toBe(
+      "Restarted 3 sidebars\nLeft 1 sidebar started from a shell alone; quit and rerun by hand",
+    );
+    await waitFor("the restarted sidebars", () =>
+      sidebars.every((pane, i) => role(pane) !== oldRoles[i]),
+    );
+    expect(layout()).toBe(before);
+    expect(oldPids.filter((p) => isProcessAlive(Number(p)))).toEqual([]);
+    expect([plain, behindZoom, shell].map(pid)).toEqual(others);
+    expect(tmux("display-message", "-p", "-t", resized, "#{pane_start_command}")).toContain("--width 44");
+  } finally {
+    const pids = Bun.spawnSync(
+      tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "list-panes", "-a", "-F", "#{@ccmux_role}"),
+      { env },
+    ).stdout.toString();
+    Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "kill-server"), { env });
+    for (const [, surface] of pids.matchAll(/sidebar:(\d+)/g)) {
+      if (isProcessAlive(Number(surface))) process.kill(Number(surface), "SIGKILL");
+    }
+    daemon.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
 }, 30000);
