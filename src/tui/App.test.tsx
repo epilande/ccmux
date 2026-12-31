@@ -13790,10 +13790,10 @@ describe("what App asks the daemon to refresh", () => {
     mockPickerViewed = false;
     await Bun.sleep(4_300); // the check while shown
     polls = [];
-    await Bun.sleep(1_000);
-    mockPickerViewed = true;
+    await Bun.sleep(2_300); // past a poll
     expect(polls).toHaveLength(0);
-    await Bun.sleep(2_000); // the check while hidden
+    mockPickerViewed = true;
+    await Bun.sleep(2_500); // the check while hidden
     expect(polls.length).toBeGreaterThan(0);
   }, 15_000);
 
