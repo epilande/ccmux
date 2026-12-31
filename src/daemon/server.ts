@@ -2865,6 +2865,9 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     try {
+      // An edit made a moment ago applies to this answer: the list is read
+      // on a key press, which can come before the next poll or sweep.
+      this.loadGithubExclude(await getPreferences());
       const sessions = await this.enrichSessions(
         this.sessionManager.getSessions(),
       );
@@ -2943,6 +2946,7 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     try {
+      this.loadGithubExclude(await getPreferences());
       const sessions = await this.enrichSessions(
         this.sessionManager.getSessions(),
       );

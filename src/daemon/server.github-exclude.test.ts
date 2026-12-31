@@ -23,6 +23,7 @@ import {
   compileGithubExclude,
   type GithubExclude,
 } from "../lib/github-exclude";
+import * as preferences from "../lib/preferences";
 import type { Preferences } from "../lib/preferences";
 import type { SSEEvent } from "../types";
 import type { BranchPR, EnrichedSession } from "../types/session";
@@ -364,5 +365,29 @@ describe("the list routes for a repo in github.exclude", () => {
     expect(settled).not.toHaveProperty("noRemote");
     expect(settled).not.toHaveProperty("branchPRs");
     expect(internals.prListCache.entries.size).toBe(0);
+  });
+
+  it("apply an edit the daemon has not loaded yet", async () => {
+    const { internals } = startDaemon();
+    const read = spyOn(preferences, "getPreferences").mockResolvedValue({
+      github: { exclude: [join(dir, "gitlab-*")] },
+    });
+    try {
+      for (const path of ["/prs", "/issues"]) {
+        const response = await internals.handleRequest(
+          new Request(
+            `http://localhost${path}?repo=${encodeURIComponent(repo)}`,
+          ),
+        );
+        const body = (await response.json()) as { errors: unknown[] };
+        expect(body.errors).toEqual([
+          expect.objectContaining({ repoRoot: repo, excluded: true }),
+        ]);
+      }
+      expect(internals.prListCache.entries.size).toBe(0);
+      expect(internals.issueListCache.entries.size).toBe(0);
+    } finally {
+      read.mockRestore();
+    }
   });
 });
