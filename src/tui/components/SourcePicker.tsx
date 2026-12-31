@@ -255,6 +255,12 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
    * says nothing about the row the cursor is on).
    */
   const [filterEdited, setFilterEdited] = createSignal(false);
+  /**
+   * Whether the cursor sits where the re-seed put it while PRs were still
+   * loading, untouched since. PRs then take it when they land; any key or
+   * click makes the row the user's, and it stays.
+   */
+  let provisional = false;
   const [note, setNote] = createSignal<string | null>(null);
   const [scrollboxLayout, setScrollboxLayout] = createSignal(0);
   createEffect(() =>
@@ -502,9 +508,15 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
    */
   createEffect(() => {
     const live = rows();
+    const prsPending = prs() === null && prError() === null;
     if (live.length === 0) return;
     const key = cursorKey();
-    if (key !== null && (headerRepo() || live.some((row) => row.key === key)))
+    const settled = provisional && !prsPending;
+    if (settled) provisional = false;
+    else if (
+      key !== null &&
+      (headerRepo() || live.some((row) => row.key === key))
+    )
       return;
     // "Not delivered YET" is not "gone": the three reads land independently,
     // so a seeded key can be absent for reasons the filter had no part in.
@@ -514,7 +526,12 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
     // key through its own phase 3; `SOURCE_TIMEOUT_MS` bounds the wait, and
     // typing ends it early — the cursor follows the rows the user is aiming at.
     if (key !== null && !filterEdited() && sourcePending(key)) return;
-    setCursorKey(live[0]!.key);
+    // The first PR wherever its repo sorts, so the start does not depend on
+    // which source answered first. A query keeps the first match.
+    const first = filter() ? undefined : live.find((row) => row.kind === "pr");
+    setCursorKey((first ?? live[0]!).key);
+    // Typing narrowed the list to this row, so it is the user's already.
+    provisional = prsPending && !filterEdited();
   });
 
   const layout = createMemo(() =>
@@ -645,6 +662,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
 
   useKeyboard((event: KeyEvent) => {
     if (props.enabled === false || event.defaultPrevented) return;
+    provisional = false;
     const key = event.name;
     const armedZ = pendingZ;
     pendingZ = false;
@@ -1039,7 +1057,9 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
         onMouseDown={() => {
           // Behind a dialog the row under the cursor is the one the dialog
           // returns to: a stray click must not move it.
-          if (props.enabled !== false) setCursorKey(row.key);
+          if (props.enabled === false) return;
+          provisional = false;
+          setCursorKey(row.key);
         }}
       >
         <Text fg={theme.mauve}>
@@ -1112,7 +1132,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
             onInput={(value) => {
               // 0.1.97 emits `input` for programmatic assignments too, the
               // seed at mount included, so only a changed value is the user.
-              if (value !== filter()) setFilterEdited(true);
+              if (value !== filter()) {
+                setFilterEdited(true);
+                // A paste is an edit no key handler saw.
+                provisional = false;
+              }
               setFilter(value);
             }}
             enabled={props.enabled !== false}
@@ -1187,6 +1211,7 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
                             members={[]}
                             onActivate={() => {
                               if (props.enabled === false) return;
+                              provisional = false;
                               setCursorKey(`repo:${repo.repoRoot}`);
                               toggleGroup(repo.repoRoot);
                             }}

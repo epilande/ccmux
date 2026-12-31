@@ -493,6 +493,25 @@ describe("filtering", () => {
     }
   });
 
+  it("matches a PR's labels, draft state and review", () => {
+    const [labelled, plain] = pickerRows(
+      build({
+        prs: [
+          pr({
+            labels: ["Bug", "area: tui"],
+            isDraft: true,
+            reviewDecision: "CHANGES_REQUESTED",
+          }),
+          pr({ number: 157, labels: undefined }),
+        ],
+      }),
+    );
+    for (const needle of ["bug", "area: tui", "draft", "changes requested"]) {
+      expect(matchesQuery(labelled!, needle), needle).toBe(true);
+      expect(matchesQuery(plain!, needle), needle).toBe(false);
+    }
+  });
+
   it("ignores case and surrounding space", () => {
     const [row] = pickerRows(build({ prs: [pr()] }));
     expect(matchesQuery(row!, "  PARK  ")).toBe(true);

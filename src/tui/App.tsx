@@ -1649,7 +1649,7 @@ export function App(props: AppProps) {
     sources: () => view() === "start",
     counts: drawsCounts,
     cwd: () => pickerCwd(),
-    visible: () => isVisible(),
+    visible: () => isVisible() && (pickerVisibility?.visible() ?? true),
   });
   /**
    * Whether entering another view is refused now: under anything that owns
@@ -3981,7 +3981,7 @@ export function App(props: AppProps) {
   // debounced spawns — bounded by how fast a human switches panes — in
   // exchange for eliminating continuous redraws in every background window.
   // The picker is not gated here, since it is usually what the user is looking
-  // at; only its preview poll is (`previewVisibility` below).
+  // at; only what it polls is (`pickerVisibility` below).
   //
   // Four signals drive a re-check, and it takes all four to cover every way a
   // window goes on or off screen: SSE `active_pane` events (the common case,
@@ -3994,25 +3994,26 @@ export function App(props: AppProps) {
   const isVisible = (): boolean => visibility?.visible() ?? true;
 
   // Picker only: a persistent picker can sit in a window nobody is viewing,
-  // where polling the previewed pane is wasted. Exists only while there is a
-  // preview to pause. Going hidden is usually announced by `active_pane`, but
-  // coming back is not (the daemon suppresses the picker's own pane), so while
-  // hidden it asks at the poll's own slowest rate; terminal focus events, where
-  // tmux has `focus-events` on, make both immediate.
-  const previewVisibility = createMemo(() =>
-    !props.sidebar && store.state.showPreview && view() === "sessions"
-      ? createWindowVisibility({
-          fetch: fetchOwnWindowViewed,
-          hiddenPollMs: 5000,
-        })
-      : null,
-  );
-  const recheckPreviewVisibility = () => previewVisibility()?.refresh();
-  renderer.on("focus", recheckPreviewVisibility);
-  renderer.on("blur", recheckPreviewVisibility);
+  // where polling the previewed pane is wasted, and polling repo facts keeps
+  // the daemon asking GitHub. `active_pane` cannot be relied on for either
+  // edge: the daemon suppresses the picker's own pane and repeats of the last
+  // one, so going back to the pane you came from says nothing. Hence its own
+  // short polls, the hidden one at the rate of the facts poll it replaces;
+  // terminal focus events, where tmux has `focus-events` on, make both
+  // immediate.
+  const pickerVisibility = props.sidebar
+    ? null
+    : createWindowVisibility({
+        fetch: fetchOwnWindowViewed,
+        pollMs: 4000,
+        hiddenPollMs: 2000,
+      });
+  const recheckPickerVisibility = () => pickerVisibility?.refresh();
+  renderer.on("focus", recheckPickerVisibility);
+  renderer.on("blur", recheckPickerVisibility);
   onCleanup(() => {
-    renderer.off("focus", recheckPreviewVisibility);
-    renderer.off("blur", recheckPreviewVisibility);
+    renderer.off("focus", recheckPickerVisibility);
+    renderer.off("blur", recheckPickerVisibility);
   });
 
   let sseClient: SSEClient | null = null;
@@ -4159,7 +4160,7 @@ export function App(props: AppProps) {
         // also every moment a sidebar can become visible or hidden. Debounced
         // inside the primitive.
         visibility?.refresh();
-        recheckPreviewVisibility();
+        recheckPickerVisibility();
       },
       onSidebarState: (
         selectedSessionId,
@@ -4462,7 +4463,7 @@ export function App(props: AppProps) {
     // Only the hidden gate needs healing: a sidebar already believed visible
     // would spend a `tmux display-message` per keystroke to re-confirm it.
     if (visibility && !visibility.visible()) visibility.refresh();
-    if (previewVisibility()?.visible() === false) recheckPreviewVisibility();
+    if (pickerVisibility?.visible() === false) recheckPickerVisibility();
 
     const key = event.name;
     const armedZ = pendingZ;
@@ -5298,7 +5299,7 @@ export function App(props: AppProps) {
                       store.previewFocus().kind === "scroll"
                     }
                     refreshKey={previewRefreshKey()}
-                    visible={previewVisibility()?.visible()}
+                    visible={pickerVisibility?.visible()}
                     searchQuery={
                       store.state.searchMode
                         ? store.state.searchQuery

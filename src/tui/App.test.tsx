@@ -13768,6 +13768,35 @@ describe("what App asks the daemon to refresh", () => {
     };
   };
 
+  it("stops asking in a window nobody is viewing, until it is shown", async () => {
+    await open({});
+    expect(polls.length).toBeGreaterThan(0);
+    // Switched away: tmux says so, with no key and no preview open.
+    mockPickerViewed = false;
+    setup.renderer.emit("blur");
+    await Bun.sleep(350); // the visibility debounce
+    polls = [];
+    await Bun.sleep(2_300); // past a poll
+    expect(polls).toHaveLength(0);
+
+    mockPickerViewed = true;
+    setup.renderer.emit("focus");
+    await Bun.sleep(350);
+    expect(polls.length).toBeGreaterThan(0);
+  });
+
+  it("notices both ways on its own, with no event from tmux", async () => {
+    await open({});
+    mockPickerViewed = false;
+    await Bun.sleep(4_300); // the check while shown
+    polls = [];
+    await Bun.sleep(2_300); // past a poll
+    expect(polls).toHaveLength(0);
+    mockPickerViewed = true;
+    await Bun.sleep(2_500); // the check while hidden
+    expect(polls.length).toBeGreaterThan(0);
+  }, 15_000);
+
   it("asks for counts, not issues, on Sessions with the tab strip", async () => {
     await open({});
     expect(await asked()).toEqual({ issues: false, counts: true });

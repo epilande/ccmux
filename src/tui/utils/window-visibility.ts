@@ -49,8 +49,9 @@ export interface WindowVisibilityOptions {
  * Tracks whether this TUI process's tmux window is on screen, so background
  * instances can skip work whose only product is pixels nobody sees.
  *
- * The sidebar gates all its drawing on this; the picker only its preview poll,
- * with `fetchOwnWindowViewed` as the fetch, since it can run in a popup.
+ * The sidebar gates all its drawing on this; the picker only its preview and
+ * repo-facts polls, with `fetchOwnWindowViewed` as the fetch, since it can run
+ * in a popup.
  */
 export function createWindowVisibility(
   options: WindowVisibilityOptions = {},
