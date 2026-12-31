@@ -446,7 +446,11 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
       ]),
   );
   const headerRepo = () =>
-    visible().find((r) => `repo:${r.repoRoot}` === cursorKey());
+    visible().find(
+      (r) =>
+        r.prs.length + r.issues.length > 0 &&
+        `repo:${r.repoRoot}` === cursorKey(),
+    );
   const currentRepo = () =>
     headerRepo()?.repoRoot ?? cursorRow()?.repoRoot ?? scope();
   /**

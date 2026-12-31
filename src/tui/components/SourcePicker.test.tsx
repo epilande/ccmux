@@ -640,6 +640,52 @@ describe("SourcePicker", () => {
     expect(reads).toBe(3);
   });
 
+  it("moves the cursor off a repo header that github.exclude just hid", async () => {
+    const factsOf = (webExcluded: boolean): SourcePickerProps["facts"] => ({
+      headerPR: true,
+      repos: [
+        {
+          repoRoot: "/web",
+          repoName: "web",
+          ...(webExcluded
+            ? { excluded: { value: true, updatedAt: 1, stale: false } }
+            : {}),
+        },
+      ],
+    });
+    const [facts, setFacts] = createSignal(factsOf(false));
+    const scopes: (string | null)[] = [];
+    const harness = await mount(
+      {
+        prs: async () =>
+          json({
+            repos: [
+              { repoRoot: "/repo", repoName: "repo", prs: [openPR()] },
+              { repoRoot: "/web", repoName: "web", prs: [openPR()] },
+            ],
+            errors: [],
+          }),
+        issues: async () => json({ repos: [], errors: [] }),
+        worktrees: async () => json({ repos: [] }),
+      },
+      {
+        repo: null,
+        initialCursor: "repo:/web",
+        get facts() {
+          return facts();
+        },
+        actions: { onScope: (scope) => scopes.push(scope) },
+      },
+    );
+    await harness.frame();
+    setFacts(factsOf(true));
+    await harness.frame();
+    // `s` narrows to the repo the cursor is on.
+    harness.keys.pressKey("s");
+    await harness.frame();
+    expect(scopes).toEqual(["/repo"]);
+  });
+
   it("marks a PR whose head a worktree holds, by SHA", async () => {
     const harness = await mountSettled({
       prs: [openPR()],
