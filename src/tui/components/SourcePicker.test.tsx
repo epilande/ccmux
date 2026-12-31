@@ -126,6 +126,7 @@ async function mount(
     initialFilter?: string;
     initialCursor?: string | null;
     compact?: boolean;
+    facts?: SourcePickerProps["facts"];
     showPreview?: boolean;
     enabled?: boolean;
     /** A focused input beside the picker, standing in for a dialog's. */
@@ -160,6 +161,7 @@ async function mount(
           repo={opts.repo === undefined ? "/repo" : opts.repo}
           cwd="/repo"
           compact={opts.compact}
+          facts={opts.facts}
           showPreview={opts.showPreview}
           previewWidth={50}
           initialFilter={opts.initialFilter}
@@ -426,7 +428,82 @@ describe("SourcePicker", () => {
       repo: null,
       width: 120,
     });
-    expect(await harness.frame()).toContain("gh: rate limited");
+    expect(await harness.frame()).toContain("web: gh: rate limited");
+  });
+
+  it("names the failing repo in the footer and keeps the hints' words", async () => {
+    const long = {
+      ...failing,
+      error: `gh pr list exited 1:\n${"HTTP 502 ".repeat(30)}`,
+    };
+    const footer = async (errors: PRListResponse["errors"], width: number) => {
+      const harness = await mountWithErrors(errors, { repo: null, width });
+      const line = (await harness.frame())
+        .split("\n")
+        .find((l) => l.includes("web"))!;
+      setup!.renderer.destroy();
+      fetchSpy!.mockRestore();
+      return line;
+    };
+    for (const width of [200, 80]) {
+      const line = await footer([long], width);
+      expect(line).toContain("web: gh pr list");
+      for (const hint of ["h/l views", "s this repo", "? help", "q back"])
+        expect(line).toContain(hint);
+    }
+    // The same repo failing both lists counts once.
+    expect(
+      await footer(
+        [failing, { ...failing, repoRoot: "/api", repoName: "api" }],
+        200,
+      ),
+    ).toContain("web (+1 more): gh: rate limited");
+  });
+
+  it("says how many are open where a repo's list was cut at its cap", async () => {
+    const header = async (
+      rows: number,
+      opts: Parameters<typeof mount>[1] = {},
+    ) => {
+      const fact = <T,>(value: T) => ({ value, updatedAt: 1, stale: false });
+      const harness = await mountWithErrors(
+        [],
+        {
+          repo: null,
+          facts: {
+            headerPR: true,
+            repos: [
+              {
+                repoRoot: "/repo",
+                repoName: "repo",
+                counts: fact({ prs: 75, issues: 2 }),
+              },
+              {
+                repoRoot: "/web",
+                repoName: "web",
+                counts: fact({ prs: 5, issues: 0 }),
+              },
+            ],
+          },
+          ...opts,
+        },
+        Array.from({ length: rows }, (_, i) => openPR({ number: i + 1 })),
+      );
+      const line = (await harness.frame()).match(/repo (\([^)]*\))/)?.[1];
+      setup!.renderer.destroy();
+      fetchSpy!.mockRestore();
+      return line;
+    };
+    expect(await header(50)).toBe("(50 of 75)");
+    // Under the cap the list is whole, whatever the polled count says.
+    expect(await header(49)).toBe("(49)");
+    // No count yet, so nothing to say.
+    expect(await header(50, { facts: undefined })).toBe("(50)");
+    // Narrowed, a cut list still counts its own repo; a whole one counts all.
+    expect(await header(50, { repo: "/repo" })).toBe("(50 of 75)");
+    expect(await header(49, { repo: "/repo" })).toBe("(49 of 82)");
+    // A search counts its matches, not what is open.
+    expect(await header(50, { initialFilter: "#7" })).toBe("(1)");
   });
 
   it("says once, by name, that the narrowed repo has no GitHub remote", async () => {

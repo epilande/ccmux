@@ -8,6 +8,8 @@ import type {
   RepoFacts,
   WireRepoFacts,
 } from "../../daemon/repo-facts";
+import { ISSUE_LIST_LIMIT } from "../../daemon/issue-list";
+import { PR_LIST_LIMIT } from "../../daemon/pr-list";
 import type { BranchPR, EnrichedSession } from "../../types/session";
 
 /**
@@ -44,6 +46,27 @@ export function narrowedTotal(
   if (scope === null) return undefined;
   const total = factsCount(facts ?? [], view);
   return total === undefined ? undefined : Math.max(total, count);
+}
+
+/**
+ * How many are open in a repo whose PRs & issues list was cut at its cap, for
+ * its header's `(100 of 1193)`: undefined when the whole list is loaded, or
+ * no total is known to say otherwise. Only a list AT its cap takes its total
+ * from the counts, which are polled apart from the lists and drift by a row.
+ */
+export function cappedTotal(
+  facts: RepoFacts[] | undefined,
+  repoRoot: string,
+  loaded: { prs: number; issues: number },
+): number | undefined {
+  const counts = facts?.find((r) => r.repoRoot === repoRoot)?.counts?.value;
+  if (!counts) return undefined;
+  const open = (count: number, limit: number, total: number) =>
+    count >= limit ? Math.max(count, total) : count;
+  const total =
+    open(loaded.prs, PR_LIST_LIMIT, counts.prs) +
+    open(loaded.issues, ISSUE_LIST_LIMIT, counts.issues);
+  return total > loaded.prs + loaded.issues ? total : undefined;
 }
 
 function staled<T>(fact: RepoFact<T>): RepoFact<T> {
