@@ -1099,7 +1099,7 @@ For an excluded repo:
 - **Worktrees** still lists its worktrees, which is local git. Opening the view, or running `ccmux worktree prune`, can still call `gh`: checking what is safe to remove means asking whether a branch's PR is still open.
 - **PRs & issues** lists nothing for it, and an edit clears its rows from a view that is already open. It adds nothing to the counts and never causes a `~`; narrow the view to it and it says the repo is excluded.
 
-A running daemon picks the change up by itself: at once while a picker or sidebar is open, within a couple of minutes otherwise. `ccmux config set` refuses a value it cannot use. In a hand-edited `ccmux.json`, an unusable entry is skipped and named in the daemon log (`~/.config/ccmux/ccmux.log`), and the rest still apply.
+A running daemon picks the change up by itself: at once while a picker or sidebar is open, within a couple of minutes otherwise. `ccmux config set` refuses a value it cannot use. In a hand-edited `ccmux.json`, an unusable entry is skipped and named in the daemon log (`~/.config/ccmux/ccmux.log`), and the rest still apply. If the whole file cannot be parsed (a stray comma), the error goes to the same log and a running daemon keeps the last valid list.
 
 ## 🔗 Session Matching with Hooks
 

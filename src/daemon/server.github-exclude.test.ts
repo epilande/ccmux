@@ -8,7 +8,13 @@
  * a main checkout is git's own answer.
  */
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { DaemonServer } from "./server";
@@ -19,6 +25,7 @@ import { InvocationRegistry } from "./invokers/registry";
 import { stubInvoker } from "./invokers/test-helpers";
 import { PRResolver } from "./pr-resolver";
 import { BUILTIN_AGENTS } from "../lib/agents";
+import { PREFS_FILE } from "../lib/config";
 import {
   compileGithubExclude,
   type GithubExclude,
@@ -307,13 +314,58 @@ describe("an edit to github.exclude", () => {
     }
   });
 
+  it("keeps the last valid list while ccmux.json can't be parsed", async () => {
+    // The test preload's temp home, never the developer's own file.
+    expect(PREFS_FILE).toStartWith(process.env.CCMUX_TEST_HOME!);
+    const daemon = startDaemon();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    /** Which repos a session read asks about with `content` on disk. */
+    const askedWith = async (content: string) => {
+      writeFileSync(PREFS_FILE, content);
+      daemon.lookups.length = 0;
+      daemon.internals.prResolver = daemon.resolver();
+      const response = await daemon.internals.handleRequest(
+        new Request("http://localhost/sessions"),
+      );
+      expect(response.status).toBe(200);
+      await settle();
+      return [...new Set(daemon.lookups)].sort();
+    };
+    const valid = '{ "github": { "exclude": ["/repos/gitlab-*"] } }';
+    const broken = '{ "github": { "exclude": ["/repos/gitlab-*"] },, }';
+    try {
+      await threeRows(daemon);
+      expect(await askedWith(valid)).toEqual([GITHUB]);
+      expect(await askedWith(broken)).toEqual([GITHUB]);
+      expect(await askedWith(broken)).toEqual([GITHUB]);
+      expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+        expect.stringMatching(
+          /^ccmux: github\.exclude: cannot read .*ccmux\.json: .*JSON.*; keeping the last valid list$/,
+        ),
+      ]);
+
+      // Broken again after a fix is a new problem to report.
+      await askedWith(valid);
+      await askedWith(broken);
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      // A file that parses without the list does clear it.
+      expect(await askedWith("{}")).toEqual(
+        [GITHUB, GITLAB, GITLAB_WORKTREE].sort(),
+      );
+    } finally {
+      warn.mockRestore();
+      rmSync(PREFS_FILE, { force: true });
+    }
+  });
+
   it("reaches a session read the daemon has not loaded it for yet", async () => {
     for (const path of ["/sessions", "/sessions/gitlab", "/events"]) {
       const daemon = startDaemon();
       await threeRows(daemon);
       daemon.lookups.length = 0;
       daemon.internals.prResolver = daemon.resolver();
-      const read = spyOn(preferences, "getPreferences").mockResolvedValue({
+      const read = spyOn(preferences, "readPreferencesFile").mockResolvedValue({
         github: { exclude: ["/repos/gitlab-*"] },
       });
       try {
@@ -406,7 +458,7 @@ describe("the list routes for a repo in github.exclude", () => {
 
   it("apply an edit the daemon has not loaded yet", async () => {
     const { internals } = startDaemon();
-    const read = spyOn(preferences, "getPreferences").mockResolvedValue({
+    const read = spyOn(preferences, "readPreferencesFile").mockResolvedValue({
       github: { exclude: [join(dir, "gitlab-*")] },
     });
     try {

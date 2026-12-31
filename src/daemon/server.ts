@@ -13,6 +13,8 @@ import {
 import {
   getPreferences,
   getPreferencesSync,
+  PreferencesFileError,
+  readPreferencesFile,
   type Preferences,
 } from "../lib/preferences";
 import {
@@ -909,6 +911,8 @@ export class DaemonServer {
   /** The raw value `githubExclude` was compiled from, to recompile (and
    *  report a problem) once per change rather than once per poll. */
   private githubExcludeRaw: string;
+  /** Why `ccmux.json` could not be read last time, to report it once. */
+  private preferencesProblem: string | null = null;
   /** Names this daemon instance on every `/repo-facts` answer (see
    *  `RepoFactsResponse.daemonId`). */
   private readonly daemonId = crypto.randomUUID();
@@ -933,9 +937,8 @@ export class DaemonServer {
       }),
     issues: (root, refresh) => this.openIssuesFor(root, refresh),
     headerPR: async () => {
-      const preferences = await getPreferences();
+      const preferences = await this.reloadPreferences();
       this.headerPR = preferences.headerFacts?.pr !== false;
-      this.loadGithubExclude(preferences);
       return this.headerPR;
     },
   });
@@ -1154,6 +1157,30 @@ export class DaemonServer {
       console.warn(`ccmux: github.exclude: ${problem}`);
     }
     return compiled;
+  }
+
+  /**
+   * The preferences as they are now, with `github.exclude` applied. A file
+   * that can't be read or parsed (a stray comma) gives no preferences, like
+   * {@link getPreferences}, but says nothing about the exclude list: the last
+   * valid one stays, or one typo would ask GitHub about every excluded repo.
+   */
+  private async reloadPreferences(): Promise<Preferences> {
+    try {
+      const preferences = await readPreferencesFile();
+      this.preferencesProblem = null;
+      this.loadGithubExclude(preferences);
+      return preferences;
+    } catch (err) {
+      if (!(err instanceof PreferencesFileError)) throw err;
+      if (err.reason !== this.preferencesProblem) {
+        this.preferencesProblem = err.reason;
+        console.warn(
+          `ccmux: github.exclude: cannot read ${PREFS_FILE}: ${err.reason}; keeping the last valid list`,
+        );
+      }
+      return {};
+    }
   }
 
   /**
@@ -1873,11 +1900,8 @@ export class DaemonServer {
       // `github.exclude` is otherwise re-read only while a client polls
       // `/repo-facts`. With none open, an edit would leave this sweep asking
       // about a repo that was just excluded until the next restart.
-      void getPreferences()
-        .then((preferences) => {
-          this.loadGithubExclude(preferences);
-          this.sweepBranchPRs();
-        })
+      void this.reloadPreferences()
+        .then(() => this.sweepBranchPRs())
         // A throw here would otherwise go unhandled and crash the daemon.
         .catch((err) => console.error("PR sweep failed:", err));
     }, PR_SWEEP_INTERVAL_MS);
@@ -2346,7 +2370,7 @@ export class DaemonServer {
     const showAll = url.searchParams.get("all") === "true";
     // A session read starts PR lookups, so it takes an edit made since the
     // last poll or sweep first (`ccmux show`, or a picker just opened).
-    this.loadGithubExclude(await getPreferences());
+    await this.reloadPreferences();
     let sessions = this.sessionManager.getSessions();
     if (!showAll) sessions = sessions.filter((s) => isVisibleSession(s));
     return Response.json(
@@ -2878,7 +2902,7 @@ export class DaemonServer {
     try {
       // An edit made a moment ago applies to this answer: the list is read
       // on a key press, which can come before the next poll or sweep.
-      this.loadGithubExclude(await getPreferences());
+      await this.reloadPreferences();
       const sessions = await this.enrichSessions(
         this.sessionManager.getSessions(),
       );
@@ -2957,7 +2981,7 @@ export class DaemonServer {
     headers: Record<string, string>,
   ): Promise<Response> {
     try {
-      this.loadGithubExclude(await getPreferences());
+      await this.reloadPreferences();
       const sessions = await this.enrichSessions(
         this.sessionManager.getSessions(),
       );
@@ -3402,7 +3426,7 @@ export class DaemonServer {
       );
     }
 
-    this.loadGithubExclude(await getPreferences());
+    await this.reloadPreferences();
     return Response.json(
       { session: await this.enrichSession(session) },
       { headers },
@@ -5446,7 +5470,7 @@ export class DaemonServer {
     const stream = new ReadableStream<string>({
       start: async (controller) => {
         await this.prefetchGitInfo();
-        this.loadGithubExclude(await getPreferences());
+        await this.reloadPreferences();
         // Gone while git was answering: never registered, nothing to undo.
         if (cancelled) return;
 

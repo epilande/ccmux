@@ -468,7 +468,7 @@ export interface Preferences {
 
 /** `ccmux.json` exists but can't be used, so writing would discard it. */
 export class PreferencesFileError extends Error {
-  constructor(reason: string) {
+  constructor(readonly reason: string) {
     super(
       `Cannot update ${PREFS_FILE}: ${reason}\n` +
         "The file was left unchanged. Fix it, then try again.",
@@ -481,7 +481,7 @@ export class PreferencesFileError extends Error {
  * Returns empty object only if the file doesn't exist.
  * @throws {PreferencesFileError} if it is unreadable or not a JSON object
  */
-async function readPreferencesFile(): Promise<Preferences> {
+export async function readPreferencesFile(): Promise<Preferences> {
   let parsed: unknown;
   try {
     parsed = await Bun.file(PREFS_FILE).json();
