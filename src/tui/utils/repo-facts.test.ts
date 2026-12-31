@@ -766,9 +766,9 @@ it("keeps the badge on a branch pushed without -u that has one local commit", as
 });
 
 describe("reading counts as they come on screen", () => {
-  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
   /** A connected cache, with the `counts` param of every read it makes. */
   function reader(initial: boolean) {
+    jest.useFakeTimers();
     const reads: boolean[] = [];
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
       url: URL,
@@ -792,33 +792,32 @@ describe("reading counts as they come on screen", () => {
       dispose: () => {
         dispose();
         fetchSpy.mockRestore();
+        jest.useRealTimers();
       },
     };
   }
 
-  it("asks for them soon after, and again once they can have arrived", async () => {
+  it("asks for them soon after, and again once they can have arrived", () => {
     const h = reader(false);
     try {
-      await wait(0);
       expect(h.reads).toEqual([false]);
       h.setCounts(true);
-      await wait(1_100);
+      jest.advanceTimersByTime(1_100);
       expect(h.reads).toEqual([false, true, true]);
     } finally {
       h.dispose();
     }
   });
 
-  it("asks for nothing when they only pass by", async () => {
+  it("asks for nothing when they only pass by", () => {
     const h = reader(false);
     try {
-      await wait(0);
       for (let i = 0; i < 5; i++) {
         h.setCounts(true);
-        await wait(5);
+        jest.advanceTimersByTime(5);
         h.setCounts(false);
       }
-      await wait(1_100);
+      jest.advanceTimersByTime(1_100);
       expect(h.reads).toEqual([false]);
     } finally {
       h.dispose();
