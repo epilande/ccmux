@@ -225,11 +225,15 @@ function createServer(
     null,
     getScanHealth,
   );
+  const internals = server as unknown as ServerInternals;
+  // The real lookup spawns gh and git in the background, which would outlive
+  // its test and land in a later one's `stubGitSpawn`.
+  internals.prResolver = new PRResolver({ lookup: async () => null });
   return {
     manager: mgr,
     server,
     tracker: attn,
-    internals: server as unknown as ServerInternals,
+    internals,
   };
 }
 
@@ -964,8 +968,6 @@ describe("DaemonServer", () => {
 
     it("resolves branch, worktree and main repo root from a single git spawn", async () => {
       const { internals } = createServer();
-      // The background PR lookup runs git of its own.
-      internals.prResolver = new PRResolver({ lookup: async () => null });
       const git = stubGitSpawn({
         stdout: "feat/x\n/trees/wt\n/repo/.git/worktrees/wt\n/repo/.git\n",
       });
