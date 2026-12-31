@@ -85,7 +85,8 @@ describe("compileGithubExclude", () => {
   });
 
   it("never matches a repo with no known root", () => {
-    const exclude = compile(["**"]);
+    const exclude = compile(["/**"]);
+    expect(exclude.matches("/any/repo")).toBe(true);
     expect(exclude.matches(null)).toBe(false);
     expect(exclude.matches(undefined)).toBe(false);
     expect(exclude.matches("")).toBe(false);
