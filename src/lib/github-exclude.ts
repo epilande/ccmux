@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 
 /**
  * `github.exclude`: the repos ccmux never asks GitHub about in the
@@ -147,7 +147,9 @@ export function compileGithubExclude(
         ? options.home
         : typed.startsWith("~/")
           ? join(options.home, typed.slice(2))
-          : typed,
+          : isAbsolute(typed)
+            ? normalize(typed)
+            : typed,
     );
     const spellings = new Set([expanded]);
     if (isAbsolute(expanded)) {

@@ -39,6 +39,19 @@ describe("compileGithubExclude", () => {
     );
   });
 
+  it("normalizes an absolute entry the way it does a ~/ one", () => {
+    for (const entry of [
+      "/home/me//work/./api",
+      "/home/me/old/../work/api/",
+      "~//work/./api",
+      "~/old/../work/api/",
+    ])
+      expect(compile([entry]).matches("/home/me/work/api")).toBe(true);
+    const glob = compile(["/home/me//old/../work/gl-*"]);
+    expect(glob.matches("/home/me/work/gl-runner")).toBe(true);
+    expect(glob.matches("/home/me/old/gl-runner")).toBe(false);
+  });
+
   it("expands ~ to the home it was given", () => {
     const exclude = compile(["~/work/gitlab-api", "~"]);
     expect(exclude.matches("/home/me/work/gitlab-api")).toBe(true);
