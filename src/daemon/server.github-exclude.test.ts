@@ -170,6 +170,20 @@ describe("per-session PR lookups for a repo in github.exclude", () => {
     expect(daemon.lookups).toEqual([GITHUB]);
   });
 
+  it("are not started when the edit lands before a scheduled one runs", async () => {
+    const daemon = startDaemon();
+    await threeRows(daemon);
+    daemon.lookups.length = 0;
+    daemon.internals.prResolver = daemon.resolver();
+    for (const id of ["github", "gitlab"])
+      daemon.manager.updateSession(id, { status: "working" });
+    // Same tick: both lookups are scheduled and neither has started.
+    expect(daemon.lookups).toEqual([]);
+    daemon.internals.githubExclude = exclude("/repos/gitlab-*");
+    await settle();
+    expect(daemon.lookups).toEqual([GITHUB]);
+  });
+
   it("are all started with nothing excluded", async () => {
     const daemon = startDaemon();
     await threeRows(daemon);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { RepoFactsCache, wireRepoFacts } from "./repo-facts";
 import type { WorktreeRepo } from "./worktree-list";
-import { associatedBranchPRs, type OpenPR } from "./pr-list";
+import { associatedBranchPRs, PR_LIST_LIMIT, type OpenPR } from "./pr-list";
 import type { SourceResult } from "./gh-spawn-source";
 import type { GitRun } from "./worktree-git";
 
@@ -333,6 +333,79 @@ describe("repo facts", () => {
       expect(other.counts).toBeUndefined();
       expect(other.branchPRs).toBeUndefined();
     });
+  });
+
+  it("starts no queued lookup once the repo is excluded", async () => {
+    const many = Array.from({ length: PR_LIST_LIMIT }, () => pr);
+    for (const [at, expected] of [
+      ["never", ["prs", "issues", "counts", "default", "main", "feature"]],
+      // While a timer read runs, with the forced one queued behind it.
+      ["list", ["prs", "issues", "counts"]],
+      // Between the list landing and the branch lookups it feeds.
+      ["default", ["prs", "issues", "counts", "default"]],
+      ["upstream", ["prs", "issues", "counts", "default"]],
+    ] as const) {
+      let excluded = false;
+      let release!: () => void;
+      const gate = new Promise<void>((done) => {
+        release = done;
+      });
+      const asked: string[] = [];
+      const cache = new RepoFactsCache({
+        roots: async () => ["/repo"],
+        headerPR: async () => true,
+        excluded: () => excluded,
+        local: async () => ({
+          repoRoot: "/repo",
+          repoName: "repo",
+          worktrees: [{ path: "/repo", branch: "feature", isMain: true }],
+        }),
+        prs: async () => {
+          asked.push("prs");
+          await gate;
+          return { ok: true, value: many };
+        },
+        issues: async () => {
+          asked.push("issues");
+          return { ok: true, value: [] };
+        },
+        counts: async () => {
+          asked.push("counts");
+          return { ok: true, value: { prs: 99, issues: 0 } };
+        },
+        defaultBranch: async () => {
+          asked.push("default");
+          if (at === "default") excluded = true;
+          return { ok: true, value: "trunk" };
+        },
+        upstream: async () => {
+          if (at === "upstream") excluded = true;
+          return "main";
+        },
+        branchPRs: async (_root, name) => {
+          asked.push(name);
+          return { ok: true, value: [] };
+        },
+        associate: async (_root, _branch, prs) => ({ ok: true, value: prs }),
+      });
+      const want = { sources: true, counts: true };
+      const reads = [cache.refresh(["/repo"], false, want)];
+      await Bun.sleep(0);
+      if (at === "list") {
+        reads.push(cache.refresh(["/repo"], true, want));
+        await Bun.sleep(0);
+        excluded = true;
+      }
+      release();
+      await Promise.all(reads);
+      expect({ at, asked: asked.sort() }).toEqual({
+        at,
+        asked: [...expected].sort(),
+      });
+      expect(cache.snapshot(["/repo"])[0]?.excluded !== undefined).toBe(
+        at !== "never",
+      );
+    }
   });
   it("joins concurrent refreshes and throttles key repeat", async () => {
     const h = harness();

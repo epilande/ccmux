@@ -193,6 +193,8 @@ export class RepoFactsCache {
         >,
       ) =>
         this.run(`${root}\n${key}`, force, async () => {
+          // Excluded while this was queued: nothing is asked.
+          if (key !== "worktrees" && excluded()) return;
           try {
             const value = await read();
             // Excluded while this was in flight: the answer is dropped.
@@ -215,6 +217,7 @@ export class RepoFactsCache {
         read: () => Promise<SourceResult<RepoSourceCounts>>,
       ) =>
         this.run(`${root}\ncounts`, force, async () => {
+          if (excluded()) return;
           const result = await read().catch(() => null);
           if (excluded()) return;
           const fresh = { updatedAt: this.now(), stale: false };
@@ -253,7 +256,7 @@ export class RepoFactsCache {
             ]
           : []),
       ]);
-      if (github) {
+      if (github && !excluded()) {
         const branches = [
           ...new Set(
             facts.worktrees?.value.worktrees
@@ -272,6 +275,7 @@ export class RepoFactsCache {
         };
         await mapWithConcurrency(branches, 3, (branch) =>
           this.run(`${root}\nbranch:${branch}`, force, async () => {
+            if (excluded()) return;
             const previous =
               facts.branchPRs && Object.hasOwn(facts.branchPRs, branch)
                 ? facts.branchPRs[branch]
@@ -282,6 +286,7 @@ export class RepoFactsCache {
               // Nothing to match means nothing to rule out, so a repo with no
               // PRs (or no remote) never asks.
               const trunk = all.value.length ? await defaultBranch() : null;
+              if (excluded()) return;
               if (trunk === branch) {
                 // An empty answer rather than none: the TUI carries a missing
                 // one over from the daemon before a restart.
@@ -323,7 +328,7 @@ export class RepoFactsCache {
                 [branch]: { value, updatedAt: this.now(), stale: false },
               };
             } catch {
-              if (previous)
+              if (previous && !excluded())
                 facts.branchPRs = {
                   ...facts.branchPRs,
                   [branch]: { ...previous, stale: true },
@@ -352,6 +357,8 @@ export class RepoFactsCache {
       root,
       branch,
     );
+    // Excluded while git was answering.
+    if (this.deps.excluded?.(root)) return undefined;
     const names =
       upstream === branch || upstream === trunk ? [branch] : [upstream, branch];
     const results = await Promise.all(

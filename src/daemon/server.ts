@@ -923,7 +923,14 @@ export class DaemonServer {
       this.branchPRCache.answer(`${root}\0${branch}`, refresh === true, () =>
         listOpenPRs(root, undefined, branch),
       ),
-    defaultBranch: (root) => defaultBranchOf(root),
+    // Checked again at the `gh` call, which comes after two git reads. It
+    // throws because a rejection is not cached, where a failure would be.
+    defaultBranch: (root) =>
+      defaultBranchOf(root, async (cwd, args) => {
+        if (this.githubExclude.matches(root))
+          throw new Error(GITHUB_EXCLUDED_MESSAGE);
+        return runGh(cwd, args);
+      }),
     issues: (root, refresh) => this.openIssuesFor(root, refresh),
     headerPR: async () => {
       const preferences = await getPreferences();
@@ -1496,10 +1503,9 @@ export class DaemonServer {
    *  names none, the session's own), for a row the daemon sends. */
   private refreshPRs(cwd: string, branch: string | null): void {
     if (!this.headerPR || !branch || this.prLookupsExcluded(cwd)) return;
-    this.scheduleRefresh(
-      `pr\0${cwd}\0${branch}`,
-      () => void this.prResolver.get(cwd, branch),
-    );
+    this.scheduleRefresh(`pr\0${cwd}\0${branch}`, () => {
+      if (!this.prLookupsExcluded(cwd)) this.prResolver.get(cwd, branch);
+    });
   }
 
   /**
