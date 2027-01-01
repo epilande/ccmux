@@ -495,6 +495,11 @@ async function handleRestart(options: {
   }
 
   if (options.socket !== undefined) {
+    // What a `$(tmux -L name ...)` leaves when that server is not running.
+    if (!options.socket) {
+      console.error("--socket is empty: it takes the path of a tmux socket");
+      process.exit(1);
+    }
     // Act as if run from a pane on that server. Unlike a bare `-S`, this also
     // reaches a daemon started below, which would otherwise track the server
     // this shell is on and leave the restarted sidebars empty.

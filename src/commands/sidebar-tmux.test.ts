@@ -369,6 +369,7 @@ await Bun.sleep(60000);
     expect(sidebars.map(pid).filter((p) => pids.includes(p))).toEqual([]);
     expect(layout()).toBe(before);
     await expect(restart(["--socket", `${socket}-other`])).rejects.toThrow("Could not list tmux panes");
+    await expect(restart(["--socket", ""])).rejects.toThrow("--socket is empty");
   } finally {
     const pids = Bun.spawnSync(
       tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "list-panes", "-a", "-F", "#{@ccmux_role}"),
