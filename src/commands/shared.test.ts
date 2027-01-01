@@ -36,6 +36,7 @@ function harness(
   const logs: string[] = [];
   const warns: string[] = [];
   const calls: string[] = [];
+  const refreshes: number[] = [];
   const routes = { ...(options.routes ?? {}) };
   const listenPids = [...(options.listenPids ?? [1001])];
   const deps: ReconcileDeps = defaultReconcileDeps({
@@ -64,10 +65,14 @@ function harness(
     // Pinned rather than inherited: under `bun test` the import-time value
     // depends on where the test file sits, and every case below states it.
     transientSourceRun: options.transientSourceRun ?? false,
+    // Never the default here: that one respawns panes on the real tmux server.
+    refreshSidebars: async () => {
+      refreshes.push(launches.length);
+    },
     log: (line) => logs.push(line),
     warn: (line) => warns.push(line),
   });
-  return { deps, launches, logs, warns, calls };
+  return { deps, launches, logs, warns, calls, refreshes };
 }
 
 const info = (
@@ -374,6 +379,7 @@ describe("probeDaemon / settleDaemon split", () => {
       alive: true,
       verdict: "outdated",
       daemonBuild: outdatedBuild,
+      outdatedVersion: true,
       busy: { invocations: 0, handoffs: 0 },
     });
     expect(h.launches).toHaveLength(0);
@@ -388,6 +394,67 @@ describe("probeDaemon / settleDaemon split", () => {
     expect(probe.verdict).toBe("current");
     expect(probe.busy).toBe(null);
     expect(h.calls).toEqual(["/server-info"]);
+  });
+});
+
+describe("sidebar refresh after a daemon replacement", () => {
+  const idle = { invocations: 0, handoffs: 0 };
+  const run = async (serverInfo: Route | Route[]) => {
+    const h = harness({ routes: { "/server-info": serverInfo } });
+    return { outcome: await reconcileDaemon(h.deps), refreshes: h.refreshes };
+  };
+  const withheld = (orphanedBuild: unknown) => ({
+    status: 200,
+    body: { build: null, orphanedBuild, busy: idle },
+  });
+
+  it("runs once, after the launch, when the daemon was an older version", async () => {
+    expect(await run(info(outdatedBuild, idle))).toEqual({
+      outcome: "restarted",
+      refreshes: [1],
+    });
+  });
+
+  it("skips a rebuild of the same version", async () => {
+    const rebuilt = { ...cli, stamp: "1:1" };
+    expect(await run(info(rebuilt, idle))).toEqual({
+      outcome: "restarted",
+      refreshes: [],
+    });
+  });
+
+  it("reads the version of a daemon whose binary the upgrade removed", async () => {
+    expect((await run(withheld(outdatedBuild))).refreshes).toEqual([1]);
+    const uninstalledNewer = { ...cli, version: "1.4.0-rc.1" };
+    expect((await run(withheld(uninstalledNewer))).refreshes).toEqual([1]);
+    expect(await run(withheld(cli))).toEqual({
+      outcome: "restarted",
+      refreshes: [],
+    });
+  });
+
+  it("counts a daemon from before build identity as older", async () => {
+    const h = harness({
+      routes: {
+        "/server-info": info(undefined),
+        "/invocations": { status: 404, body: null },
+      },
+    });
+    expect(await reconcileDaemon(h.deps)).toBe("restarted");
+    expect(h.refreshes).toEqual([1]);
+  });
+
+  it("skips when nothing was replaced", async () => {
+    // Current, busy, and replaced by another command before the kill.
+    expect((await run(info(cli, idle))).refreshes).toEqual([]);
+    const busy = info(outdatedBuild, { invocations: 1, handoffs: 0 });
+    expect(await run(busy)).toEqual({ outcome: "busy", refreshes: [] });
+    expect(
+      await run([info(outdatedBuild, idle), info(cli, idle)]),
+    ).toEqual({ outcome: "raced", refreshes: [] });
+    const stopped = harness({ alive: false });
+    expect(await reconcileDaemon(stopped.deps)).toBe("started");
+    expect(stopped.refreshes).toEqual([]);
   });
 });
 

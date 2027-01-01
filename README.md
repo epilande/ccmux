@@ -168,6 +168,7 @@ The zsh `eval` has to come after `compinit`, since the script registers itself w
 | `ccmux notify [message]`                    | Send a notification via the configured backend (bare: test message + diagnostics)                                                |
 | `ccmux sidebar`                             | Launch narrow sidebar TUI (no preview/footer)                                                                                    |
 | `ccmux sidebar --toggle`                    | Smart toggle: spawn/kill sidebars in every window across all tmux sessions                                                       |
+| `ccmux sidebar --restart`                   | Restart every open sidebar in place, without opening or closing any                                                              |
 
 The daemon starts automatically the first time you run a ccmux command (picker, show, invoke, etc.). It runs on `127.0.0.1:2269` and provides both a REST API and SSE event stream.
 
@@ -240,12 +241,15 @@ A compact, always-visible session list that lives alongside your working panes. 
 ccmux sidebar --toggle                  # Toggle sidebars in all tmux windows
 ccmux sidebar --toggle --width 40       # Custom width (default: 30)
 ccmux sidebar --toggle --position right # Right side (default: left)
+ccmux sidebar --restart                 # Restart the open sidebars in place
 ccmux sidebar --resize --width 30       # Snap every existing sidebar pane to <width>
 ```
 
 The smart toggle fills gaps when some windows are missing sidebars, and kills all sidebars when every window already has one. New windows, including the first window in a new tmux session, automatically get a sidebar. Sidebars snap back to their configured width when a window is resized.
 
 The toggle only closes panes running a ccmux sidebar, whatever they are titled: renaming a sidebar does not hide it, and a pane of yours titled `ccmux-sidebar` is left alone. On tmux 3.0a or later that includes a sidebar you started by typing `ccmux sidebar` into a shell, and closing it closes that pane.
+
+After an upgrade, open sidebars restart themselves: the command that replaces the old daemon (see [Non-default tmux Server](#-non-default-tmux-server)) also runs `ccmux sidebar --restart`. It touches only windows that already have a sidebar, and each keeps its pane, width, zoom and focus. Run it yourself if the daemon was already stopped when you upgraded, for sidebars on another tmux server, or to pick up a config change other than `sidebar.width` or `sidebar.position`. A sidebar you started by typing `ccmux sidebar` into a shell is left running, since restarting its pane would kill the shell.
 
 Sidebars start without changing the active pane, so you can keep typing while a new window's sidebar initializes.
 Inside tmux, the sidebar renderer assumes truecolor to avoid legacy palette queries whose replies could otherwise reach the working pane.
@@ -1321,7 +1325,7 @@ ccmux daemon status                        # prints the socket the running daemo
 
 A leading `/` means a socket path, anything else a label. Environment and config are the primary interface because the daemon is usually auto-started for you (it inherits your environment, so both reach it); the flag only applies to a `ccmux daemon start` you run yourself.
 
-After an upgrade you do not need to restart the daemon by hand: the next ccmux command notices the running daemon is on an older build and replaces it, as long as it has no running invocations or queued handoffs (a busy daemon is kept, with a one-line warning). A daemon started from a different checkout on the same version is left alone; switch with `ccmux daemon restart`. `ccmux daemon status` shows both builds.
+After an upgrade you do not need to restart the daemon by hand: the next ccmux command notices the running daemon is on an older build and replaces it, as long as it has no running invocations or queued handoffs (a busy daemon is kept, with a one-line warning). When that daemon was from an older version, the command that replaces it, `ccmux daemon restart` included, also restarts your open sidebars in place; a failure there goes to `~/.config/ccmux/ccmux.log`. A daemon started from a different checkout on the same version is left alone; switch with `ccmux daemon restart`. `ccmux daemon status` shows both builds.
 
 Inside tmux, the client half of ccmux ignores the setting and uses the server you are attached to; the daemon always honors it, which is the point of the setting.
 

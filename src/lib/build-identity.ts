@@ -266,6 +266,26 @@ export function classifyDaemonBuild(
   return "current";
 }
 
+/**
+ * Whether a daemon's `/server-info` puts it on an outdated VERSION, which is
+ * narrower than the `outdated` verdict: a rebuild of the same version is not.
+ * No identity at all predates the field, so it is. A withheld one
+ * (`publishBuild`) names an uninstalled build, the usual shape after an upgrade
+ * deleted the old install, so any other version than this CLI's counts, a
+ * newer one that was downgraded from included.
+ */
+export function isOutdatedDaemonVersion(
+  info: { build?: unknown; orphanedBuild?: unknown },
+  cli: BuildIdentity,
+): boolean {
+  const daemon = parseBuildIdentity(info.build);
+  if (!daemon) {
+    return parseBuildIdentity(info.orphanedBuild)?.version !== cli.version;
+  }
+  const cmp = compareSemver(daemon.version, cli.version);
+  return cmp !== null && cmp < 0;
+}
+
 /** The grammar from semver.org, plus an optional leading `v`. */
 const SEMVER =
   /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*))*))?(?:\+[0-9a-z-]+(?:\.[0-9a-z-]+)*)?$/i;

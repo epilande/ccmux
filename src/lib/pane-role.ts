@@ -61,6 +61,35 @@ export const SIDEBAR_PANE_CONDITION =
   `#{||:#{m:sidebar:*:#{pane_pid},#{${PANE_ROLE_OPTION}}},` +
   `#{m/r:${SIDEBAR_START_COMMAND},#{pane_start_command}}}`;
 
+/**
+ * How a pane whose whole command is `ccmux sidebar` was launched: the
+ * `[env CCMUX_PORT=n ][dir/]ccmux` part, and its `--width`. Null for any other
+ * command, a sidebar typed into a shell included, whose pane process is that
+ * shell.
+ */
+export function parseSidebarLaunch(
+  startCommand: string,
+): { launcher: string; width: number | null } | null {
+  const match = SIDEBAR_START_RE.exec(startCommand);
+  if (!match) return null;
+  const [, , , port = "", dir = ""] = match;
+  const width = / --width (\d+)/.exec(startCommand);
+  return {
+    launcher: `${port}${dir}ccmux`,
+    width: width ? Number(width[1]) : null,
+  };
+}
+
+/**
+ * The pid of the surface that marked this pane, or null. It is the pane's own
+ * process only when the launch command `exec`ed it.
+ */
+export function parseSurfacePid(fields: readonly string[]): number | null {
+  const [marker, panePid] = fields;
+  const [, , surfacePid, markedPanePid] = MARKER_RE.exec(marker) ?? [];
+  return surfacePid && markedPanePid === panePid ? Number(surfacePid) : null;
+}
+
 /** Read the values of {@link PANE_ROLE_FIELDS}, split on the separator. */
 export function parsePaneRole(fields: readonly string[]): PaneRole | null {
   // More than three means some value held the separator. That can be one before
