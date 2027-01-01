@@ -690,6 +690,13 @@ export interface PRBranchPrep {
   baseRemoteRef: string | null;
 }
 
+/** Why {@link preparePRBranch} refuses a local branch that is not the PR's. */
+export function untrackedPRBranch(pr: PRSource): string {
+  const branch = pr.headRefName;
+  const expectedRemote = pr.headRemoteUrl ?? "origin";
+  return `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${branch} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`;
+}
+
 /**
  * Fetch the PR's head and settle which branch the worktree will check out.
  *
@@ -757,11 +764,7 @@ export async function preparePRBranch(
       // fetch permits it whenever the local branch is an ancestor) and then
       // have its remote rewritten to the fork by `configurePRBranch`.
       if (!(await branchTracksPR(mainRepoRoot, branch, pr, git))) {
-        const expectedRemote = pr.headRemoteUrl ?? "origin";
-        return {
-          ok: false as const,
-          error: `A local branch '${branch}' already exists and is not set up to track PR #${pr.number} (it would need branch.${branch}.merge = refs/heads/${branch} and branch.${branch}.remote = ${expectedRemote}). Rename or delete it, or check the PR out by hand with 'gh pr checkout ${pr.number}'.`,
-        };
+        return { ok: false as const, error: untrackedPRBranch(pr) };
       }
       // No leading '+': git refuses a non-fast-forward, which is exactly the
       // answer wanted. A branch carrying local commits the PR does not have

@@ -35,6 +35,7 @@ ccmux spawn codex --cwd /path/to/repo --prompt "Long refactor: <brief>"
 ccmux spawn claude --issue 163 --detach          # worktree issue-163-<slug>, prompt seeded from the issue
 ccmux spawn codex --pr 155 --detach              # worktree on the PR's branch
 ccmux spawn --worktree fix-flicker --model opus  # named worktree; the agent's own model flag
+ccmux batch claude --issue 163,170 --max-concurrent 2  # one live pane per issue, each in its own worktree
 ```
 
 `--issue <n>` / `--pr <n>` cut a worktree from GitHub (via `gh`) and seed the prompt;
@@ -42,10 +43,12 @@ ccmux spawn --worktree fix-flicker --model opus  # named worktree; the agent's o
 Pass `--detach` when dispatching so the user's view stays put. The new window is named after
 the worktree, else the agent, so a batch of spawns is tellable apart in tmux. `--model <name>`
 maps onto each built-in's model flag and is refused for agents without a known one.
+`batch --max-concurrent` stays running until its last session has started, which can take as long
+as the work does: run it in the background, since killing it leaves the rest unstarted.
 
 **Do not drive a spawned pane as a worker** (spawn -> `ccmux send` -> poll -> `ccmux screen`
--> parse scrollback). It is a brittle scrape loop: no completion signal, render races, and
-an answer buried in terminal chrome. For multi-turn continuity use invoke's `--session`
+-> parse scrollback). It is a brittle scrape loop: render races, and an
+answer buried in terminal chrome. For multi-turn continuity use invoke's `--session`
 (see the session-resume gotcha), or fold prior context into the next invoke.
 
 ## Mental model: two patterns, one fan-out trick
@@ -55,7 +58,8 @@ an answer buried in terminal chrome. For multi-turn continuity use invoke's `--s
 | **Block-and-wait** | one quick task; small sequential steps | `out=$(ccmux invoke <agent> "...")`, blocks, returns inline |
 | **Fire-and-poll**  | long tasks, or many at once            | `ccmux invoke <agent> "..." --id <id> > file &` then join   |
 
-**Fan-out + join is your own parallel tool calls**; there is no batch primitive.
+**Fan-out + join is your own parallel tool calls**; invoke has no batch primitive (`ccmux batch`
+fans out spawned panes, and returns no results).
 
 - **Small N, all quick:** N block-and-wait invokes as N _separate_ Bash tool calls in one
   assistant turn (not N `$(...)` lines in one script, which run serially). Their return is
@@ -121,8 +125,7 @@ ccmux invoke codex "Implement the --dry-run flag end to end. Report a concise su
 Then stop; the backgrounded job's captured stdout is the worker's result. Set `--id` anyway
 so you can still `cancel`/`result` it by name. For a fan-out, background N such jobs; the
 harness's per-job completion notification is the join, no polling at all. (The push comes
-from **your harness**: the daemon's SSE events feed the ccmux TUI, and there is no CLI
-wait/notify primitive.)
+from **your harness**: `ccmux wait` follows sessions, not invocations.)
 
 ### The other two joins: `wait` and the race-safe poll
 

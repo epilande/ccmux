@@ -797,6 +797,20 @@ function paneSummaryOf(
 }
 
 /**
+ * The session ref in a path segment. A malformed escape (`%zz`) throws
+ * URIError, which would escape `handleRequest` as a 500 carrying Bun's HTML
+ * error page. The raw segment is a fine ref to try instead: it resolves or
+ * 404s.
+ */
+function decodeRefSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
  * HTTP/SSE Server for the daemon
  */
 export class DaemonServer {
@@ -2123,16 +2137,17 @@ export class DaemonServer {
       req.method === "GET"
     ) {
       const raw = path.slice("/sessions/".length, -"/transcript".length);
-      // A malformed escape (`%zz`) throws URIError, which would escape
-      // `handleRequest` as a 500 carrying Bun's HTML error page. The raw
-      // segment is a fine ref to try instead: it resolves or 404s.
-      let ref: string;
-      try {
-        ref = decodeURIComponent(raw);
-      } catch {
-        ref = raw;
-      }
+      const ref = decodeRefSegment(raw);
       return await this.handleSessionTranscript(ref, url, corsHeaders);
+    }
+
+    if (
+      path.startsWith("/sessions/") &&
+      path.endsWith("/resolve") &&
+      req.method === "GET"
+    ) {
+      const raw = path.slice("/sessions/".length, -"/resolve".length);
+      return this.handleResolveSession(decodeRefSegment(raw), url, corsHeaders);
     }
 
     // BEFORE the catch-all GET below, which slices everything after
@@ -4503,6 +4518,55 @@ export class DaemonServer {
         sessionId: session.id,
         paneId: session.tmuxPane,
         lines: lineCount,
+      },
+      { headers },
+    );
+  }
+
+  /**
+   * `GET /sessions/:ref/resolve?callerPane=%7`: which session a REFERENCE
+   * names (see `session-ref.ts`), and its current state.
+   *
+   * Only sessions clients can see: a caller goes on to follow the row over
+   * SSE, and a hidden one never sends an event, its removal included.
+   */
+  private handleResolveSession(
+    ref: string,
+    url: URL,
+    headers: Record<string, string>,
+  ): Response {
+    const resolution = resolveSessionRef(ref, {
+      sessions: this.sessionManager
+        .getSessions()
+        .filter((s) => isVisibleSession(s)),
+      panes: this.getPaneCache(),
+      callerPane: url.searchParams.get("callerPane"),
+    });
+    if (resolution.outcome === "not-found") {
+      return Response.json(
+        { error: "Session not found" },
+        { status: 404, headers },
+      );
+    }
+    if (resolution.outcome === "ambiguous") {
+      return Response.json(
+        {
+          error: `Ambiguous session reference "${ref}"`,
+          candidates: resolution.candidates,
+        },
+        { status: 409, headers },
+      );
+    }
+    const { session, tier, exact, proximity } = resolution;
+    return Response.json(
+      {
+        session: {
+          id: session.id,
+          status: session.status,
+          tmuxPane: session.tmuxPane,
+          previousStatus: session.previousStatus,
+        },
+        resolution: { ref, tier, exact, proximity },
       },
       { headers },
     );

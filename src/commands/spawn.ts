@@ -23,7 +23,7 @@ import { resolveCurrentTmuxClientTty } from "../lib/tmux-client";
 import { BUILTIN_AGENTS } from "../lib/agents";
 import { DEFAULT_WORKTREE_PATH } from "../lib/worktree-layout";
 
-interface SpawnResponse {
+export interface SpawnResponse {
   success: boolean;
   paneId: string;
   command: string;
@@ -82,7 +82,7 @@ function parseSplit(value: string): SpawnSplit {
  * rather than tolerated further in: the value ends up in a `gh` argv and in a
  * branch name, so only digits may survive.
  */
-function parseNumber(flag: string): (value: string) => number {
+export function parseNumber(flag: string): (value: string) => number {
   return (value: string) => {
     const digits = value.startsWith("#") ? value.slice(1) : value;
     if (!/^\d+$/.test(digits) || Number(digits) < 1) {
@@ -129,7 +129,7 @@ function parseUntracked(value: string): UntrackedMode {
  * (see lib/tmux-server.ts and the invariant in pane-discovery.ts); a
  * stale-looking id would otherwise resolve to an unrelated pane.
  */
-function callerPane(daemonSocket: string | null): string | undefined {
+export function callerPane(daemonSocket: string | null): string | undefined {
   const pane = process.env.TMUX_PANE;
   if (!pane || !PANE_ID_PATTERN.test(pane)) return undefined;
   return isSameTmuxServer(daemonSocket) ? pane : undefined;
@@ -171,13 +171,13 @@ async function callerClientTty(
  * directory too, so a relative one means what the user typed rather than
  * something relative to the install.
  */
-function resolveSpawnCwd(explicit?: string): string {
+export function resolveSpawnCwd(explicit?: string): string {
   const callerPwd = process.env.CCMUX_CALLER_PWD ?? process.cwd();
   return explicit ? resolve(callerPwd, explicit) : callerPwd;
 }
 
 /** The daemon's tmux socket, or null when it can't be determined. */
-async function daemonTmuxSocket(): Promise<string | null> {
+export async function daemonTmuxSocket(): Promise<string | null> {
   const res = await fetch(`${getDaemonUrl()}/server-info`).catch(() => null);
   if (!res || !res.ok) return null;
   const body: unknown = await res.json().catch(() => null);
