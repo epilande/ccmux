@@ -135,6 +135,35 @@ describe("transcript-search", () => {
       expect(claudeEntryTexts(entries[2])).toEqual([]);
       expect(claudeEntryTexts(entries[3])).toEqual([]);
     });
+
+    it("skips slash-command markup and isMeta the same way the reader does", () => {
+      expect(
+        claudeEntryTexts({
+          type: "user",
+          uuid: "u",
+          parentUuid: null,
+          timestamp: "t",
+          message: {
+            role: "user",
+            content:
+              "<command-name>/model</command-name><command-args>opus</command-args>",
+          },
+        }),
+      ).toEqual([]);
+      expect(
+        claudeEntryTexts({
+          type: "user",
+          uuid: "u",
+          parentUuid: null,
+          timestamp: "t",
+          isMeta: true,
+          message: {
+            role: "user",
+            content: "Another Claude session sent a message",
+          },
+        }),
+      ).toEqual([]);
+    });
   });
 
   describe("codexEntryTexts", () => {
@@ -152,6 +181,19 @@ describe("transcript-search", () => {
       ]);
       expect(codexEntryTexts(entries[3])).toEqual([]);
       expect(codexEntryTexts(entries[4])).toEqual([]);
+    });
+
+    it("skips task_complete: the search fold drops the turn fold's authoritative duplicate", () => {
+      expect(
+        codexEntryTexts({
+          type: "event_msg",
+          timestamp: "t5",
+          payload: {
+            type: "task_complete",
+            last_agent_message: "## Findings",
+          },
+        }),
+      ).toEqual([]);
     });
   });
 

@@ -21,6 +21,7 @@
  * whose assistant message IS flushed and current.
  */
 
+import { classifyClaudeUserEntry } from "./adapters/claude/user-entry";
 import { parseLogEntries } from "./parser";
 import { readTranscriptTail, claudeEntryTexts } from "./transcript-search";
 import { stripControlChars } from "./notify-text";
@@ -287,12 +288,19 @@ export function extractQuestionPrompt(paneText: string): string | null {
  * (each entry's texts are single-role: user string, or assistant text blocks),
  * a user-role newest text means the assistant turn we'd otherwise quote is stale
  * (an interrupted/denied turn's "[Request interrupted by user]" marker, or a
- * fresh prompt), so return null. Guards both the finished body and the
+ * fresh prompt), so return null. A slash command or an injected message also
+ * starts a turn, but `claudeEntryTexts` reports no text for either, so they are
+ * checked by kind. Guards both the finished body and the
  * question-tail fallback against quoting a superseded turn.
  */
 function lastAssistantTextIfCurrent(entries: LogEntry[]): string | null {
   for (let i = entries.length - 1; i >= 0; i--) {
-    const texts = claudeEntryTexts(entries[i]);
+    const entry = entries[i];
+    if (entry.type === "user") {
+      const kind = classifyClaudeUserEntry(entry);
+      if (kind === "command" || kind === "injected") return null;
+    }
+    const texts = claudeEntryTexts(entry);
     if (texts.length === 0) continue;
     const newest = texts[texts.length - 1];
     return newest.role === "assistant" ? newest.text : null;
@@ -416,6 +424,10 @@ function currentExitPlanModePlan(entries: LogEntry[]): string | null {
     // A live wait has none newer than its tool_use, so meeting one first proves
     // the newest ExitPlanMode was already resolved — fail closed to the pane.
     if (entry.type === "user") {
+      // These start a turn too, though they have no text above. An injected
+      // message can land during a live plan wait; the pane covers that case.
+      const kind = classifyClaudeUserEntry(entry);
+      if (kind === "command" || kind === "injected") return null;
       const content = entry.message?.content;
       if (
         Array.isArray(content) &&

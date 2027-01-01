@@ -1,0 +1,69 @@
+/**
+ * Claude Code line classifier
+ * (`~/.claude/projects/<enc>/<sid>.jsonl`).
+ *
+ * Line shape: `{type, timestamp, message: {role, content}}`. Assistant
+ * content is an array of blocks and, empirically, each assistant LINE carries
+ * one block, so a turn's text arrives as several lines that the fold
+ * accumulates. Claude is the only agent with no end-of-turn marker in its
+ * message stream: what ends a turn is the next user prompt, which is a `user`
+ * entry whose `message.content` is a STRING. Array-form user content is a
+ * tool result and belongs to the turn it interrupts.
+ *
+ * Sidecar line types (`mode`, `last-prompt`, `ai-title`, `permission-mode`,
+ * `file-history-snapshot`, ...) carry no conversation and some carry no
+ * timestamp; they are skipped by falling through.
+ *
+ * Not every `user` entry is a prompt, though. Only what
+ * `classifyClaudeUserEntry` calls a `prompt` is read as the user's words:
+ * slash-command markup, injected `isMeta` messages, and Claude's own
+ * bookkeeping (a local command's record and output) are skipped. Emitting
+ * them verbatim would put ccmux's own plumbing in the payload as the user's
+ * words, and treating them as boundaries would credit a response to a prompt
+ * nobody wrote, so responses separated only by that noise merge into one turn
+ * (see `foldJsonlTurns`). `src/tui/components/session-columns.ts`
+ * (`stripCommandMarkup`) is the TUI's equivalent reduction of the same shapes
+ * (it rewrites rather than drops, since a subtitle still owes the row a line).
+ */
+
+import { classifyClaudeUserEntry } from "../adapters/claude/user-entry";
+import type { LineMeaning } from "../transcript-read";
+import { SKIP_LINE } from "../transcript-read";
+import { collectTextBlocks } from "./blocks";
+
+/**
+ * Classify one Claude JSONL line. Shape-guarded throughout: a JSON-valid but
+ * schema-invalid line, including a bare `null`, must yield "skip" rather
+ * than throw, so one bad line can't drop a whole session's turns or matches.
+ */
+export function classifyClaudeLine(entry: unknown): LineMeaning {
+  if (!entry || typeof entry !== "object") return SKIP_LINE;
+  const record = entry as {
+    type?: unknown;
+    timestamp?: unknown;
+    isMeta?: unknown;
+    message?: { content?: unknown };
+  };
+  // Claude's own injected context (command caveats, image placeholders,
+  // cross-session notes), never a prompt and never a turn boundary.
+  if (record.isMeta === true) return SKIP_LINE;
+  const timestamp =
+    typeof record.timestamp === "string" ? record.timestamp : undefined;
+
+  if (record.type === "assistant") {
+    const text = collectTextBlocks(record.message?.content);
+    if (!text) return SKIP_LINE;
+    // Blocks of one entry are one paragraph run; separate ENTRIES of the same
+    // turn are joined with a blank line by the fold.
+    return { kind: "assistant", text, timestamp };
+  }
+
+  if (record.type === "user") {
+    if (classifyClaudeUserEntry(record) !== "prompt") return SKIP_LINE;
+    const content = record.message?.content;
+    if (typeof content !== "string" || !content.trim()) return SKIP_LINE;
+    return { kind: "user", text: content, timestamp };
+  }
+
+  return SKIP_LINE;
+}
