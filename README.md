@@ -638,7 +638,7 @@ verified. Adding another is one config line once you have checked it yourself
 
 ### Views and Worktrees
 
-The picker's first line is a titled rule naming the three views: Sessions, Worktrees, and PRs & issues (`Sessions (15) ── Worktrees (18) ── PRs & issues (24) ───`). The active view's name and count are bold in the theme's accent color, the others plain, and switching views never moves the line. Each view's count rides after its name, `(N)` like the group headers, with a `~` when it could not be confirmed (`Worktrees (2~)`).
+The picker's first line is a titled rule naming the three views: Sessions, Worktrees, and PRs & issues (`Sessions (15) ── Worktrees (18) ── PRs & issues (24) ───`). The active view's name and count are bold in the theme's text color, the others dimmer and plain, and switching views never moves the line. Each view's count rides after its name, `(N)` like the group headers, with a `~` when it could not be confirmed (`Worktrees (2~)`).
 
 Sessions always lists every session. Worktrees and PRs & issues share one repo filter:
 
