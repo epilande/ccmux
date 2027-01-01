@@ -4,7 +4,9 @@ import { createSignal } from "solid-js";
 import { fitStrip, ViewStrip, type StripStatus } from "./ViewStrip";
 import type { RepoFacts } from "../../daemon/repo-facts";
 import { RGBA, TextAttributes } from "@opentui/core";
-import { theme } from "../theme";
+import { applyTheme, resetTheme, theme } from "../theme";
+import { contrastRatio } from "../text-roles";
+import { BUILTIN_THEME_NAMES } from "../themes";
 import {
   createRepoFacts,
   factsText,
@@ -14,7 +16,10 @@ import {
 
 type StripProps = Parameters<typeof ViewStrip>[0];
 let setup: Awaited<ReturnType<typeof testRender>>;
-afterEach(() => setup?.renderer.destroy());
+afterEach(() => {
+  setup?.renderer.destroy();
+  resetTheme();
+});
 
 const hex = (c: string) => RGBA.fromHex(c).toInts();
 
@@ -47,7 +52,7 @@ it("draws a titled rule, marks the active view by its label, and fills counts on
   expect(line.length).toBe(96);
   const spans = setup.captureSpans().lines[0]!.spans;
   const active = spans.find((s) => s.text.includes("Worktrees"));
-  expect(active?.fg.toInts()).toEqual(hex(theme.blue));
+  expect(active?.fg.toInts()).toEqual(hex(theme.text));
   expect(active!.attributes & TextAttributes.BOLD).not.toBe(0);
   const idle = spans.find((s) => s.text.includes("Sessions"));
   expect(idle?.fg.toInts()).toEqual(hex(theme.subtext));
@@ -76,11 +81,11 @@ it("draws a titled rule, marks the active view by its label, and fills counts on
     "Worktrees (0) ── PRs & issues (82)",
   );
   expect(setup.captureCharFrame().split("\n")[1]?.trim()).toBe("");
-  // The active label's count takes its accent and weight; an inactive
+  // The active label's count takes its color and weight; an inactive
   // count stays subtext and plain.
   const counted = setup.captureSpans().lines[0]!.spans;
   const activeCount = counted.find((s) => s.text.includes("Worktrees (0)"));
-  expect(activeCount?.fg.toInts()).toEqual(hex(theme.blue));
+  expect(activeCount?.fg.toInts()).toEqual(hex(theme.text));
   expect(activeCount!.attributes & TextAttributes.BOLD).not.toBe(0);
   const idleCount = counted.find((s) => s.text.includes("PRs & issues (82)"));
   expect(idleCount?.fg.toInts()).toEqual(hex(theme.subtext));
@@ -116,7 +121,7 @@ it("marks every view's tab the same way and never moves a column between them", 
       const isActive = v === view;
       expect([v, span?.fg.toInts()]).toEqual([
         v,
-        hex(isActive ? theme.blue : theme.subtext),
+        hex(isActive ? theme.text : theme.subtext),
       ]);
       expect([v, (span!.attributes & TextAttributes.BOLD) !== 0]).toEqual([
         v,
@@ -130,6 +135,37 @@ it("marks every view's tab the same way and never moves a column between them", 
   expect(frames[1]).toBe(frames[0]);
   expect(frames[2]).toBe(frames[0]);
 });
+
+it.each(BUILTIN_THEME_NAMES)(
+  "makes the active tab the one that stands out most in %s",
+  async (name) => {
+    applyTheme(name);
+    setup = await testRender(
+      () => (
+        <ViewStrip
+          view="worktrees"
+          scope={null}
+          sessions={4}
+          facts={[]}
+          onView={() => {}}
+        />
+      ),
+      { width: 80, height: 1 },
+    );
+    await setup.renderOnce();
+    const spans = setup.captureSpans().lines[0]!.spans;
+    const contrast = (label: string) => {
+      const [r, g, b] = spans
+        .find((s) => s.text.includes(label))!
+        .fg.toInts()
+        .map((v) => v.toString(16).padStart(2, "0"));
+      return contrastRatio(`#${r}${g}${b}`, theme.base);
+    };
+    const active = contrast("Worktrees");
+    expect(active).toBeGreaterThan(contrast("Sessions"));
+    expect(active).toBeGreaterThan(contrast("PRs & issues"));
+  },
+);
 
 it("marks a stale worktree count with a tilde", async () => {
   setup = await testRender(
@@ -502,10 +538,10 @@ it("shows degraded and in-flight invokes only while they hold", async () => {
 it("counts hidden rows as (n/total) and flags hide-idle apart from search", async () => {
   const idle = await strip(96, { total: 8, hideIdle: true });
   expect(idle).toContain("Sessions (3/8)");
-  // The active tab's count rides in its accent; the rest of the strip's
+  // The active tab's count rides in its color; the rest of the strip's
   // read text is subtext, not overlay (under 4.5:1 on base in every
   // built-in theme).
-  expect(fgOf("3/8")).toEqual(hex(theme.blue));
+  expect(fgOf("3/8")).toEqual(hex(theme.text));
   expect(idle).toEndWith("─ active");
   expect(fgOf("active")).toEqual(hex(theme.subtext));
   setup.renderer.destroy();
@@ -667,7 +703,9 @@ describe("fitStrip priority", () => {
       [{ daemonDegraded: true }, "▲"],
       [{ connectionState: "disconnected" as const }, "●"],
     ] as const)
-      expect(line(40, status)).toBe(`Sessions Worktrees PRs & issues | ${text}`);
+      expect(line(40, status)).toBe(
+        `Sessions Worktrees PRs & issues | ${text}`,
+      );
     expect(line(40, { waiting: 2, marked: 3 })).toBe(
       "Sessions Worktrees PRs | ■2 · ✓3",
     );
@@ -821,7 +859,11 @@ describe("with the tabs off", () => {
       "● reconnecting · ▲ degraded · 2 invoking · 2/8 shown · active · 3 marked",
       "",
     ]);
-    expect(texts(40, "")).toEqual(["", "● reconnecting · ▲ degraded · 3 marked", ""]);
+    expect(texts(40, "")).toEqual([
+      "",
+      "● reconnecting · ▲ degraded · 3 marked",
+      "",
+    ]);
     const title = "PRs & issues · payments-reconciliation";
     expect(texts(120, title)[0]).toBe(title);
     expect(texts(40, title)).toEqual([
