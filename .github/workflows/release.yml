@@ -83,7 +83,9 @@ jobs:
       # --no-compile-autoload-bunfig: keep bunfig's dev-only `preload`
       # (@opentui/solid/preload) out of the compiled binary. build.ts already
       # applies it; at runtime it can't resolve and crashes ("preload not found").
-      - run: bun build dist/index.js --compile --no-compile-autoload-bunfig --target=${{ matrix.target }} --outfile ${{ matrix.artifact }}
+      # --trim (experimental in Bun): drop the embedded bun CLI, about 70 MB of the
+      # 1.5 runtime. BUN_BE_BUN=1 no longer works on the binary.
+      - run: bun build dist/index.js --compile --trim --no-compile-autoload-bunfig --target=${{ matrix.target }} --outfile ${{ matrix.artifact }}
       - name: Smoke test
         if: matrix.artifact == 'ccmux-linux-x64'
         run: |
