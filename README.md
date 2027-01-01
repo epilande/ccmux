@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img alt="ccmux picker showing live agent sessions grouped by project" src="https://github.com/user-attachments/assets/e4c41e9c-9221-47e2-86d4-362dd799651a" width="900">
+  <img alt="ccmux picker showing live agent sessions grouped by project" src="https://github.com/user-attachments/assets/8a49e1fb-e2f2-474a-b418-934820fa307a" width="900">
 </p>
 
 <p align="center">
@@ -196,7 +196,7 @@ A few actions have no key and live only here: **Group by** a specific mode (proj
 
 The footer keeps to the everyday keys and ends in `: more`; <kbd>N</kbd>, <kbd>W</kbd>, <kbd>R</kbd>, <kbd>d</kbd>/<kbd>D</kbd> and <kbd>P</kbd> still work, and are in <kbd>?</kbd> and <kbd>:</kbd>. The sidebar has no palette.
 
-https://github.com/user-attachments/assets/7e0d42b3-4e7b-43b8-8d06-72a2d69dd694
+https://github.com/user-attachments/assets/ffaf43b3-9faf-40db-88fe-66342a443de5
 
 ### Diff Review with Hunk
 
@@ -210,7 +210,7 @@ To send review feedback back to the agent:
 2. Add any other review notes and quit hunk.
 3. Confirm **Send review comments** when the picker resumes. ccmux sends all captured notes, including short source snippets, to the agent as one prompt and stays in the picker so you can watch its status.
 
-https://github.com/user-attachments/assets/4b729700-4903-44ff-8f1c-df4bc16b6f67
+https://github.com/user-attachments/assets/51fa78da-97f8-4592-bf95-4205473bb34c
 
 The offer relies on hunk's session JSON commands (`hunk session list` / `session comment list`). With an older hunk the review itself still works; the offer just doesn't appear.
 
@@ -234,7 +234,7 @@ Install hunk with `brew install hunk`. The <kbd>d</kbd> help entry and its palet
 A compact, always-visible session list that lives alongside your working panes. No preview panel, no footer, just status icons and project names.
 
 <p align="center">
-  <img alt="ccmux sidebar alongside working panes" src="https://github.com/user-attachments/assets/742642cf-b90b-445d-bc9a-38b6cfa0ab79" width="900">
+  <img alt="ccmux sidebar alongside working panes" src="https://github.com/user-attachments/assets/0ce8dc66-bd2b-436c-9599-5eeaa277f02a" width="900">
 </p>
 
 ```bash
@@ -640,6 +640,8 @@ verified. Adding another is one config line once you have checked it yourself
 
 The picker's first line is a titled rule naming the three views: Sessions, Worktrees, and PRs & issues (`Sessions (15) ── Worktrees (18) ── PRs & issues (24) ───`). The active view's name and count are bold in the theme's accent color, the others plain, and switching views never moves the line. Each view's count rides after its name, `(N)` like the group headers, with a `~` when it could not be confirmed (`Worktrees (2~)`).
 
+https://github.com/user-attachments/assets/3051eaad-fde0-4d24-a3be-acb83146b359
+
 Sessions always lists every session. Worktrees and PRs & issues share one repo filter:
 
 - <kbd>W</kbd> and <kbd>N</kbd> open Worktrees or PRs & issues on the cursor row's repo, from any view. On a row with no repo they open all repos and say so.
@@ -724,7 +726,7 @@ ccmux handoff self --spawn             # ...into a session that does not exist y
 
 Both take a **session reference**, not just an id: a session id, `%pane`, `session:window.pane`, `self`, an agent type, or a project name. Fuzzy references are scoped by where you are sitting (same window, then same tmux session, then everything), and an ambiguous one is refused with the candidate list rather than guessed at.
 
-https://github.com/user-attachments/assets/9d73a646-a3cf-4da8-9c8c-2cdb2798e9e2
+https://github.com/user-attachments/assets/dd40b1c8-f804-44aa-9736-dcf41de4b984
 
 A handoff arrives with a provenance header naming the source session, agent, directory, branch, and time, and is **only ever typed into an idle composer**: a target that is mid-turn gets it queued and delivered when the turn ends, and a target with a pending prompt is refused.
 
@@ -784,6 +786,10 @@ Other skills-capable agents (Codex, Cursor, OpenCode, and others) can use the sa
 | Command palette       | <kbd>:</kbd>                                                                       | Fuzzy-find any action in the current view, including the ones with no key                                              |
 | Help                  | <kbd>?</kbd>                                                                       | Scroll the action registry's keyboard reference                                                                        |
 | Back / quit           | <kbd>q</kbd> / <kbd>Esc</kbd>                                                      | Worktrees and PRs & issues go back to Sessions; Sessions exits the picker                                              |
+
+https://github.com/user-attachments/assets/24804697-0052-4b75-950e-8ff5a6b9ebc9
+
+https://github.com/user-attachments/assets/52728e9d-a4d9-4508-8ad9-8bda58e399d9
 
 <details>
 <summary><strong>New session dialog keys</strong></summary>
@@ -996,6 +1002,8 @@ A rename maps the group's derived key (its project, directory, or tmux session o
 **Reset name** (row menu) and **Reset group name** (palette) undo a rename, splitting a merged group back into its original groups. Each group that comes back gets its own pin and collapse from before the merge, and the group it was merged into keeps its own, including changes made while merged. That state is kept in `state.json`, so it survives restarts and other instances. The toast names what came back (`Reset: px-api, px-web`). Renaming a merged group to one of its original keys does not split it: every part follows the new name, so use Reset name to take a group apart. Names are trimmed, stripped of control characters, and capped at 64 columns. The synthetic `needs attention` and `sessions` headers can't be renamed. Paneless buckets like `(no tmux)`, `(invoke)`, and `(background)` can.
 
 Names are kept per group-by mode in `~/.config/ccmux/state.json` (`groupAliases`), since a `dev` project and a `dev` tmux session are different groups. They survive <kbd>b</kbd> and restarts, and a name whose sessions have all ended is kept, so the next session in that place lands back in its renamed group. Every open picker and sidebar re-reads `state.json` when another one changes it, so a rename, pin, collapse, or group-by change in one shows up in the rest.
+
+https://github.com/user-attachments/assets/b28d286d-67cf-4cd2-ab88-3386a136bcbb
 
 #### Column header
 
