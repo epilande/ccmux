@@ -289,6 +289,19 @@ export async function probeDaemon(
   return { alive: true, verdict, daemonBuild: build, outdatedVersion, busy };
 }
 
+/** The tmux socket the running daemon tracks. Null without one it can reach. */
+export async function readDaemonSocketPath(
+  deps: ReconcileDeps,
+): Promise<string | null> {
+  try {
+    const { body } = await deps.getJson("/server-info", DAEMON_INFO_TIMEOUT_MS);
+    const path = isRecord(body) ? body.socketPath : null;
+    return typeof path === "string" && path.startsWith("/") ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 function isIdle(busy: DaemonProbe["busy"]): boolean {
   return busy !== null && busy.invocations === 0 && busy.handoffs === 0;
 }

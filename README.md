@@ -260,6 +260,8 @@ It acts on one tmux server: the one you are in, or outside tmux the [configured]
 ccmux sidebar --restart --socket "$(tmux -L work display-message -p '#{socket_path}')"
 ```
 
+Only the sidebars on that server restart. A running daemon keeps tracking the server it was on, even if it is outdated and gets replaced.
+
 Sidebars start without changing the active pane, so you can keep typing while a new window's sidebar initializes.
 Inside tmux, the sidebar renderer assumes truecolor to avoid legacy palette queries whose replies could otherwise reach the working pane.
 

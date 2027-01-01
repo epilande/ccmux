@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
 import { sessionAutoOpenHookCommand } from "./sidebar";
@@ -384,6 +384,68 @@ await Bun.sleep(60000);
       }
     }
     daemon.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.skipIf(!tmuxBinary)("--restart --socket leaves a replaced daemon on the server it tracked", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ccmux-sidebar-"));
+  const bin = join(home, "bin");
+  const src = join(home, "src");
+  const tracked = join(home, "tracked.sock");
+  const other = join(home, "other.sock");
+  const { TMUX: _tmux, TMUX_PANE: _pane, CCMUX_TMUX_SOCKET: _socket, ...inherited } = process.env;
+  const env: Record<string, string | undefined> = {
+    ...inherited,
+    // The real daemon this starts reads agent files from the home directory.
+    HOME: home,
+    CCMUX_HOME: home,
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+  const tmux = (socket: string, ...args: string[]): string =>
+    Bun.spawnSync(tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, ...args), { env }).stdout.toString().trim();
+  mkdirSync(bin);
+  mkdirSync(src);
+  writeFileSync(join(bin, "ccmux"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  // Outside the checkout, whose built bundle would make a source run leave an
+  // outdated daemon alone.
+  const cli = join(src, "index.ts");
+  writeFileSync(cli, `import ${JSON.stringify(join(root, "src/index.ts"))};\n`);
+  // No `build`, so it reads as outdated.
+  writeFileSync(
+    join(src, "old.ts"),
+    `const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) =>
+  req.url.endsWith("/health") ? Response.json({})
+  : req.url.endsWith("/server-info") ? Response.json({ socketPath: ${JSON.stringify(tracked)}, busy: { invocations: 0, handoffs: 0 } })
+  : new Response("Not Found", { status: 404 }) });
+console.log(server.port);
+`,
+  );
+  const old = Bun.spawn([process.execPath, join(src, "old.ts"), "daemon", "start"], { env, stdout: "pipe" });
+
+  try {
+    const { value } = await old.stdout.getReader().read();
+    env.CCMUX_PORT = new TextDecoder().decode(value).trim();
+    for (const socket of [tracked, other]) {
+      tmux(socket, "-f", "/dev/null", "new-session", "-d", "-s", "main", "-x", "160", "-y", "40", "sleep 60");
+    }
+    tmux(other, "split-window", "-fhbd", "-l", "30", "exec ccmux sidebar --width 30");
+
+    const proc = Bun.spawn(
+      [process.execPath, cli, "sidebar", "--restart", "--socket", other],
+      { cwd: root, env, stdout: "pipe", stderr: "pipe" },
+    );
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(err).toContain("Daemon is outdated; restarting...");
+    expect(out.trim()).toBe("Restarted 1 sidebar");
+
+    const info = await fetch(`http://127.0.0.1:${env.CCMUX_PORT}/server-info`).then((res) => res.json());
+    expect(info).toMatchObject({ socketPath: tmux(tracked, "display-message", "-p", "#{socket_path}"), build: {} });
+  } finally {
+    old.kill("SIGKILL");
+    const pidFile = readdirSync(home).find((name) => /^ccmux.*\.pid$/.test(name));
+    if (pidFile) process.kill(Number(readFileSync(join(home, pidFile), "utf8")), "SIGKILL");
+    for (const socket of [tracked, other]) tmux(socket, "kill-server");
     rmSync(home, { recursive: true, force: true });
   }
 }, 30000);

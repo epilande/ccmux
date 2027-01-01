@@ -3,6 +3,7 @@ import { Command } from "commander";
 import {
   defaultReconcileDeps,
   ensureDaemon,
+  readDaemonSocketPath,
   reconcileDaemon,
   setPreferencesOrExit,
 } from "./shared";
@@ -501,8 +502,9 @@ async function handleRestart(options: {
       process.exit(1);
     }
     // Act as if run from a pane on that server. Unlike a bare `-S`, this also
-    // reaches a daemon started below, which would otherwise track the server
-    // this shell is on and leave the restarted sidebars empty.
+    // reaches a daemon started below when none was running, which could
+    // otherwise track the server this shell is on and leave the restarted
+    // sidebars empty.
     const socket = resolve(
       process.env.CCMUX_CALLER_PWD ?? process.cwd(),
       options.socket,
@@ -519,9 +521,15 @@ async function handleRestart(options: {
     // An outdated daemon goes first, or the first restarted sidebar to boot
     // would replace it and restart all the others again.
     prepare: async () => {
-      await reconcileDaemon(
-        defaultReconcileDeps({ refreshSidebars: async () => {} }),
-      );
+      const deps = defaultReconcileDeps({ refreshSidebars: async () => {} });
+      if (options.socket !== undefined) {
+        // A daemon replaced here stays on the server it tracks, or that
+        // server's pickers would switch to the sessions of this one. Only the
+        // daemon reads this: inside tmux, as set above, a client ignores it.
+        const tracked = await readDaemonSocketPath(deps);
+        if (tracked) process.env.CCMUX_TMUX_SOCKET = tracked;
+      }
+      await reconcileDaemon(deps);
     },
   });
   if (restarted > 0 || (inShell === 0 && failures.length === 0)) {
