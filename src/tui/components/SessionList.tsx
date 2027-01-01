@@ -48,6 +48,8 @@ import {
   sizePrColumn,
   windowColumnWidth,
   sizeWindowColumn,
+  sizePaneCells,
+  drawsPaneTarget,
   hasHeaderLabels,
   rowHasContent,
   normalizePrompt,
@@ -372,7 +374,17 @@ export const SessionList: Component<SessionListProps> = (props) => {
     promptBlock(session).length +
     (props.sidebar &&
     item.groupKey === NEEDS_YOU_GROUP_KEY &&
-    session.tmuxTarget
+    session.tmuxTarget &&
+    !drawsPaneTarget(
+      sizePaneCells(
+        rowLayout(session),
+        session,
+        effectiveWidth(),
+        true,
+        props.iconStyle,
+      ),
+      session,
+    )
       ? 1
       : 0);
 

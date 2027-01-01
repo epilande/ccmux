@@ -644,9 +644,9 @@ describe("SessionList", () => {
     const words = prompt.split(" ");
     const shown = (l: string) => words.filter((w) => l.includes(w)).length;
     expect(shown(idleLine)).toBeGreaterThan(shown(waitingLine));
-    // Concretely: the idle row reaches "gamma"; the waiting row stops before it.
-    expect(idleLine).toContain("gamma");
-    expect(waitingLine).not.toContain("gamma");
+    // Concretely: the idle row reaches "theta"; the waiting row stops before it.
+    expect(idleLine).toContain("theta");
+    expect(waitingLine).not.toContain("theta");
   });
 
   it("renders group header", async () => {
@@ -1387,7 +1387,6 @@ describe("SessionList column header", () => {
     expect(header).toContain("status");
     expect(header).toContain("project");
     expect(header).toContain("agent");
-    expect(header).toContain("version");
   });
 
   it("ends each right-side label on the column its cell ends on", async () => {
@@ -1424,7 +1423,7 @@ describe("SessionList column header", () => {
     const label = setup
       .captureSpans()
       .lines.flatMap((l) => l.spans)
-      .find((span) => span.text.includes("version"));
+      .find((span) => span.text.includes("pane"));
     expect(label?.fg.toInts()).toEqual(RGBA.fromHex(theme.subtext).toInts());
   });
 
@@ -1452,14 +1451,14 @@ describe("SessionList column header", () => {
 
   it("stays off when not asked, in the sidebar, and below md", async () => {
     const off = await renderHeaderCase({ columnHeader: false });
-    expect(off.some((l) => l.includes("version"))).toBe(false);
+    expect(off.some((l) => l.includes("status"))).toBe(false);
     const sidebar = await renderHeaderCase({
       columnHeader: true,
       sidebar: true,
     });
-    expect(sidebar.some((l) => l.includes("version"))).toBe(false);
+    expect(sidebar.some((l) => l.includes("status"))).toBe(false);
     const narrow = await renderHeaderCase({ columnHeader: true, width: 79 });
-    expect(narrow.some((l) => l.includes("version"))).toBe(false);
+    expect(narrow.some((l) => l.includes("status"))).toBe(false);
   });
 });
 

@@ -23,6 +23,7 @@ import {
   type ResolvedColumns,
   type ResolvedEntry,
   type ResolvedRow,
+  type ProjectCellDisplay,
   type StatusMode,
   resolveLayout,
   applyPromptDisplay,
@@ -39,6 +40,12 @@ import {
   subagentCountLabel,
   trailingLabelsWidth,
   fitProjectCell,
+  abbreviateTarget,
+  drawsPaneTarget,
+  row2LeadingIndent,
+  rowRoom,
+  ROW_INSET,
+  sizePaneCells,
   ATTENTION_LABEL_MAX,
   PROMPT_BLOCK_INDENT,
   EMPTY_PROMPT_BLOCK,
@@ -52,7 +59,6 @@ import {
   formatVersion,
   padStartWidth,
   shortenCwd,
-  sliceToWidth,
   truncateText,
   truncateHighlighted,
 } from "../utils/format";
@@ -106,25 +112,6 @@ interface SessionItemProps {
   promptDisplay?: PromptDisplay;
   onActivate?: () => void;
   onContextMenu?: (event: MouseEvent) => void;
-}
-
-/**
- * Abbreviate a `session:window.pane` target to `maxLen` COLUMNS, keeping the
- * `:window.pane` suffix whole and shortening the session name with `~`. The
- * budget and every cut are column-true (a tmux session name is free-form user
- * text, so it can hold emoji or CJK): a code-unit slice through an emoji left
- * a lone surrogate in the cell, and a CJK session name drew past the fixed
- * 12-column box it shares with the right-aligned metadata.
- */
-export function abbreviateTarget(target: string, maxLen: number = 12): string {
-  if (displayWidth(target) <= maxLen) return target;
-  const colonIdx = target.lastIndexOf(":");
-  if (colonIdx === -1) return sliceToWidth(target, maxLen - 1) + "~";
-  const suffix = target.slice(colonIdx);
-  const sessionName = target.slice(0, colonIdx);
-  const availableLen = maxLen - displayWidth(suffix) - 1;
-  if (availableLen <= 0) return sliceToWidth(target, maxLen - 1) + "~";
-  return sliceToWidth(sessionName, availableLen) + "~" + suffix;
 }
 
 export function isAgeFaded(
@@ -204,7 +191,7 @@ function fittedProjectCell(
   maxBranchLen: number,
 ) {
   const { prefix, dirname, repoPrefix } = projectCellParts(session, mode);
-  return fitProjectCell(
+  const fitted = fitProjectCell(
     {
       prefix,
       dirname,
@@ -214,6 +201,19 @@ function fittedProjectCell(
     },
     budget,
     maxBranchLen,
+  );
+  // `fitProjectCell` floors the dirname so a cell stays identifiable. In a
+  // rail with less room than that floor, the layout would chop it unmarked.
+  return fittedWidth(fitted) <= budget
+    ? fitted
+    : { prefix: "", dirname: truncateText(dirname, budget), branchLabel: "" };
+}
+
+function fittedWidth(fitted: ProjectCellDisplay): number {
+  return (
+    displayWidth(fitted.prefix) +
+    displayWidth(fitted.dirname) +
+    displayWidth(fitted.branchLabel)
   );
 }
 
@@ -229,12 +229,7 @@ function projectCellWidth(
   budget: number,
   maxBranchLen: number,
 ): number {
-  const fitted = fittedProjectCell(session, mode, budget, maxBranchLen);
-  return (
-    displayWidth(fitted.prefix) +
-    displayWidth(fitted.dirname) +
-    displayWidth(fitted.branchLabel)
-  );
+  return fittedWidth(fittedProjectCell(session, mode, budget, maxBranchLen));
 }
 
 const Bold: Component<{ when: boolean; children: string }> = (p) => (
@@ -322,6 +317,8 @@ interface FieldRenderContext {
   maxFlexLen: (row: 1 | 2) => number;
   /** Char budget for the project cell; drives its `…` truncation. */
   maxProjectLen: number;
+  /** Char budget for a free-width `cwd` or `branch` cell, by row. */
+  maxTextLen: (row: 1 | 2, field: ColumnField) => number;
 }
 
 /**
@@ -338,8 +335,8 @@ function contentColor(ctx: FieldRenderContext): string {
 }
 
 /**
- * Right-align `text` within a fixed-width cell on the right side by padding
- * the left with spaces. Left-side cells keep their natural left-alignment.
+ * Fit `text` to a fixed-width cell (`…` when it is cut), right-aligned on the
+ * right side by padding the left with spaces. Left-side cells keep their natural left-alignment.
  * Opentui's `<text>` fills its parent box, so flex `justifyContent` alone
  * can't right-align a single text child, so a left pad does the job instead.
  * The pad is counted in columns (`padStartWidth`): a code-unit `padStart`
@@ -351,8 +348,8 @@ export function alignText(
   width: number,
   side: "left" | "right",
 ): string {
-  if (side !== "right") return text;
-  return padStartWidth(text, width);
+  const fitted = truncateText(text, width);
+  return side === "right" ? padStartWidth(fitted, width) : fitted;
 }
 
 /**
@@ -669,9 +666,13 @@ const FieldCell: Component<{
                   displayWidth(branch()) <= ctx.maxBranchLen
                 }
                 fallback={
-                  <Text fg={dimColor(ctx, theme.blue)} wrapMode="none">
-                    {fitted().branchLabel}
-                  </Text>
+                  // Nothing at all for a dropped label: an empty text still
+                  // takes a column, which clipped the `…` beside it.
+                  <Show when={fitted().branchLabel}>
+                    <Text fg={dimColor(ctx, theme.blue)} wrapMode="none">
+                      {fitted().branchLabel}
+                    </Text>
+                  </Show>
                 }
               >
                 <Text fg={dimColor(ctx, theme.blue)}>:</Text>
@@ -717,7 +718,7 @@ const FieldCell: Component<{
             )}
             wrapMode="none"
           >
-            {alignText(ctx.paneInfo, width, side)}
+            {alignText(abbreviateTarget(ctx.paneInfo, width), width, side)}
           </Text>
         </box>
       );
@@ -779,7 +780,10 @@ const FieldCell: Component<{
     case "cwd":
       return (
         <Text fg={dimColor(ctx, theme.overlay)} wrapMode="none">
-          {shortenCwd(ctx.session.paneCwd ?? ctx.session.cwd)}
+          {truncateText(
+            shortenCwd(ctx.session.paneCwd ?? ctx.session.cwd),
+            ctx.maxTextLen(row, "cwd"),
+          )}
         </Text>
       );
     case "branch": {
@@ -794,8 +798,10 @@ const FieldCell: Component<{
       // case's `label` thunk just below.
       const label = () => {
         const branch = ctx.session.gitBranch;
+        if (!branch) return "";
         const marker = ctx.session.isWorktree ? "+" : "";
-        return branch ? branch + marker : "";
+        const room = ctx.maxTextLen(row, "branch") - marker.length;
+        return room > 0 ? truncateText(branch, room) + marker : "";
       };
       return (
         <Text fg={dimColor(ctx, theme.blue)} wrapMode="none">
@@ -828,25 +834,6 @@ const FieldCell: Component<{
     }
   }
 };
-
-/**
- * Width to indent row 2 left so its content aligns under row 1's project column.
- * Sums fixed widths of row 1 left entries that come before "project", plus
- * inter-entry gaps. If row 1 has no project entry, return 0 (no auto-indent).
- */
-function row2LeadingIndent(
-  row1Left: ResolvedEntry[],
-  iconStyle: IconStyle | undefined,
-): number {
-  const projectIdx = row1Left.findIndex((e) => e.field === "project");
-  if (projectIdx <= 0) return 0;
-  const preProject = row1Left.slice(0, projectIdx);
-  const sumWidths = preProject.reduce(
-    (acc, e) => acc + entryRightWidth(e, iconStyle),
-    0,
-  );
-  return sumWidths + (preProject.length - 1);
-}
 
 /** A row's left/right entries with the active indicator + flex spacer. */
 const RowRender: Component<{
@@ -966,7 +953,7 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
   // The layout normally arrives pre-resolved from SessionList; the
   // fallback covers direct mounts (tests) and matches what SessionList
   // would have computed.
-  const columns = createMemo(() => {
+  const baseColumns = createMemo(() => {
     if (props.layout) return props.layout;
     const resolved = resolveLayout(
       !!props.sidebar,
@@ -980,6 +967,18 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
       !!props.sidebar,
     );
   });
+
+  // `sizePaneCells` hands back `baseColumns` itself when the pane fits, so a
+  // row that is not tight never remounts its cells.
+  const columns = createMemo(() =>
+    sizePaneCells(
+      baseColumns(),
+      props.session,
+      effectiveWidth(),
+      !!props.sidebar,
+      props.iconStyle,
+    ),
+  );
 
   const maxBranchLen = () => {
     const w = effectiveWidth();
@@ -999,21 +998,13 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     trailingLabelsWidth(props.session, !!props.sidebar),
   );
 
-  // The project cell renders inside SessionList's scrollbox, whose scrollbar
-  // (and content inset) consume a couple of columns the terminal width does
-  // not reflect. Without reserving them, `fitProjectCell` fills right up to a
-  // box that is a hair narrower than budgeted and OpenTUI hard-clips the
-  // trailing char, dropping the very `…` we added. A direct mount (tests, no
-  // scrollbox) still needs a 1-char cushion so content never exactly equals
-  // its box (OpenTUI clips on an exact fit too). `props.layout` is supplied
-  // only by SessionList, so it distinguishes the two contexts.
-  const scrollbarReserve = () => (props.layout ? 3 : 1);
-
   // Prompt-floor budgeting shorthand: how many columns an inline prompt is
   // guaranteed on row 1 before the project cell starts yielding width. The
   // prompt truncates down to this floor first; only then does the path give
   // up space. Bounded by the prompt's own width so a short one reserves less.
   const PROMPT_MIN = 16;
+  /** What the project cell keeps before an inline prompt gets anything. */
+  const PROJECT_MIN = 12;
 
   // The text the row's flexible cell will actually render, so the floor above
   // reserves against the real content rather than assuming `prompt`. Empty
@@ -1032,88 +1023,100 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     return normalizePrompt(props.session.lastPrompt ?? "");
   };
 
-  // Budget for the project cell's `…` truncation. Full width minus the item
-  // padding, every row-1 sibling except project (and the prompt, budgeted via
-  // its floor below), the reserved attention cell, and a small margin. Reads
-  // only the raw prompt width (capped at PROMPT_MIN), never maxFlexLen, so
-  // maxFlexLen can depend on the fitted project width without a cycle.
-  const maxProjectLen = createMemo(() => {
-    const cols = columns();
-    const flexOnRow1 = rowHasFlexText(cols.row1);
-    const siblings = [...cols.row1.left, ...cols.row1.right].filter(
-      (e) => e.field !== "project" && !isFlexTextField(e.field),
+  /** Columns `row` has for its project, free-width and flexible cells, after
+   *  its fixed ones. Every budget below splits exactly this, so no cell is
+   *  fitted to room the layout then clips. */
+  const roomOn = (row: 1 | 2): number =>
+    rowRoom(
+      columns(),
+      row,
+      props.session,
+      effectiveWidth(),
+      !!props.sidebar,
+      props.iconStyle,
     );
-    const cells = siblings.reduce((acc, e) => {
-      const w =
-        e.field === "pr" && e.width === undefined
-          ? prLabel(props.session, e.mode).length
-          : entryRightWidth(e, props.iconStyle);
-      return acc + (w > 0 ? w + 1 : 0); // +1 for the inter-cell gap
-    }, 0);
-    const attn = attentionWidth();
-    // One call: it re-runs `normalizePrompt` over the whole prompt, which is
-    // not something to pay for twice, one of them only to test truthiness.
-    const flexText = flexOnRow1 ? flexTextOnRow(cols.row1) : "";
-    const promptFloor = flexOnRow1
-      ? Math.min(displayWidth(flexText), PROMPT_MIN) + (flexText ? 1 : 0)
-      : 0;
-    const reserved =
-      2 + // item paddingLeft/paddingRight
-      cells +
-      (attn > 0 ? attn + 1 : 0) +
-      promptFloor +
-      (props.sidebar ? 0 : 2) + // the narrow sidebar spends this margin on its index
-      scrollbarReserve(); // scrollbox eats width the terminal size hides
-    return Math.max(12, effectiveWidth() - reserved);
-  });
 
-  // Budget for a flexible text cell on ONE row: full width minus the item's
-  // horizontal padding, that row's leading indent, its own sibling cells and
-  // the inter-cell gaps. Conservative floor so tiny viewports still show
-  // something identifiable.
+  const rowAt = (row: 1 | 2) => (row === 1 ? columns().row1 : columns().row2);
+  const entriesOn = (row: 1 | 2) => [...rowAt(row).left, ...rowAt(row).right];
+  const hasProject = (row: 1 | 2) =>
+    entriesOn(row).some((e) => e.field === "project");
+
+  /** Columns the row's flexible text is guaranteed, its gap included. */
+  const flexFloor = (row: 1 | 2): number =>
+    rowHasFlexText(rowAt(row))
+      ? Math.min(displayWidth(flexTextOnRow(rowAt(row))), PROMPT_MIN) + 1
+      : 0;
+
+  /** The row's `cwd` and `branch` cells. An empty one is drawn on row 1 only,
+   *  where it still takes a gap. */
+  const textCells = (row: 1 | 2) =>
+    entriesOn(row)
+      .filter((e) => e.field === "cwd" || e.field === "branch")
+      .map((e) => ({
+        field: e.field,
+        width: freeTextWidth(props.session, e.field),
+      }))
+      .filter((c) => c.width > 0 || row === 1);
+
+  /**
+   * Budget for a `cwd` or `branch` cell, whose text has no width of its own.
+   * They share what the project and flexible cells' minimums leave, and a
+   * short one lends the other what it does not use.
+   */
+  const maxTextLen = (row: 1 | 2, field: ColumnField): number => {
+    const cells = textCells(row);
+    const filler = (hasProject(row) ? PROJECT_MIN + 1 : 0) + flexFloor(row);
+    // Without a filler the row's spacer takes a gap of its own.
+    const free = roomOn(row) - (filler || 1) - (cells.length - 1);
+    const others = cells
+      .filter((c) => c.field !== field)
+      .reduce((sum, c) => sum + c.width, 0);
+    return Math.max(0, Math.floor(free / cells.length), free - others);
+  };
+
+  /** Columns those cells draw, gaps included. */
+  const textCellsWidth = (row: 1 | 2): number =>
+    textCells(row).reduce(
+      (sum, c) => sum + Math.min(c.width, maxTextLen(row, c.field)) + 1,
+      0,
+    );
+
+  // Budget for the project cell's `…` truncation: the row's room less the
+  // free-width cells and the prompt's floor. Reads only the raw prompt width
+  // (capped at PROMPT_MIN), never maxFlexLen, so maxFlexLen can depend on the
+  // fitted project width without a cycle.
+  const projectBudget = (row: 1 | 2): number => {
+    const floor = flexFloor(row);
+    const room = roomOn(row) - textCellsWidth(row);
+    return Math.max(0, Math.min(PROJECT_MIN, room - 1), room - floor);
+  };
+  const maxProjectLen = createMemo(() => projectBudget(hasProject(1) ? 1 : 2));
+
+  // Budget for a flexible text cell on ONE row: what the row's other cells
+  // leave. No floor: a minimum wider than the real room is text the layout
+  // chops with no `…`.
   //
   // Per row, because a custom layout can flex on both (`row1.left:
   // [summary]` over `row2.left: [prompt]`). Budgeting them together charged
   // row 2 for row 1's siblings and for an attention cell it does not have,
   // truncating a prompt with most of its line still empty.
-  const flexBudgetFor = (row: ResolvedRow, isRow1: boolean): number => {
-    const siblings = [...row.left, ...row.right].filter(
-      (e) => !isFlexTextField(e.field),
-    );
-    const cells = siblings.reduce((acc, e) => {
-      const w =
-        e.field === "pr" && e.width === undefined
-          ? prLabel(props.session, e.mode).length
-          : e.field === "project"
-            ? projectCellWidth(
-                props.session,
-                e.mode,
-                maxProjectLen(),
-                maxBranchLen(),
-              )
-            : entryRightWidth(e, props.iconStyle);
-      return acc + (w > 0 ? w + 1 : 0); // +1 for the inter-cell gap
-    }, 0);
-    // The reserved attention cell is drawn on row 1 only, so it eats into a
-    // flex budget only there.
-    const attn = isRow1 ? attentionWidth() : 0;
-    const reserved =
-      2 + // item paddingLeft/paddingRight
-      (isRow1 ? 0 : row2LeadingIndent(columns().row1.left, props.iconStyle)) +
-      cells +
-      (attn > 0 ? attn + 1 : 0) +
-      2; // small margin so the `…` lands inside the flexed box, not clipped
-    return Math.max(16, effectiveWidth() - reserved);
+  const flexBudgetFor = (row: 1 | 2): number => {
+    const project = entriesOn(row).find((e) => e.field === "project");
+    const projectWidth = project
+      ? projectCellWidth(
+          props.session,
+          project.mode,
+          maxProjectLen(),
+          maxBranchLen(),
+        ) + 1
+      : 0;
+    return Math.max(0, roomOn(row) - textCellsWidth(row) - projectWidth);
   };
 
   // One memo per row rather than one per cell: both rows recompute on the
   // same inputs, and a row's cells all share the answer.
-  const maxPromptLenRow1 = createMemo(() =>
-    flexBudgetFor(columns().row1, true),
-  );
-  const maxPromptLenRow2 = createMemo(() =>
-    flexBudgetFor(columns().row2, false),
-  );
+  const maxPromptLenRow1 = createMemo(() => flexBudgetFor(1));
+  const maxPromptLenRow2 = createMemo(() => flexBudgetFor(2));
   const maxFlexLen = (row: 1 | 2) =>
     row === 1 ? maxPromptLenRow1() : maxPromptLenRow2();
 
@@ -1198,14 +1201,9 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     },
     get paneInfo() {
       return props.session.tmuxTarget
-        ? abbreviateTarget(
-            props.sharedTmuxSession
-              ? props.session.tmuxTarget.slice(
-                  props.sharedTmuxSession.length + 1,
-                )
-              : props.session.tmuxTarget,
-            12,
-          )
+        ? props.sharedTmuxSession
+          ? props.session.tmuxTarget.slice(props.sharedTmuxSession.length + 1)
+          : props.session.tmuxTarget
         : "";
     },
     get versionLabel() {
@@ -1229,6 +1227,7 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     get maxProjectLen() {
       return maxProjectLen();
     },
+    maxTextLen,
   };
 
   const row2HasContent = createMemo(() =>
@@ -1251,7 +1250,15 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
   // reads the same reference every time and the `<For>` below stays still.
   const promptBlock = () => props.promptBlock ?? EMPTY_PROMPT_BLOCK;
   const bandTarget = () =>
-    props.needsYou && props.sidebar && props.session.tmuxTarget;
+    props.needsYou &&
+    props.sidebar &&
+    props.session.tmuxTarget &&
+    !drawsPaneTarget(columns(), props.session);
+  /** Where row 2's text starts: its leading spacer plus the gap after it. */
+  const contentIndent = () => {
+    const indent = row2LeadingIndent(row1().left, props.iconStyle);
+    return indent > 0 ? indent + 1 : 0;
+  };
   const rowHeight = () =>
     1 +
     (row2HasContent() ? 1 : 0) +
@@ -1314,11 +1321,11 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
             longest. Height is a sum, so neither `rowHeight` here nor
             SessionList's `sessionLines` changes. */}
         <Show when={bandTarget()}>
-          <box paddingLeft={2} height={1}>
-            <Text fg={dimColor(ctx, theme.subtext)}>
+          <box paddingLeft={contentIndent()} height={1}>
+            <Text fg={dimColor(ctx, theme.subtext)} wrapMode="none">
               {abbreviateTarget(
                 props.session.tmuxTarget ?? "",
-                Math.max(1, effectiveWidth() - 7),
+                Math.max(1, effectiveWidth() - ROW_INSET - contentIndent()),
               )}
             </Text>
           </box>
@@ -1356,4 +1363,14 @@ function visibleField(session: EnrichedSession, field: ColumnField): boolean {
     default:
       return true;
   }
+}
+
+/** Natural width of a cell that draws its text at whatever length it has, or
+ *  0 for every other field (and for one with nothing to draw). */
+function freeTextWidth(session: EnrichedSession, field: ColumnField): number {
+  if (field === "cwd")
+    return displayWidth(shortenCwd(session.paneCwd ?? session.cwd));
+  if (field === "branch" && session.gitBranch)
+    return displayWidth(session.gitBranch) + (session.isWorktree ? 1 : 0);
+  return 0;
 }
