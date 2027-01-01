@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
 import { sessionAutoOpenHookCommand } from "./sidebar";
 import { SIDEBAR_PANE_CONDITION } from "../lib/pane-role";
 import { tmuxArgvFor } from "../lib/tmux-exec";
@@ -283,10 +283,10 @@ await Bun.sleep(60000);
     return result.stdout.toString().trim();
   }
   // Async: the stand-in daemon answers from this process.
-  async function restart(): Promise<string> {
+  async function restart(args: string[] = [], extraEnv = {}): Promise<string> {
     const proc = Bun.spawn(
-      [process.execPath, "src/index.ts", "sidebar", "--restart"],
-      { cwd: root, env, stdout: "pipe", stderr: "pipe" },
+      [process.execPath, "src/index.ts", "sidebar", "--restart", ...args],
+      { cwd: root, env: { ...env, ...extraEnv }, stdout: "pipe", stderr: "pipe" },
     );
     const [out, err] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -351,6 +351,24 @@ await Bun.sleep(60000);
     expect(oldPids.filter((p) => isProcessAlive(Number(p)))).toEqual([]);
     expect([plain, behindZoom, shell].map(pid)).toEqual(others);
     expect(tmux("display-message", "-p", "-t", resized, "#{pane_start_command}")).toContain("--width 44");
+
+    // Flags that would change the layout are refused before anything restarts.
+    const pids = sidebars.map(pid);
+    for (const flag of [["--width", "50"], ["--position", "right"]]) {
+      await expect(restart(flag)).rejects.toThrow(`${flag[0]} cannot be used with --restart`);
+    }
+    expect(sidebars.map(pid)).toEqual(pids);
+
+    // `--socket` wins over the server the command is run from, and a relative
+    // path means the caller's directory.
+    const elsewhere = { TMUX: `${socket}-other,0,0`, TMUX_PANE: "%0" };
+    expect(await restart([], elsewhere)).toBe("No open sidebars");
+    expect(
+      await restart(["--socket", basename(socket)], { ...elsewhere, CCMUX_CALLER_PWD: dirname(socket) }),
+    ).toContain("Restarted 3 sidebars");
+    expect(sidebars.map(pid).filter((p) => pids.includes(p))).toEqual([]);
+    expect(layout()).toBe(before);
+    await expect(restart(["--socket", `${socket}-other`])).rejects.toThrow("Could not list tmux panes");
   } finally {
     const pids = Bun.spawnSync(
       tmuxArgvFor(tmuxBinary ?? "tmux", "-S", socket, "list-panes", "-a", "-F", "#{@ccmux_role}"),

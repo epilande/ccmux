@@ -116,6 +116,9 @@ export type TmuxRunner = (
 
 const runTmux: TmuxRunner = async (...args) => {
   const proc = Bun.spawn(tmuxArgv(...args), {
+    // `--socket` sets `$TMUX`, and by default Bun passes on the environment
+    // this process started with.
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
     timeout: TMUX_TIMEOUT_MS,
@@ -131,10 +134,17 @@ const runTmux: TmuxRunner = async (...args) => {
 const NO_SERVER_RE =
   /no server running|No such file or directory|Connection refused/;
 
-/** The open sidebars. No tmux, or no server running, is simply none. */
-async function listSidebars(
-  tmux: TmuxRunner,
-): Promise<SidebarListing> {
+/**
+ * The open sidebars. No tmux, or no server running, is simply none, unless
+ * `requireServer` says the caller named one.
+ */
+async function listSidebars({
+  tmux,
+  requireServer,
+}: Pick<
+  SidebarRestartDeps,
+  "tmux" | "requireServer"
+>): Promise<SidebarListing> {
   const none: SidebarListing = { panes: [], inShell: 0 };
   let listing: Awaited<ReturnType<TmuxRunner>>;
   try {
@@ -149,7 +159,7 @@ async function listSidebars(
     throw err;
   }
   if (listing.exitCode === 0) return parseSidebarPanes(listing.stdout);
-  if (NO_SERVER_RE.test(listing.stderr)) return none;
+  if (!requireServer && NO_SERVER_RE.test(listing.stderr)) return none;
   throw new Error(
     `Could not list tmux panes: ${listing.stderr || `exit ${listing.exitCode}`}`,
   );
@@ -209,6 +219,8 @@ interface SidebarRestartDeps {
   log: (line: string) => void;
   /** Runs before the restart, only when there is something to restart. */
   prepare?: () => Promise<void>;
+  /** Fail when the tmux server cannot be reached, instead of finding none. */
+  requireServer?: boolean;
 }
 
 const defaultDeps: SidebarRestartDeps = {
@@ -237,11 +249,11 @@ export async function restartSidebars(
     failures: [],
   };
   try {
-    let listing = await listSidebars(deps.tmux);
+    let listing = await listSidebars(deps);
     if (deps.prepare && listing.panes.length > 0) {
       await deps.prepare();
       // It can take seconds, long enough for panes to close or change.
-      listing = await listSidebars(deps.tmux);
+      listing = await listSidebars(deps);
     }
     const { panes, inShell } = listing;
     result.inShell = inShell;

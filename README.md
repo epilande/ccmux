@@ -242,6 +242,7 @@ ccmux sidebar --toggle                  # Toggle sidebars in all tmux windows
 ccmux sidebar --toggle --width 40       # Custom width (default: 30)
 ccmux sidebar --toggle --position right # Right side (default: left)
 ccmux sidebar --restart                 # Restart the open sidebars in place
+ccmux sidebar --restart --socket <path> # Same, on another tmux server
 ccmux sidebar --resize --width 30       # Snap every existing sidebar pane to <width>
 ```
 
@@ -250,6 +251,14 @@ The smart toggle fills gaps when some windows are missing sidebars, and kills al
 The toggle only closes panes running a ccmux sidebar, whatever they are titled: renaming a sidebar does not hide it, and a pane of yours titled `ccmux-sidebar` is left alone. On tmux 3.0a or later that includes a sidebar you started by typing `ccmux sidebar` into a shell, and closing it closes that pane.
 
 After an upgrade, open sidebars restart themselves: the command that replaces the old daemon (see [Non-default tmux Server](#-non-default-tmux-server)) also runs `ccmux sidebar --restart`. It touches only windows that already have a sidebar, and each keeps its pane, width, zoom and focus. Run it yourself if the daemon was already stopped when you upgraded, for sidebars on another tmux server, or to pick up a config change other than `sidebar.width` or `sidebar.position`. A sidebar you started by typing `ccmux sidebar` into a shell is left running, since restarting its pane would kill the shell.
+
+`--restart` refuses `--width` and `--position`. To change those, run `ccmux sidebar --toggle` to close the sidebars, then again with the new values.
+
+It acts on one tmux server: the one you are in, or outside tmux the [configured](#-non-default-tmux-server) or default one. For any other, pass its socket path with `--socket`, which works from inside or outside tmux. This restarts the sidebars on `tmux -L work`:
+
+```bash
+ccmux sidebar --restart --socket "$(tmux -L work display-message -p '#{socket_path}')"
+```
 
 Sidebars start without changing the active pane, so you can keep typing while a new window's sidebar initializes.
 Inside tmux, the sidebar renderer assumes truecolor to avoid legacy palette queries whose replies could otherwise reach the working pane.
