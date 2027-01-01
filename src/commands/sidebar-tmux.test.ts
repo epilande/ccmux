@@ -394,10 +394,9 @@ it.skipIf(!tmuxBinary)("--restart --socket leaves a replaced daemon on the serve
   const src = join(home, "src");
   const tracked = join(home, "tracked.sock");
   const other = join(home, "other.sock");
-  const { TMUX: _tmux, TMUX_PANE: _pane, CCMUX_TMUX_SOCKET: _socket, ...inherited } = process.env;
   const env: Record<string, string | undefined> = {
-    ...inherited,
-    // The real daemon this starts reads agent files from the home directory.
+    // Nothing inherited but PATH: an exported XDG_CONFIG_HOME or the like would
+    // lead the real daemon this starts, and what it runs, out of this home.
     HOME: home,
     CCMUX_HOME: home,
     PATH: `${bin}:${process.env.PATH}`,
@@ -407,6 +406,8 @@ it.skipIf(!tmuxBinary)("--restart --socket leaves a replaced daemon on the serve
   mkdirSync(bin);
   mkdirSync(src);
   writeFileSync(join(bin, "ccmux"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  // The daemon's boot version check; the real one can outlive the cleanup below.
+  writeFileSync(join(bin, "cursor-agent"), "#!/bin/sh\n", { mode: 0o755 });
   // Outside the checkout, whose built bundle would make a source run leave an
   // outdated daemon alone.
   const cli = join(src, "index.ts");
