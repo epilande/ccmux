@@ -1,7 +1,9 @@
+import { resolve } from "path";
 import { Command } from "commander";
 import {
   defaultReconcileDeps,
   ensureDaemon,
+  readDaemonSocketPath,
   reconcileDaemon,
   setPreferencesOrExit,
 } from "./shared";
@@ -111,7 +113,10 @@ export function createSidebarCommand(): Command {
     )
     .option("--position <position>", "Sidebar position: left or right")
     .option("--width <number>", "Sidebar width in columns", parseInt)
-    .option("--socket <path>", "tmux socket path (used by hooks)")
+    .option(
+      "--socket <path>",
+      "With --restart or --resize: path of the tmux socket whose sidebars to act on",
+    )
     .action(
       async (options: {
         toggle?: boolean;
@@ -136,7 +141,7 @@ export function createSidebarCommand(): Command {
         // Also ahead of the tmux check: it acts on every window of a server,
         // so it needs no pane of its own.
         if (options.restart) {
-          await handleRestart();
+          await handleRestart(options);
           return;
         }
 
@@ -471,17 +476,60 @@ async function handleApplyWidth(
   ]);
 }
 
-async function handleRestart(): Promise<void> {
+async function handleRestart(options: {
+  width?: number;
+  position?: string;
+  socket?: string;
+}): Promise<void> {
+  // A respawn cannot move a pane, and a width other than the one the resize
+  // hook pins would last only until the next window resize.
+  const layoutFlags = [
+    options.width !== undefined && "--width",
+    options.position !== undefined && "--position",
+  ].filter((flag) => flag !== false);
+  if (layoutFlags.length > 0) {
+    console.error(
+      `${layoutFlags.join(" and ")} cannot be used with --restart: each sidebar keeps the width and side it has. ` +
+        "To change them, close the sidebars with `ccmux sidebar --toggle`, then open them again with `--toggle` and the new values",
+    );
+    process.exit(1);
+  }
+
+  if (options.socket !== undefined) {
+    // What a `$(tmux -L name ...)` leaves when that server is not running.
+    if (!options.socket) {
+      console.error("--socket is empty: it takes the path of a tmux socket");
+      process.exit(1);
+    }
+    // Act as if run from a pane on that server. Unlike a bare `-S`, this also
+    // reaches a daemon started below when none was running, which could
+    // otherwise track the server this shell is on and leave the restarted
+    // sidebars empty.
+    const socket = resolve(
+      process.env.CCMUX_CALLER_PWD ?? process.cwd(),
+      options.socket,
+    );
+    process.env.TMUX = `${socket},0,0`;
+    delete process.env.TMUX_PANE;
+  }
+
   const { restartSidebars } = await import("./sidebar-restart");
   const plural = (n: number) => `${n} sidebar${n === 1 ? "" : "s"}`;
 
   const { restarted, inShell, failures } = await restartSidebars({
+    requireServer: options.socket !== undefined,
     // An outdated daemon goes first, or the first restarted sidebar to boot
     // would replace it and restart all the others again.
     prepare: async () => {
-      await reconcileDaemon(
-        defaultReconcileDeps({ refreshSidebars: async () => {} }),
-      );
+      const deps = defaultReconcileDeps({ refreshSidebars: async () => {} });
+      if (options.socket !== undefined) {
+        // A daemon replaced here stays on the server it tracks, or that
+        // server's pickers would switch to the sessions of this one. Only the
+        // daemon reads this: inside tmux, as set above, a client ignores it.
+        const tracked = await readDaemonSocketPath(deps);
+        if (tracked) process.env.CCMUX_TMUX_SOCKET = tracked;
+      }
+      await reconcileDaemon(deps);
     },
   });
   if (restarted > 0 || (inShell === 0 && failures.length === 0)) {

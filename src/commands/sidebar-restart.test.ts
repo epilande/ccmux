@@ -197,6 +197,13 @@ describe("restartSidebars", () => {
     }
   });
 
+  it("fails when a server the caller named cannot be reached", async () => {
+    const stderr = "error connecting to /tmp/x (No such file or directory)";
+    const h = harness({ exitCode: 1, stderr });
+    const result = await restartSidebars({ ...h.deps, requireServer: true });
+    expect(result.failures).toEqual([`Could not list tmux panes: ${stderr}`]);
+  });
+
   it("logs panes it could not restart and still does the others", async () => {
     const h = harness(
       {
