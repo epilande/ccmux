@@ -1,9 +1,15 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { MouseButtons } from "@opentui/core/testing";
-import { RGBA, TextAttributes, type CapturedFrame, type CapturedSpan } from "@opentui/core";
+import {
+  RGBA,
+  TextAttributes,
+  type CapturedFrame,
+  type CapturedSpan,
+} from "@opentui/core";
 import { createSignal } from "solid-js";
-import { SessionItem, abbreviateTarget, alignText } from "./SessionItem";
+import { SessionItem, alignText } from "./SessionItem";
+import { abbreviateTarget } from "./session-columns";
 import { TickContext } from "../store";
 import { theme } from "../theme";
 import { mockEnrichedSession } from "./test-helpers";
@@ -171,15 +177,18 @@ describe("SessionItem", () => {
 
   it("renders the plain path when the worktree is named after its repo", async () => {
     // `ccmux/ccmux` says nothing twice; the path is more informative.
-    const frame = await renderItem({
-      session: mockEnrichedSession({
-        cwd: "/Users/test/Code/trees/ccmux",
-        worktreeRoot: "/Users/test/Code/trees/ccmux",
-        mainRepoRoot: "/Users/test/Code/ccmux",
-        project: "ccmux",
-        isWorktree: true,
-      }),
-    });
+    const frame = await renderItem(
+      {
+        session: mockEnrichedSession({
+          cwd: "/Users/test/Code/trees/ccmux",
+          worktreeRoot: "/Users/test/Code/trees/ccmux",
+          mainRepoRoot: "/Users/test/Code/ccmux",
+          project: "ccmux",
+          isWorktree: true,
+        }),
+      },
+      140,
+    );
     expect(frame).not.toContain("ccmux/ccmux");
     expect(frame).toContain("trees/ccmux");
   });
@@ -211,14 +220,17 @@ describe("SessionItem", () => {
   });
 
   it("falls back to the plain path for a non-worktree row", async () => {
-    const frame = await renderItem({
-      session: mockEnrichedSession({
-        cwd: "/Users/test/Code/ccmux",
-        mainRepoRoot: "/Users/test/Code/ccmux",
-        project: "ccmux",
-        isWorktree: false,
-      }),
-    });
+    const frame = await renderItem(
+      {
+        session: mockEnrichedSession({
+          cwd: "/Users/test/Code/ccmux",
+          mainRepoRoot: "/Users/test/Code/ccmux",
+          project: "ccmux",
+          isWorktree: false,
+        }),
+      },
+      140,
+    );
     expect(frame).toContain("Code/ccmux");
   });
 
@@ -669,7 +681,9 @@ describe("SessionItem sidebar mode", () => {
             previewWidth={30}
             sidebar
             // Explicit columns: `window` is opt-in, not a sidebar default.
-            columns={{ row1: { left: ["index", "window", "status", "project"] } }}
+            columns={{
+              row1: { left: ["index", "window", "status", "project"] },
+            }}
           />
         </TickContext.Provider>
       ),
@@ -1322,18 +1336,28 @@ describe("abbreviateTarget", () => {
 
   it("leaves the ASCII shapes exactly as they were", () => {
     expect(abbreviateTarget("dev:1.0")).toBe("dev:1.0");
-    expect(abbreviateTarget("FlashJump:3.4")).toBe("FlashJu~:3.4");
+    expect(abbreviateTarget("FlashJump:3.4")).toBe("FlashJu…:3.4");
     expect(abbreviateTarget("some-really-long-session:12.34")).toBe(
-      "some-~:12.34",
+      "some-…:12.34",
     );
-    expect(abbreviateTarget("nocolon-but-very-long-name")).toBe("nocolon-but~");
+    expect(abbreviateTarget("nocolon-but-very-long-name")).toBe("nocolon-but…");
+  });
+
+  it("never cuts the window and pane, which would name another place", () => {
+    expect(abbreviateTarget("ccmux:1.10", 9)).toBe("ccm…:1.10");
+    expect(abbreviateTarget("ccmux:1.10", 6)).toBe("…:1.10");
+    expect(abbreviateTarget("ccmux:1.10", 5)).toBe(":1.10");
+    expect(abbreviateTarget("ccmux:1.10", 4)).toBe("…");
+    expect(abbreviateTarget("ccmux:1.10", 0)).toBe("");
+    expect(abbreviateTarget("1.10", 4)).toBe("1.10");
+    expect(abbreviateTarget("1.10", 3)).toBe("…");
   });
 
   it("cuts an emoji session name on a cluster, never mid-pair", () => {
     // The code-unit slice landed between the two surrogates of the fourth
     // 📚 and drew a replacement glyph in the pane cell.
     const out = abbreviateTarget("📚📚📚📚📚📚:1.0");
-    expect(out).toBe("📚📚📚~:1.0");
+    expect(out).toBe("📚📚📚…:1.0");
     expect(hasLoneSurrogate(out)).toBe(false);
     expect(displayWidth(out)).toBeLessThanOrEqual(12);
   });
@@ -1342,7 +1366,7 @@ describe("abbreviateTarget", () => {
     // 6 characters of session name draw 12 columns, so the untouched target
     // drew 16 into a 12-column cell.
     const out = abbreviateTarget("プロジェクト:1.0");
-    expect(out).toBe("プロジ~:1.0");
+    expect(out).toBe("プロジ…:1.0");
     expect(displayWidth(out)).toBeLessThanOrEqual(12);
   });
 
@@ -1371,8 +1395,9 @@ describe("alignText", () => {
     expect(alignText("hello", 5, "right")).toBe("hello");
   });
 
-  it("passes through when text exceeds width", () => {
-    expect(alignText("too long", 5, "right")).toBe("too long");
+  it("ends a cut with an ellipsis on either side", () => {
+    expect(alignText("toolong", 3, "right")).toBe("to…");
+    expect(alignText("toolong", 3, "left")).toBe("to…");
   });
 
   it("handles empty string", () => {

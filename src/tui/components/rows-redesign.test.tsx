@@ -174,7 +174,9 @@ describe("rows redesign", () => {
       );
       await setup.renderOnce();
       const lines = setup.captureCharFrame().split("\n");
-      const band = lines.findIndex((line) => line.includes("needs attention (1)"));
+      const band = lines.findIndex((line) =>
+        line.includes("needs attention (1)"),
+      );
       const rest = lines.findIndex((line) => line.includes("sessions (2)"));
       expect(band).toBeGreaterThanOrEqual(0);
       expect(rest).toBeGreaterThan(band);
@@ -275,9 +277,7 @@ describe("rows redesign", () => {
     expect(identity!.fg.toInts()).not.toEqual(
       RGBA.fromHex(theme.subtext).toInts(),
     );
-    const agent = frame.lines[0].spans.find((span) =>
-      span.text.includes("Claude"),
-    );
+    const agent = frame.lines[0].spans.find((span) => span.text.includes("cc"));
     expect(agent!.fg.toInts()).toEqual(RGBA.fromHex(theme.peach).toInts());
   });
 
@@ -464,8 +464,8 @@ describe("rows redesign", () => {
       for (const icon of ["✓", "✗", "⊘", "◇"]) expect(frame).toContain(icon);
       if (width > 30) {
         expect(frame).toContain("done");
-        expect(frame).toContain("failed");
-        expect(frame).toContain("cancel");
+        expect(frame).toContain("fail");
+        expect(frame).toContain("canc");
       }
       const spans = setup.captureSpans().lines.flatMap((line) => line.spans);
       expect(
