@@ -457,7 +457,9 @@ export const SessionList: Component<SessionListProps> = (props) => {
     const items = props.items;
     const index = props.selectedIndex;
     const sync = props.scrollSync ?? null;
-    const currentLayout = layout();
+    // Not `layout()`: another row's update can resize its columns, and that
+    // must not pull a list the user scrolled back to the selected row.
+    const currentLayout = widthSized();
     const currentBlockKey = blockActive()
       ? `${props.promptLines ?? 0}:${promptBlockWidth(effectiveWidth())}`
       : "off";

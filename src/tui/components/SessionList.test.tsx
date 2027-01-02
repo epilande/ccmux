@@ -1248,6 +1248,59 @@ describe("SessionList user scroll", () => {
     });
   });
 
+  it("leaves the offset alone when another row's tool call resizes the sidebar's columns", async () => {
+    const sidebarRows = (waiting: boolean) =>
+      Array.from({ length: 30 }, (_, i) =>
+        makeSessionItem(`s${i}`, "g", {
+          project: `row-${i}`,
+          cwd: `/code/row-${i}`,
+          agentType: "opencode",
+          tmuxTarget: `dev:1.${i}`,
+          ...(waiting && i === 20
+            ? {
+                status: "waiting" as const,
+                attentionType: "permission" as const,
+                pendingTool: "Command",
+              }
+            : {}),
+        }),
+      );
+    const [items, setItems] = createSignal(sidebarRows(false));
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick: () => 0 }}>
+          <SessionList
+            items={items()}
+            selectedIndex={0}
+            sidebar
+            previewWidth={0}
+            columns={{
+              row1: {
+                left: ["status:short", "project"],
+                right: ["agent", "pane"],
+              },
+            }}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 28, height: 12 },
+    );
+    await frames();
+    const [box] = findScrollBoxes(setup.renderer);
+    const mouse = createMockMouse(setup.renderer);
+    for (let i = 0; i < 6; i++) await mouse.scroll(5, 5, "down");
+    await frames();
+    const before = box!.scrollTop;
+    const drawn = setup.captureCharFrame();
+    expect(before).toBeGreaterThan(2);
+
+    setItems(sidebarRows(true));
+    await frames();
+    // The columns did resize, which is what used to scroll the list.
+    expect(setup.captureCharFrame()).not.toBe(drawn);
+    expect(box!.scrollTop).toBe(before);
+  });
+
   describe("when a resort moves the selected row", () => {
     const rowIsVisible = () => /row-0\b/.test(setup.captureCharFrame());
 
