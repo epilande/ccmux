@@ -78,6 +78,14 @@ export function menuHint(highlighted: boolean): string {
   return highlighted ? theme.text : quietOn(raised());
 }
 
+/** A label in the same places, given the token it was written with: quiet
+ *  text follows {@link menuHint}, every other color is returned as is. */
+export function menuText(color: string, highlighted: boolean): string {
+  return color === theme.overlay || color === theme.subtext
+    ? menuHint(highlighted)
+    : color;
+}
+
 /**
  * The text group rename draws, each with the background it sits on. A test
  * holds every role to AA in each built-in theme.

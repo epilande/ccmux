@@ -159,7 +159,7 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
             onSubmit={props.onSubmit}
             focused
             placeholder="Type a command…"
-            placeholderColor={theme.overlay}
+            placeholderColor={menuHint(false)}
             textColor={theme.text}
             focusedTextColor={theme.text}
             cursorColor={theme.blue}
@@ -175,7 +175,7 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
           when={props.matches.length > 0}
           fallback={
             <box height={1}>
-              <Text fg={theme.subtext}>No matching commands</Text>
+              <Text fg={menuHint(false)}>No matching commands</Text>
             </box>
           }
         >

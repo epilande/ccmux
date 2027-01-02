@@ -2024,7 +2024,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
       <Text wrapMode="none" flexShrink={0}>
         <span style={{ fg: theme.border }}>{"─ "}</span>
         <span
-          style={{ fg: theme.subtext }}
+          style={{ fg: rowText(theme.subtext) }}
         >{`removable (${label.count}) `}</span>
       </Text>
       <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
@@ -2086,7 +2086,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           paddingRight={props.embedded && !previewShown() ? 1 : 0}
         >
           <Show when={phase() === "loading"}>
-            <Text fg={theme.overlay}>Reading worktrees…</Text>
+            <Text fg={rowText(theme.overlay)}>Reading worktrees…</Text>
           </Show>
           {/* The cause is the footer's note, which at 40 columns leaves no
               room there for the filter; the strip has none either. A row
@@ -2163,7 +2163,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                       <For each={logSteps(result()?.outcomes[i()])}>
                         {(step) => (
                           <box paddingLeft={RESULT_INDENT} flexShrink={0}>
-                            <Text fg={step.ok ? theme.overlay : theme.yellow}>
+                            <Text fg={step.ok ? rowText(theme.overlay) : theme.yellow}>
                               {step.ok ? "✓" : "!"} {step.step}: {step.detail}
                             </Text>
                           </box>

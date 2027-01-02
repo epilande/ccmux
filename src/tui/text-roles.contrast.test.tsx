@@ -198,4 +198,28 @@ describe.each(BUILTIN_THEME_NAMES)("contrast in %s", (name) => {
     expectReadable(off, "arrow");
     expectNotDimmer(on, off, "arrow");
   });
+
+  // `agentColorFor` gives a custom agent `overlay`.
+  it("keeps a custom agent's name readable in a dropdown", async () => {
+    applyTheme(name);
+    const trigger = (value: string, focused: boolean) => (
+      <DropdownTrigger
+        value={value}
+        color={theme.overlay}
+        focused={focused}
+        maxWidth={9}
+        onOpen={() => {}}
+      />
+    );
+    await render(() => (
+      <box flexDirection="column" width={20}>
+        {trigger("mine", true)}
+        {trigger("yours", false)}
+      </box>
+    ));
+    const on = spanOn("mine", "mine");
+    const off = spanOn("yours", "yours");
+    expectReadable(off, "agent name");
+    expectNotDimmer(on, off, "agent name");
+  });
 });
