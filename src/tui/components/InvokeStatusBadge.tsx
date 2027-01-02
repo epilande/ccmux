@@ -5,6 +5,7 @@ import type { InvocationStatus } from "../../types";
 import { getInvokeTerminalIcon } from "../../lib/icons";
 import { useStatusIcon } from "../utils/useStatusIcon";
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import { Text } from "./Text";
 
 /** Lifecycle state of a client-synthesized subprocess invoke row. Alias of
@@ -16,6 +17,7 @@ interface InvokeStatusBadgeProps {
   iconStyle?: IconStyle;
   mode?: StatusMode;
   dimmed?: boolean;
+  selected?: boolean;
 }
 
 /** Badge color by invoke status. A function (not a module const) so it reads
@@ -70,7 +72,10 @@ export const InvokeStatusBadge: Component<InvokeStatusBadgeProps> = (props) => {
     return `${icon()} ${mode === "short" ? text.slice(0, 4) : text.padEnd(7)}`;
   };
   return (
-    <Text fg={props.dimmed ? theme.border : color()} wrapMode="none">
+    <Text
+      fg={props.dimmed ? theme.border : rowText(color(), props.selected)}
+      wrapMode="none"
+    >
       {label()}
     </Text>
   );

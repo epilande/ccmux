@@ -133,7 +133,7 @@ export interface AgentConfig {
   ambiguousPermissionMarker?: boolean;
 }
 
-export const BREAKPOINT_NAMES = ["xs", "sm", "md", "lg"] as const;
+export const BREAKPOINT_NAMES = ["xs", "sm", "md", "lg", "xl"] as const;
 type BreakpointName = (typeof BREAKPOINT_NAMES)[number];
 
 /** Simple value or responsive object with named breakpoint keys (mobile-first cascade) */
@@ -287,6 +287,7 @@ export const DEFAULT_BREAKPOINTS: Required<BreakpointConfig> = {
   sm: 60,
   md: 80,
   lg: 100,
+  xl: 120,
 };
 
 /**

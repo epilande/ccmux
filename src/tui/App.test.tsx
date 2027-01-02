@@ -11354,7 +11354,7 @@ describe("App worktrees panel (W)", () => {
         .captureSpans()
         .lines[0]!.spans.find((span) => span.text.startsWith(label));
       return (
-        tab?.fg.toInts().join() === RGBA.fromHex(theme.blue).toInts().join() &&
+        tab?.fg.toInts().join() === RGBA.fromHex(theme.text).toInts().join() &&
         (tab!.attributes & TextAttributes.BOLD) !== 0
       );
     };

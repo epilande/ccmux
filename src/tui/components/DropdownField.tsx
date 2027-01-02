@@ -3,6 +3,7 @@ import { createMemo, For } from "solid-js";
 import { MouseButton } from "@opentui/core";
 import { displayWidth, truncateText } from "../utils/format";
 import { theme } from "../theme";
+import { menuHighlight, menuHint, menuText } from "../text-roles";
 import { Text } from "./Text";
 
 /**
@@ -68,17 +69,17 @@ export const DropdownTrigger: Component<DropdownTriggerProps> = (props) => (
     flexGrow={1}
     paddingLeft={1}
     paddingRight={1}
-    backgroundColor={props.focused ? theme.border : theme.surface}
+    backgroundColor={props.focused ? menuHighlight() : theme.surface}
     onMouseDown={(event) => {
       if (event.button === MouseButton.LEFT) props.onOpen();
     }}
   >
-    <Text fg={props.color ?? theme.text}>
+    <Text fg={menuText(props.color ?? theme.text, props.focused)}>
       {truncateText(props.value, Math.max(1, props.maxWidth))}
     </Text>
     <box flexGrow={1} />
     <box width={1}>
-      <Text fg={theme.overlay}>▾</Text>
+      <Text fg={menuHint(!!props.focused)}>▾</Text>
     </box>
   </box>
 );
@@ -163,7 +164,7 @@ export const DropdownOverlay: Component<DropdownOverlayProps> = (props) => {
               flexShrink={0}
               paddingLeft={1}
               backgroundColor={
-                index() === props.highlight ? theme.border : theme.surface
+                index() === props.highlight ? menuHighlight() : theme.surface
               }
               onMouseDown={(event) => {
                 if (event.button !== MouseButton.LEFT) return;
@@ -177,11 +178,16 @@ export const DropdownOverlay: Component<DropdownOverlayProps> = (props) => {
               </box>
               {/* Only the first nine get a number key. */}
               <box width={2}>
-                <Text fg={theme.overlay}>
+                <Text fg={menuHint(index() === props.highlight)}>
                   {index() < 9 ? `${index() + 1}` : ""}
                 </Text>
               </box>
-              <Text fg={option.color ?? theme.text}>
+              <Text
+                fg={menuText(
+                  option.color ?? theme.text,
+                  index() === props.highlight,
+                )}
+              >
                 {truncateText(
                   option.label,
                   Math.max(1, width() - OPTION_CHROME),

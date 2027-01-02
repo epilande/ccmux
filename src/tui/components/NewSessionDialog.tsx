@@ -22,6 +22,7 @@ import {
 import { agentColorFor } from "./SessionItem";
 import { DropdownOverlay, DropdownTrigger } from "./DropdownField";
 import { theme } from "../theme";
+import { menuHighlight } from "../text-roles";
 import { Text } from "./Text";
 
 /** Width of the label gutter: focus marker (1) + "Placement" (9, the
@@ -980,7 +981,7 @@ export const NewSessionDialog: Component<NewSessionDialogProps> = (props) => {
               paddingLeft={1}
               paddingRight={1}
               backgroundColor={
-                props.draft.field === "prompt" ? theme.border : theme.surface
+                props.draft.field === "prompt" ? menuHighlight() : theme.surface
               }
             >
               <input
@@ -1054,7 +1055,7 @@ export const NewSessionDialog: Component<NewSessionDialogProps> = (props) => {
               paddingRight={1}
               backgroundColor={
                 props.draft.field === "worktreeName"
-                  ? theme.border
+                  ? menuHighlight()
                   : theme.surface
               }
             >

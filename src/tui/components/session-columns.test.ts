@@ -255,13 +255,30 @@ describe("resolveColumns defaults", () => {
     ).toBe("full");
   });
 
-  it("project mode shifts to full at md", () => {
-    expect(
-      resolveColumns(60).row1.left.find((e) => e.field === "project")?.mode,
-    ).toBe("dirname");
-    expect(
-      resolveColumns(100).row1.left.find((e) => e.field === "project")?.mode,
-    ).toBe("full");
+  it("holds optional cells back until they cost the branch nothing", () => {
+    const at = (width: number) => {
+      const { left, right } = resolveColumns(width).row1;
+      const mode = (field: string) =>
+        [...left, ...right].find((e) => e.field === field)?.mode;
+      return {
+        status: mode("status"),
+        agent: mode("agent"),
+        project: mode("project"),
+        version: right.some((e) => e.field === "version"),
+      };
+    };
+    const compact = {
+      status: "short",
+      agent: "short",
+      project: "dirname",
+      version: false,
+    };
+    const named = { ...compact, status: "full", agent: "full" };
+    expect(at(80)).toEqual(compact);
+    expect(at(99)).toEqual(compact);
+    expect(at(100)).toEqual(named);
+    expect(at(119)).toEqual(named);
+    expect(at(120)).toEqual({ ...named, project: "full", version: true });
   });
 
   it("user override replaces row 1 right at all widths", () => {
@@ -289,8 +306,8 @@ describe("resolveColumns defaults", () => {
   });
 
   it("custom breakpoints shift thresholds", () => {
-    // Move md down to 60 so a width=60 viewport gets md-tier defaults
-    const cols = resolveColumns(60, undefined, { md: 60 });
+    // Move lg down to 60 so a width=60 viewport gets lg-tier defaults
+    const cols = resolveColumns(60, undefined, { lg: 60 });
     expect(cols.row1.left.find((e) => e.field === "status")?.mode).toBe("full");
   });
 });

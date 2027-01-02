@@ -10,6 +10,7 @@ import type { IconStyle } from "../../lib/icons";
 import type { StatusMode } from "../../lib/preferences";
 import { useStatusIcon } from "../utils/useStatusIcon";
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import { Text } from "./Text";
 
 interface StatusBadgeProps {
@@ -20,6 +21,8 @@ interface StatusBadgeProps {
   iconStyle?: IconStyle;
   mode?: StatusMode;
   dimmed?: boolean;
+  /** On the highlighted row, where idle's dim color would not read. */
+  selected?: boolean;
 }
 
 export function getStatusColor(
@@ -87,7 +90,10 @@ export const StatusBadge: Component<StatusBadgeProps> = (props) => {
   };
 
   return (
-    <Text fg={props.dimmed ? theme.border : color()} wrapMode="none">
+    <Text
+      fg={props.dimmed ? theme.border : rowText(color(), props.selected)}
+      wrapMode="none"
+    >
       {label()}
     </Text>
   );

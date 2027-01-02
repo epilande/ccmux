@@ -10,6 +10,7 @@ import { MouseButton, type MouseEvent } from "@opentui/core";
 import { displayWidth, truncateText } from "../utils/format";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import { Text } from "./Text";
 
 /** Something a header shows after its count and never drops (see
@@ -93,7 +94,8 @@ function staticDots(
 
 export const GroupHeader: Component<GroupHeaderProps> = (props) => {
   const dims = useSharedTerminalDimensions();
-  const c = (color: string) => (props.dimmed ? theme.border : color);
+  const c = (color: string) =>
+    props.dimmed ? theme.border : rowText(color, props.selected);
   const bgColor = () =>
     props.selected && !props.dimmed ? theme.surface : undefined;
   const indicator = () => (props.collapsed ? "▸" : "▾");

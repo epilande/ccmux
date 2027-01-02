@@ -10,7 +10,6 @@ const ROLES = Object.entries(TEXT_ROLES);
 /** The roles that are secondary text: dimmed wherever the theme allows. */
 const QUIET = [
   "groupMarker",
-  "groupMarkerSelected",
   "groupSources",
   "renameTitle",
   "renameHint",

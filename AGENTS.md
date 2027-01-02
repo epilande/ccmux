@@ -189,7 +189,7 @@ ccmux-owned markers: `~/.config/ccmux/session-pids/<agent_type>-<session_id>.jso
 
 ### Column Configuration
 
-TUI columns are configurable via `columns` and `breakpoints` in `~/.config/ccmux/ccmux.json`. Each column accepts a simple value or a responsive object with named breakpoint keys (`xs`, `sm`, `md`, `lg`, per `BREAKPOINT_NAMES`) using mobile-first cascade. The default `row1.right` layout keys off `xs`.
+TUI columns are configurable via `columns` and `breakpoints` in `~/.config/ccmux/ccmux.json`. Each column accepts a simple value or a responsive object with named breakpoint keys (`xs`, `sm`, `md`, `lg`, `xl`, per `BREAKPOINT_NAMES`) using mobile-first cascade. The default `row1.right` layout keys off `xs`.
 
 - **Types**: `src/lib/preferences.ts` -- `Responsive<T>`, `ColumnsConfig`, `BreakpointConfig`
 - **Resolution**: `src/tui/components/session-columns.ts` -- `resolveColumns()` merges user overrides with responsive defaults

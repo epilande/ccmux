@@ -273,12 +273,12 @@ export function fitStrip(input: {
  * set it apart from. The first tab starts flush at column 0 with no rule
  * before it.
  *
- * The active view is marked by its label alone, the lazygit way: its name
- * and count are bold and in the accent color (`theme.blue`), where the
- * others are plain subtext. The rules between tabs are all the same
- * `theme.border` `──`, so switching views changes colors and weight but
- * never a column. The count rides after the name (`(2)`, or `(2/8)` while
- * the repo filter, `f` or a search hides rows).
+ * The active view is marked by its label alone: its name and count are bold
+ * `theme.text`, where the others are plain subtext. Not an accent, because in
+ * most built-in themes `theme.blue` contrasts less than subtext does. The
+ * rules between tabs are all the same `theme.border` `──`, so switching views
+ * changes colors and weight but never a column. The count rides after the name
+ * (`(2)`, or `(2/8)` while the repo filter, `f` or a search hides rows).
  *
  * The right end is empty while every repo is showing. Narrowed, it ends on
  * `scope: <repo>` at the last column; the prefix is there because bare at
@@ -425,10 +425,10 @@ export const ViewStrip: Component<
               <Show when={view !== VIEWS[0]}>
                 <Text fg={theme.border}>{fit().stub}</Text>
               </Show>
-              {/* The label, count included, is one run: accent and bold while
+              {/* The label, count included, is one run: bold text while
                 active, subtext otherwise. Neither changes its width, so
                 switching views never moves the strip. */}
-              <Text fg={view === props.view ? theme.blue : theme.subtext}>
+              <Text fg={view === props.view ? theme.text : theme.subtext}>
                 <Show when={view === props.view} fallback={tabLabel(view)}>
                   <b>{tabLabel(view)}</b>
                 </Show>

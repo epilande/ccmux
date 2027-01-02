@@ -19,6 +19,7 @@ import {
 import type { EnrichedSession, BranchPR } from "../../types";
 import type { ColumnHeaderMode } from "../../lib/preferences";
 import { DEFAULT_COLUMN_HEADER } from "../../lib/preferences";
+import { getAgentDisplayName } from "../../lib/agents";
 import { statusIconWidth, type IconStyle } from "../../lib/icons";
 import { displayWidth, sliceToWidth, truncateText } from "../utils/format";
 import { stripTerminalNoise } from "../../lib/strip-ansi";
@@ -101,6 +102,7 @@ export function resolveResponsive<T>(
     sm?: T;
     md?: T;
     lg?: T;
+    xl?: T;
   };
   let result: T = obj.default !== undefined ? obj.default : implicitDefault;
   for (const bp of BREAKPOINT_NAMES) {
@@ -170,19 +172,25 @@ function resolveRow(
   };
 }
 
-/** Default picker layout — grows with terminal width. */
+/**
+ * Default picker layout — grows with terminal width. Cells that only spell out
+ * or repeat what the row already says give way to the branch and the summary:
+ * the status word and agent name are full from `lg`, the version and the
+ * project's parent path show from `xl`.
+ */
 const DEFAULT_COLUMNS: ColumnsConfig = {
   row1: {
     left: [
       "index",
-      { field: "status", mode: { default: "icon", sm: "short", md: "full" } },
-      { field: "project", mode: { default: "dirname", md: "full" } },
+      { field: "status", mode: { default: "icon", sm: "short", lg: "full" } },
+      { field: "project", mode: { default: "dirname", xl: "full" } },
     ],
     right: {
       default: ["pane"],
       xs: [{ field: "agent", mode: "short" }, "pane"],
       sm: [{ field: "agent", mode: "short" }, "pane", "time"],
-      md: [{ field: "agent", mode: "full" }, "version", "pane", "time"],
+      lg: [{ field: "agent", mode: "full" }, "pane", "time"],
+      xl: [{ field: "agent", mode: "full" }, "version", "pane", "time"],
     },
   },
   // Row 2 renders only when some field has data (see `rowHasContent`), so
@@ -1158,7 +1166,7 @@ export function entryRightWidth(
     case "version":
       return 10;
     case "pane":
-      return 12;
+      return PANE_WIDTH;
     case "window":
       return 3;
     case "time":
@@ -1168,6 +1176,212 @@ export function entryRightWidth(
     default:
       return 0; // text fields right-align with intrinsic width
   }
+}
+
+/**
+ * Width to indent row 2 left so its content aligns under row 1's project column.
+ * Sums fixed widths of row 1 left entries that come before "project", plus
+ * inter-entry gaps. If row 1 has no project entry, return 0 (no auto-indent).
+ */
+export function row2LeadingIndent(
+  row1Left: ResolvedEntry[],
+  iconStyle: IconStyle | undefined,
+): number {
+  const projectIdx = row1Left.findIndex((e) => e.field === "project");
+  if (projectIdx <= 0) return 0;
+  const preProject = row1Left.slice(0, projectIdx);
+  const sumWidths = preProject.reduce(
+    (acc, e) => acc + entryRightWidth(e, iconStyle),
+    0,
+  );
+  return sumWidths + (preProject.length - 1);
+}
+
+/** Columns a row's width loses before any cell: the item's own padding on
+ *  each side, and the list's scrollbar, which the terminal width hides. */
+export const ROW_INSET = 3;
+
+/** The `pane` cell's width when the row has room for it. */
+const PANE_WIDTH = 12;
+
+/**
+ * Columns left on a row for its project, free-width and flexible text, after
+ * the fixed cells, the trailing labels, row 2's indent and every gap. Negative
+ * when the fixed cells alone overflow.
+ */
+export function rowRoom(
+  cols: ResolvedColumns,
+  rowIndex: 1 | 2,
+  session: EnrichedSession,
+  width: number,
+  sidebar: boolean,
+  iconStyle?: IconStyle,
+): number {
+  const row = rowIndex === 1 ? cols.row1 : cols.row2;
+  let room = width - ROW_INSET;
+  for (const entry of [...row.left, ...row.right]) {
+    if (entry.field === "project" || isFreeText(entry.field)) continue;
+    const cell =
+      entry.field === "pr" && entry.width === undefined
+        ? displayWidth(prLabel(session, entry.mode))
+        : entryRightWidth(entry, iconStyle);
+    // Row 1 draws an empty cell, so its gap still counts; row 2 drops it.
+    if (cell > 0 || rowIndex === 1) room -= cell + 1;
+  }
+  if (rowIndex === 1) {
+    const labels = trailingLabelsWidth(session, sidebar);
+    return labels > 0 ? room - labels - 1 : room;
+  }
+  const indent = row2LeadingIndent(cols.row1.left, iconStyle);
+  return indent > 0 ? room - indent - 1 : room;
+}
+
+/** Cells with no fixed width: what the row's room is split between. */
+function isFreeText(field: ColumnField): boolean {
+  return isFlexTextField(field) || field === "cwd" || field === "branch";
+}
+
+/**
+ * Narrow the `agent` and `pane` cells when the fixed cells overflow a row, so
+ * a target is shortened to what is drawn rather than clipped by the edge: a
+ * clipped `ccmux:1.5` reads as `ccmux:1`, a different place. The blank columns
+ * go first, then the agent's name for its short code, and only then part of
+ * the target.
+ *
+ * `sessions` are the rows that share the columns. They all get the widths the
+ * tightest of them needs, so the cells line up. Returns `cols` itself when
+ * nothing overflows, which is always the case for a layout already sized.
+ */
+export function sizePaneCells(
+  cols: ResolvedColumns,
+  sessions: EnrichedSession[],
+  width: number,
+  sidebar: boolean,
+  iconStyle?: IconStyle,
+): ResolvedColumns {
+  const widest = (text: (s: EnrichedSession) => string) =>
+    Math.max(0, ...sessions.map((s) => displayWidth(text(s))));
+  const fit = (row: ResolvedRow, rowIndex: 1 | 2): ResolvedRow => {
+    const cells = [...row.left, ...row.right];
+    const pane = cells.find((e) => e.field === "pane");
+    if (!pane || sessions.length === 0) return row;
+    // Each text cell after the first takes a gap `rowRoom` doesn't count.
+    const textCells = cells.filter(
+      (e) => e.field === "project" || isFreeText(e.field),
+    ).length;
+    const over =
+      Math.max(0, textCells - 1) -
+      Math.min(
+        ...sessions.map((s) =>
+          rowRoom(cols, rowIndex, s, width, sidebar, iconStyle),
+        ),
+      );
+    if (over <= 0) return row;
+    const paneWidth = entryRightWidth(pane);
+    const agent = cells.find((e) => e.field === "agent" && e.mode !== "short");
+    const agentWidth = agent ? entryRightWidth(agent) : 0;
+    const agentBlank = Math.max(
+      0,
+      agentWidth - widest((s) => getAgentDisplayName(s.agentType)),
+    );
+    const paneBlank = Math.max(
+      0,
+      paneWidth - widest((s) => s.tmuxTarget ?? ""),
+    );
+    let sizedAgent = agent;
+    let freed = 0;
+    if (agent && over > agentBlank + paneBlank) {
+      sizedAgent = { field: "agent", mode: "short" };
+      freed = agentWidth - entryRightWidth(sizedAgent);
+    } else if (agent && agentBlank > 0) {
+      freed = Math.min(agentBlank, over);
+      sizedAgent = { ...agent, width: agentWidth - freed };
+    }
+    const sizedPane = {
+      ...pane,
+      width: Math.max(0, paneWidth - Math.max(0, over - freed)),
+    };
+    const size = (e: ResolvedEntry) =>
+      e === pane ? sizedPane : e === agent ? sizedAgent! : e;
+    return { left: row.left.map(size), right: row.right.map(size) };
+  };
+  const row1 = fit(cols.row1, 1);
+  const row2 = fit(cols.row2, 2);
+  return row1 === cols.row1 && row2 === cols.row2 ? cols : { row1, row2 };
+}
+
+/** Whether two layouts draw the same cells at the same widths. */
+export function sameColumns(a: ResolvedColumns, b: ResolvedColumns): boolean {
+  const same = (x: ResolvedEntry[], y: ResolvedEntry[]) =>
+    x === y ||
+    (x.length === y.length &&
+      x.every(
+        (e, i) =>
+          e.field === y[i]!.field &&
+          e.mode === y[i]!.mode &&
+          e.width === y[i]!.width,
+      ));
+  return (
+    a === b ||
+    (same(a.row1.left, b.row1.left) &&
+      same(a.row1.right, b.row1.right) &&
+      same(a.row2.left, b.row2.left) &&
+      same(a.row2.right, b.row2.right))
+  );
+}
+
+/**
+ * Abbreviate a `session:window.pane` target to `maxLen` COLUMNS, keeping the
+ * `:window.pane` suffix whole and shortening the session name with `…`, then
+ * dropping it. A suffix is never cut: `:1.10` short of a column would name a
+ * different pane, so a cell too narrow for it draws a bare `…`.
+ *
+ * The budget and every cut are column-true (a tmux session name is free-form
+ * user text, so it can hold emoji or CJK): a code-unit slice through an emoji
+ * left a lone surrogate in the cell, and a CJK session name drew past the
+ * fixed box it shares with the right-aligned metadata.
+ */
+export function abbreviateTarget(
+  target: string,
+  maxLen: number = PANE_WIDTH,
+): string {
+  if (displayWidth(target) <= maxLen) return target;
+  const suffix = targetSuffix(target);
+  const room = maxLen - displayWidth(suffix) - 1;
+  if (!suffix) return truncateText(target, maxLen);
+  if (room >= 0)
+    return sliceToWidth(target.slice(0, -suffix.length), room) + "…" + suffix;
+  return displayWidth(suffix) <= maxLen ? suffix : truncateText("…", maxLen);
+}
+
+/** A target's `:window.pane`, or "" when it names no window. A group that
+ *  shares one tmux session strips its name, leaving a bare `window.pane`. */
+function targetSuffix(target: string): string {
+  if (/^\d+\.\d+$/.test(target)) return target;
+  const colon = target.lastIndexOf(":");
+  return colon === -1 ? "" : target.slice(colon);
+}
+
+/**
+ * Whether a row laid out as `cols` (already through {@link sizePaneCells})
+ * shows its whole target, so the band's extra target line would only repeat
+ * it. A shortened one doesn't count: `my-…:1.5` could be either of two
+ * sessions.
+ */
+export function drawsPaneTarget(
+  cols: ResolvedColumns,
+  session: EnrichedSession,
+): boolean {
+  const target = session.tmuxTarget;
+  if (!target) return false;
+  return [
+    ...cols.row1.left,
+    ...cols.row1.right,
+    ...cols.row2.left,
+    ...cols.row2.right,
+  ].some(
+    (e) => e.field === "pane" && displayWidth(target) <= entryRightWidth(e),
+  );
 }
 
 export type { StatusMode };
@@ -1275,7 +1489,11 @@ export function columnHeaderCells(
       left.push({ field: entry.field, text: labelFor(entry, width), width });
       continue;
     }
-    left.push({ field: entry.field, text: COLUMN_LABELS[entry.field], width: 0 });
+    left.push({
+      field: entry.field,
+      text: COLUMN_LABELS[entry.field],
+      width: 0,
+    });
     break;
   }
   const right: HeaderCell[] = [];
