@@ -1336,16 +1336,16 @@ describe("abbreviateTarget", () => {
 
   it("leaves the ASCII shapes exactly as they were", () => {
     expect(abbreviateTarget("dev:1.0")).toBe("dev:1.0");
-    expect(abbreviateTarget("FlashJump:3.4")).toBe("FlashJu~:3.4");
+    expect(abbreviateTarget("FlashJump:3.4")).toBe("FlashJu…:3.4");
     expect(abbreviateTarget("some-really-long-session:12.34")).toBe(
-      "some-~:12.34",
+      "some-…:12.34",
     );
-    expect(abbreviateTarget("nocolon-but-very-long-name")).toBe("nocolon-but~");
+    expect(abbreviateTarget("nocolon-but-very-long-name")).toBe("nocolon-but…");
   });
 
   it("never cuts the window and pane, which would name another place", () => {
-    expect(abbreviateTarget("ccmux:1.10", 9)).toBe("ccm~:1.10");
-    expect(abbreviateTarget("ccmux:1.10", 6)).toBe(":1.10");
+    expect(abbreviateTarget("ccmux:1.10", 9)).toBe("ccm…:1.10");
+    expect(abbreviateTarget("ccmux:1.10", 6)).toBe("…:1.10");
     expect(abbreviateTarget("ccmux:1.10", 5)).toBe(":1.10");
     expect(abbreviateTarget("ccmux:1.10", 4)).toBe("…");
     expect(abbreviateTarget("ccmux:1.10", 0)).toBe("");
@@ -1357,7 +1357,7 @@ describe("abbreviateTarget", () => {
     // The code-unit slice landed between the two surrogates of the fourth
     // 📚 and drew a replacement glyph in the pane cell.
     const out = abbreviateTarget("📚📚📚📚📚📚:1.0");
-    expect(out).toBe("📚📚📚~:1.0");
+    expect(out).toBe("📚📚📚…:1.0");
     expect(hasLoneSurrogate(out)).toBe(false);
     expect(displayWidth(out)).toBeLessThanOrEqual(12);
   });
@@ -1366,7 +1366,7 @@ describe("abbreviateTarget", () => {
     // 6 characters of session name draw 12 columns, so the untouched target
     // drew 16 into a 12-column cell.
     const out = abbreviateTarget("プロジェクト:1.0");
-    expect(out).toBe("プロジ~:1.0");
+    expect(out).toBe("プロジ…:1.0");
     expect(displayWidth(out)).toBeLessThanOrEqual(12);
   });
 

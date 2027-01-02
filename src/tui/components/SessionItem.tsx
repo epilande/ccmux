@@ -976,13 +976,16 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     );
   });
 
-  // A tight row gets new entries on every session update, and `<For>` would
-  // remount its cells for them, so equal layouts keep the old ones.
+  // The sidebar's list already sized these for all its rows. A picker row is
+  // sized on its own, since its labels (the tool, subagents) vary too much to
+  // charge every row for the longest. A tight one gets new entries on every
+  // session update, and `<For>` would remount its cells for them, so equal
+  // layouts keep the old ones.
   const columns = createMemo(
     () =>
       sizePaneCells(
         baseColumns(),
-        props.session,
+        [props.session],
         effectiveWidth(),
         !!props.sidebar,
         props.iconStyle,

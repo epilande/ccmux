@@ -48,6 +48,7 @@ import {
   sizePrColumn,
   windowColumnWidth,
   sizeWindowColumn,
+  sameColumns,
   sizePaneCells,
   drawsPaneTarget,
   hasHeaderLabels,
@@ -232,8 +233,9 @@ export const SessionList: Component<SessionListProps> = (props) => {
     );
   });
 
-  function enriched(item: Extract<FlatItem, { type: "session" }>) {
-    const session = item.filteredSession.session;
+  const enriched = (item: Extract<FlatItem, { type: "session" }>) =>
+    enrichedSession(item.filteredSession.session);
+  function enrichedSession(session: EnrichedSession) {
     if (!props.repoFacts) return session;
     return {
       ...session,
@@ -292,12 +294,45 @@ export const SessionList: Component<SessionListProps> = (props) => {
     );
   });
 
-  const layout = createMemo(() => {
+  const widthSized = createMemo(() => {
     const sized = props.sidebar
       ? displayed()
       : sizePrColumn(displayed(), prWidth());
     return sizeWindowColumn(sized, windowWidth());
   });
+
+  /**
+   * The list's layout. On a tight sidebar its `agent` and `pane` columns take
+   * one width for every row (see `sizePaneCells`), collapsed members included
+   * for the reason `windowWidth` gives. Equal layouts keep the old object, so
+   * an update that changes no width remounts no cell.
+   */
+  const layout = createMemo(
+    () => {
+      const cols = widthSized();
+      const cells = [cols.row1, cols.row2].flatMap((r) => [
+        ...r.left,
+        ...r.right,
+      ]);
+      if (!props.sidebar || !cells.some((e) => e.field === "pane")) return cols;
+      const sessions = props.items.flatMap((item) =>
+        item.type === "session"
+          ? [enriched(item)]
+          : item.type === "header"
+            ? item.members.map((fs) => enrichedSession(fs.session))
+            : [],
+      );
+      return sizePaneCells(
+        cols,
+        sessions,
+        effectiveWidth(),
+        true,
+        props.iconStyle,
+      );
+    },
+    undefined,
+    { equals: (a, b) => !!a && !!b && sameColumns(a, b) },
+  );
 
   /**
    * The layout for a row whose block is drawn and whose agent DID write a
@@ -376,10 +411,7 @@ export const SessionList: Component<SessionListProps> = (props) => {
       props.sidebar &&
       item.groupKey === NEEDS_YOU_GROUP_KEY &&
       session.tmuxTarget &&
-      !drawsPaneTarget(
-        sizePaneCells(layout, session, effectiveWidth(), true, props.iconStyle),
-        session,
-      );
+      !drawsPaneTarget(layout, session);
     return (
       1 +
       (rowHasContent(session, layout.row2) ? 1 : 0) +

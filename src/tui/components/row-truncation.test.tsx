@@ -22,6 +22,8 @@ interface Options {
   columns?: ColumnsConfig;
   overrides?: Parameters<typeof mockEnrichedSession>[0];
   groupBy?: Parameters<typeof buildFlatItems>[1];
+  /** More rows, each beside its own overrides. */
+  others?: Parameters<typeof mockEnrichedSession>[0][];
   /** Extra idle rows, enough of them to make the list scroll. */
   filler?: number;
 }
@@ -55,6 +57,7 @@ async function render(opts: Options): Promise<string[]> {
       tmuxTarget: "ccmux:1.5",
       ...opts.overrides,
     }),
+    ...(opts.others ?? []).map((o, i) => make(`other-${i}`, o)),
     ...Array.from({ length: opts.filler ?? 0 }, (_, i) =>
       make(`idle-${i}`, { summary: "Other", tmuxTarget: `ccmux:2.${i}` }),
     ),
@@ -205,8 +208,8 @@ describe("row truncation", () => {
           tmuxTarget: "ccmux:1.10",
         },
       });
-      const row = lines.find((l) => l.includes("Codex"))!;
-      expect(row, `${width} columns`).toMatch(/Codex *(…|1\.10)? *$/);
+      const row = lines.find((l) => l.includes("●"))!;
+      expect(row, `${width} columns`).toMatch(/(Codex|cx) *(…|1\.10)? *$/);
     }
   });
 
@@ -236,6 +239,54 @@ describe("row truncation", () => {
       overrides: { version: "20260101.1234.5" },
     });
     expect(lines.join("\n")).toContain("v20260101…");
+  });
+});
+
+describe("the sidebar's agent and pane columns", () => {
+  const others = [
+    { agentType: "claude", status: "idle", tmuxTarget: "ccmux:2.1" },
+    { agentType: "opencode", status: "working", tmuxTarget: "ccmux:2.3" },
+    { agentType: "codex", status: "idle", tmuxTarget: "ccmux:3.2" },
+  ] as const;
+  const draw = async (width: number) => {
+    const lines = await render({
+      width,
+      sidebar: true,
+      columns: EXTRA_FIELDS,
+      others: [...others],
+    });
+    const rows = ["1.5", "2.1", "2.3", "3.2"].map(
+      // The waiting row's full target line, when it has one, comes later.
+      (pane) => lines.find((l) => l.includes(`:${pane}`))!,
+    );
+    return { lines, rows };
+  };
+
+  it("keeps every window and pane number, on one right edge", async () => {
+    for (let width = 24; width <= 44; width++) {
+      const { lines, rows } = await draw(width);
+      const at = `${width} columns:\n${lines.join("\n")}`;
+      const ends = rows.map((row) => row.trimEnd().length);
+      expect(new Set(ends).size, at).toBe(1);
+      // One form for all: whole, or cut to the same name.
+      const names = rows.map((row) => row.match(/(\S*):\d\.\d/)![1]);
+      expect(new Set(names).size, at).toBe(1);
+      if (width >= 27) expect(names[0], at).toBe("ccmux");
+      else expect(names[0], at).toEndWith("…");
+    }
+  });
+
+  it("switches every agent to its code before cutting a pane", async () => {
+    for (const width of [24, 28, 30]) {
+      const { rows } = await draw(width);
+      const at = `${width} columns`;
+      const starts = rows.map((row) => row.search(/\b(cx|cc|oc)\b/));
+      expect(starts[0], at).toBeGreaterThan(0);
+      expect(new Set(starts).size, at).toBe(1);
+    }
+    // With room for the names, they stay.
+    const { rows } = await draw(36);
+    expect(rows[2]).toContain("OpenCode");
   });
 });
 
@@ -285,19 +336,19 @@ describe("the band's target line in the sidebar", () => {
       filler: 1,
     });
     const row = lines.findIndex((l) => l.includes("■"));
-    expect(lines[row]).toContain("~:1.5");
+    expect(lines[row]).toContain("…:1.5");
     expect(lines[row + 2]).toContain("my-long-api:1.5");
     expect(lines[row + 3]).toContain("notes (1)");
   });
 
   it("comes back when the rail has no room for the pane cell", async () => {
     const lines = await render({
-      width: 22,
+      width: 20,
       sidebar: true,
       columns: EXTRA_FIELDS,
     });
     const row = lines.findIndex((l) => l.includes("■"));
     expect(lines[row]).not.toContain(":1");
-    expect(lines[row + 2]).toContain("ccmux:1.5");
+    expect(lines[row + 2]).toContain("…:1.5");
   });
 });

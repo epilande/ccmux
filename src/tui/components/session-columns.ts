@@ -1242,43 +1242,67 @@ function isFreeText(field: ColumnField): boolean {
 }
 
 /**
- * Narrow a row's `pane` cell when its fixed cells overflow the row, so the
- * target is shortened to what is drawn rather than clipped by the edge: a
+ * Narrow the `agent` and `pane` cells when the fixed cells overflow a row, so
+ * a target is shortened to what is drawn rather than clipped by the edge: a
  * clipped `ccmux:1.5` reads as `ccmux:1`, a different place. The blank columns
- * of a shorter `agent` name go first. Returns `cols` itself when nothing
- * overflows.
+ * go first, then the agent's name for its short code, and only then part of
+ * the target.
+ *
+ * `sessions` are the rows that share the columns. They all get the widths the
+ * tightest of them needs, so the cells line up. Returns `cols` itself when
+ * nothing overflows, which is always the case for a layout already sized.
  */
 export function sizePaneCells(
   cols: ResolvedColumns,
-  session: EnrichedSession,
+  sessions: EnrichedSession[],
   width: number,
   sidebar: boolean,
   iconStyle?: IconStyle,
 ): ResolvedColumns {
+  const widest = (text: (s: EnrichedSession) => string) =>
+    Math.max(0, ...sessions.map((s) => displayWidth(text(s))));
   const fit = (row: ResolvedRow, rowIndex: 1 | 2): ResolvedRow => {
     const cells = [...row.left, ...row.right];
-    if (!cells.some((e) => e.field === "pane")) return row;
+    const pane = cells.find((e) => e.field === "pane");
+    if (!pane || sessions.length === 0) return row;
     // Each text cell after the first takes a gap `rowRoom` doesn't count.
     const textCells = cells.filter(
       (e) => e.field === "project" || isFreeText(e.field),
     ).length;
-    const room =
-      rowRoom(cols, rowIndex, session, width, sidebar, iconStyle) -
-      Math.max(0, textCells - 1);
-    if (room >= 0) return row;
+    const over =
+      Math.max(0, textCells - 1) -
+      Math.min(
+        ...sessions.map((s) =>
+          rowRoom(cols, rowIndex, s, width, sidebar, iconStyle),
+        ),
+      );
+    if (over <= 0) return row;
+    const paneWidth = entryRightWidth(pane);
     const agent = cells.find((e) => e.field === "agent" && e.mode !== "short");
-    const spare = agent
-      ? entryRightWidth(agent) -
-        displayWidth(getAgentDisplayName(session.agentType))
-      : 0;
-    const fromAgent = Math.min(Math.max(0, spare), -room);
-    const paneWidth = Math.max(0, PANE_WIDTH + room + fromAgent);
-    const size = (e: ResolvedEntry) => {
-      if (e.field === "pane") return { ...e, width: paneWidth };
-      return e === agent && fromAgent > 0
-        ? { ...e, width: entryRightWidth(e) - fromAgent }
-        : e;
+    const agentWidth = agent ? entryRightWidth(agent) : 0;
+    const agentBlank = Math.max(
+      0,
+      agentWidth - widest((s) => getAgentDisplayName(s.agentType)),
+    );
+    const paneBlank = Math.max(
+      0,
+      paneWidth - widest((s) => s.tmuxTarget ?? ""),
+    );
+    let sizedAgent = agent;
+    let freed = 0;
+    if (agent && over > agentBlank + paneBlank) {
+      sizedAgent = { field: "agent", mode: "short" };
+      freed = agentWidth - entryRightWidth(sizedAgent);
+    } else if (agent && agentBlank > 0) {
+      freed = Math.min(agentBlank, over);
+      sizedAgent = { ...agent, width: agentWidth - freed };
+    }
+    const sizedPane = {
+      ...pane,
+      width: Math.max(0, paneWidth - Math.max(0, over - freed)),
     };
+    const size = (e: ResolvedEntry) =>
+      e === pane ? sizedPane : e === agent ? sizedAgent! : e;
     return { left: row.left.map(size), right: row.right.map(size) };
   };
   const row1 = fit(cols.row1, 1);
@@ -1308,7 +1332,7 @@ export function sameColumns(a: ResolvedColumns, b: ResolvedColumns): boolean {
 
 /**
  * Abbreviate a `session:window.pane` target to `maxLen` COLUMNS, keeping the
- * `:window.pane` suffix whole and shortening the session name with `~`, then
+ * `:window.pane` suffix whole and shortening the session name with `…`, then
  * dropping it. A suffix is never cut: `:1.10` short of a column would name a
  * different pane, so a cell too narrow for it draws a bare `…`.
  *
@@ -1324,9 +1348,9 @@ export function abbreviateTarget(
   if (displayWidth(target) <= maxLen) return target;
   const suffix = targetSuffix(target);
   const room = maxLen - displayWidth(suffix) - 1;
-  if (!suffix) return room < 0 ? "" : sliceToWidth(target, room) + "~";
-  if (room > 0)
-    return sliceToWidth(target.slice(0, -suffix.length), room) + "~" + suffix;
+  if (!suffix) return truncateText(target, maxLen);
+  if (room >= 0)
+    return sliceToWidth(target.slice(0, -suffix.length), room) + "…" + suffix;
   return displayWidth(suffix) <= maxLen ? suffix : truncateText("…", maxLen);
 }
 
@@ -1341,7 +1365,7 @@ function targetSuffix(target: string): string {
 /**
  * Whether a row laid out as `cols` (already through {@link sizePaneCells})
  * shows its whole target, so the band's extra target line would only repeat
- * it. A shortened one doesn't count: `my-~:1.5` could be either of two
+ * it. A shortened one doesn't count: `my-…:1.5` could be either of two
  * sessions.
  */
 export function drawsPaneTarget(
