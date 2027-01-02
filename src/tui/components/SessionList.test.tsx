@@ -644,9 +644,9 @@ describe("SessionList", () => {
     const words = prompt.split(" ");
     const shown = (l: string) => words.filter((w) => l.includes(w)).length;
     expect(shown(idleLine)).toBeGreaterThan(shown(waitingLine));
-    // Concretely: the idle row reaches "gamma"; the waiting row stops before it.
-    expect(idleLine).toContain("gamma");
-    expect(waitingLine).not.toContain("gamma");
+    // Concretely: the idle row reaches "theta"; the waiting row stops before it.
+    expect(idleLine).toContain("theta");
+    expect(waitingLine).not.toContain("theta");
   });
 
   it("renders group header", async () => {
@@ -1248,6 +1248,59 @@ describe("SessionList user scroll", () => {
     });
   });
 
+  it("leaves the offset alone when another row's tool call resizes the sidebar's columns", async () => {
+    const sidebarRows = (waiting: boolean) =>
+      Array.from({ length: 30 }, (_, i) =>
+        makeSessionItem(`s${i}`, "g", {
+          project: `row-${i}`,
+          cwd: `/code/row-${i}`,
+          agentType: "opencode",
+          tmuxTarget: `dev:1.${i}`,
+          ...(waiting && i === 20
+            ? {
+                status: "waiting" as const,
+                attentionType: "permission" as const,
+                pendingTool: "Command",
+              }
+            : {}),
+        }),
+      );
+    const [items, setItems] = createSignal(sidebarRows(false));
+    setup = await testRender(
+      () => (
+        <TickContext.Provider value={{ tick: () => 0 }}>
+          <SessionList
+            items={items()}
+            selectedIndex={0}
+            sidebar
+            previewWidth={0}
+            columns={{
+              row1: {
+                left: ["status:short", "project"],
+                right: ["agent", "pane"],
+              },
+            }}
+          />
+        </TickContext.Provider>
+      ),
+      { width: 28, height: 12 },
+    );
+    await frames();
+    const [box] = findScrollBoxes(setup.renderer);
+    const mouse = createMockMouse(setup.renderer);
+    for (let i = 0; i < 6; i++) await mouse.scroll(5, 5, "down");
+    await frames();
+    const before = box!.scrollTop;
+    const drawn = setup.captureCharFrame();
+    expect(before).toBeGreaterThan(2);
+
+    setItems(sidebarRows(true));
+    await frames();
+    // The columns did resize, which is what used to scroll the list.
+    expect(setup.captureCharFrame()).not.toBe(drawn);
+    expect(box!.scrollTop).toBe(before);
+  });
+
   describe("when a resort moves the selected row", () => {
     const rowIsVisible = () => /row-0\b/.test(setup.captureCharFrame());
 
@@ -1387,7 +1440,6 @@ describe("SessionList column header", () => {
     expect(header).toContain("status");
     expect(header).toContain("project");
     expect(header).toContain("agent");
-    expect(header).toContain("version");
   });
 
   it("ends each right-side label on the column its cell ends on", async () => {
@@ -1424,7 +1476,7 @@ describe("SessionList column header", () => {
     const label = setup
       .captureSpans()
       .lines.flatMap((l) => l.spans)
-      .find((span) => span.text.includes("version"));
+      .find((span) => span.text.includes("pane"));
     expect(label?.fg.toInts()).toEqual(RGBA.fromHex(theme.subtext).toInts());
   });
 
@@ -1452,14 +1504,14 @@ describe("SessionList column header", () => {
 
   it("stays off when not asked, in the sidebar, and below md", async () => {
     const off = await renderHeaderCase({ columnHeader: false });
-    expect(off.some((l) => l.includes("version"))).toBe(false);
+    expect(off.some((l) => l.includes("status"))).toBe(false);
     const sidebar = await renderHeaderCase({
       columnHeader: true,
       sidebar: true,
     });
-    expect(sidebar.some((l) => l.includes("version"))).toBe(false);
+    expect(sidebar.some((l) => l.includes("status"))).toBe(false);
     const narrow = await renderHeaderCase({ columnHeader: true, width: 79 });
-    expect(narrow.some((l) => l.includes("version"))).toBe(false);
+    expect(narrow.some((l) => l.includes("status"))).toBe(false);
   });
 });
 
