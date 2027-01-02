@@ -234,7 +234,7 @@ Install hunk with `brew install hunk`. The <kbd>d</kbd> help entry and its palet
 A compact, always-visible session list that lives alongside your working panes. No preview panel, no footer, just status icons and project names.
 
 <p align="center">
-  <img alt="ccmux sidebar alongside working panes" src="https://github.com/user-attachments/assets/0ce8dc66-bd2b-436c-9599-5eeaa277f02a" width="900">
+  <img alt="ccmux sidebar alongside working panes" src="https://github.com/user-attachments/assets/6e56915b-53c8-4004-bda3-f15649c92cdc" width="900">
 </p>
 
 ```bash
