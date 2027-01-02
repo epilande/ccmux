@@ -1,3 +1,5 @@
+import { RGBA, TextAttributes } from "@opentui/core";
+import { theme } from "../theme";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { createSignal } from "solid-js";
@@ -2003,6 +2005,12 @@ describe("Start key convergence", () => {
     });
     harness.keys.pressKey(" ");
     expect(await harness.frame()).toContain("▎✓ ●");
+    const mark = harness
+      .spans()
+      .lines.flatMap((line) => line.spans)
+      .find((span) => span.text.includes("✓"))!;
+    expect(mark.fg.toInts()).toEqual(RGBA.fromHex(theme.text).toInts());
+    expect(mark.attributes & TextAttributes.BOLD).toBeTruthy();
     harness.keys.pressKey("j");
     harness.keys.pressKey("x");
     await harness.frame();

@@ -1,3 +1,5 @@
+import { RGBA, TextAttributes } from "@opentui/core";
+import { applyTheme, resetTheme, theme } from "../theme";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createSignal } from "solid-js";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
@@ -115,6 +117,17 @@ function candidate(overrides: Partial<PruneCandidate> = {}): PruneCandidate {
     sessions: [],
     ...overrides,
   };
+}
+
+/** A mark is the row's only sign that it is picked: body text and bold, so it
+ *  out-reads the number it replaces in every theme. */
+function expectBrightestMark() {
+  const mark = setup!
+    .captureSpans()
+    .lines.flatMap((line) => line.spans)
+    .find((span) => span.text.includes("✓"))!;
+  expect(mark.fg.toInts()).toEqual(RGBA.fromHex(theme.text).toInts());
+  expect(mark.attributes & TextAttributes.BOLD).toBeTruthy();
 }
 
 describe("worktreeHoldsPath", () => {
@@ -532,6 +545,10 @@ describe("Worktrees view", () => {
     const h = await mount({ cursor: row().path });
     await h.keys.pressKey(" ");
     expect(await h.frame()).toContain(" ✓");
+    expectBrightestMark();
+    await h.keys.pressKey("j");
+    await h.frame();
+    expectBrightestMark();
     await h.keys.pressKey("A");
     expect(await h.frame()).toContain(" 2");
   });
@@ -1300,6 +1317,41 @@ describe("Worktrees removal outcomes and cache", () => {
       expect(h.scanCalls()).toBe(2);
     });
   }
+  it("reads a removed line in a light theme, and leaves a failure red", async () => {
+    try {
+      applyTheme("catppuccin-latte");
+      const h = await mount({
+        cursor: row().path,
+        run: async () =>
+          Response.json(
+            runResult([
+              outcome(),
+              outcome({
+                path: "/repo/blocked",
+                removed: false,
+                error: "worktree became busy",
+                steps: [{ step: "recheck", ok: false, detail: "active agent" }],
+              }),
+            ]),
+          ),
+      });
+      await h.keys.pressKey("x");
+      await h.keys.pressKey("y");
+      await h.frame();
+      const fg = (text: string) =>
+        setup!
+          .captureSpans()
+          .lines.flatMap((line) => line.spans)
+          .findLast((span) => span.text.includes(text))
+          ?.fg.toInts();
+      const ints = (color: string) => RGBA.fromHex(color).toInts();
+      // `subtext` is 4.37:1 on Latte's own background.
+      expect(fg("removed with branch")).toEqual(ints(theme.text));
+      expect(fg("worktree became busy")).toEqual(ints(theme.red));
+    } finally {
+      resetTheme();
+    }
+  });
   it("keeps a removal in flight when a refresh's list lands under it", async () => {
     // `R`, then `x` `y` before the refreshed list answers: the list landing
     // mid-removal must not put the panel back on its list with the action

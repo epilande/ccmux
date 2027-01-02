@@ -52,6 +52,7 @@ import {
   EMPTY_PROMPT_BLOCK,
 } from "./session-columns";
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import type { MatchSource } from "../utils/grouping";
 import { tmuxWindowIndex } from "../utils/grouping";
 import {
@@ -291,7 +292,10 @@ interface FieldRenderContext {
   highlights?: SessionItemProps["highlights"];
   isActivePane?: boolean;
   isActiveSession?: boolean;
+  /** Bold identity: the row under the cursor, or one that finished. */
   selected: boolean;
+  /** The row under the cursor, drawn on the highlight. */
+  highlighted: boolean;
   dimmed?: boolean;
   ageFaded?: boolean;
   sidebar?: boolean;
@@ -327,12 +331,17 @@ interface FieldRenderContext {
  * OpenTUI's opaque white, invisible on light themes (#143).
  */
 function dimColor(ctx: FieldRenderContext, color: string): string {
-  return ctx.dimmed ? theme.border : color;
+  return ctx.dimmed ? theme.border : rowText(color, ctx.highlighted);
 }
 
-/** Fade task text without erasing agent, completion, or PR state colors. */
+/**
+ * Fade task text without erasing agent, completion, or PR state colors. Plain
+ * `subtext`, not `rowText`: a light theme has no dimmer token that reads at
+ * AA, and lifting it to `text` there would leave no fade at all.
+ */
 function contentColor(ctx: FieldRenderContext): string {
-  return dimColor(ctx, ctx.ageFaded ? theme.subtext : theme.text);
+  const faded = ctx.ageFaded && !ctx.dimmed && !ctx.highlighted;
+  return faded ? theme.subtext : dimColor(ctx, theme.text);
 }
 
 /**
@@ -518,7 +527,12 @@ const FieldCell: Component<{
     case "index":
       return (
         <box width={width}>
-          <Text fg={dimColor(ctx, theme.overlay)}>
+          {/* A mark is the row's only sign that it is picked, so it never
+              reads dimmer than the number it replaces. */}
+          <Text
+            fg={dimColor(ctx, ctx.marked ? theme.text : theme.overlay)}
+            attributes={ctx.marked ? TextAttributes.BOLD : TextAttributes.NONE}
+          >
             {ctx.marked ? "✓" : ctx.index < 9 ? `${ctx.index + 1}` : " "}
           </Text>
         </box>
@@ -575,6 +589,7 @@ const FieldCell: Component<{
                     iconStyle={ctx.iconStyle}
                     mode={mode}
                     dimmed={ctx.dimmed}
+                    selected={ctx.highlighted}
                   />
                 }
               >
@@ -584,6 +599,7 @@ const FieldCell: Component<{
                   iconStyle={ctx.iconStyle}
                   mode={mode}
                   dimmed={ctx.dimmed}
+                  selected={ctx.highlighted}
                 />
               </Show>
             }
@@ -594,6 +610,7 @@ const FieldCell: Component<{
                 iconStyle={ctx.iconStyle}
                 mode={mode}
                 dimmed={ctx.dimmed}
+                selected={ctx.highlighted}
               />
             )}
           </Show>
@@ -1188,6 +1205,9 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
         (props.session.status === "idle" &&
           props.session.attentionState !== null)
       );
+    },
+    get highlighted() {
+      return props.selected && !props.dimmed;
     },
     get dimmed() {
       return props.dimmed;

@@ -19,6 +19,7 @@ import {
 } from "solid-js";
 import { useKeyboard } from "@opentui/solid";
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core";
+import { TextAttributes } from "@opentui/core";
 import type { IssueListResponse } from "../../daemon/issue-list";
 import type { PRListResponse } from "../../daemon/pr-list";
 import type { WorktreeListResponse } from "../../daemon/worktree-list";
@@ -27,6 +28,7 @@ import { getDaemonUrl } from "../../lib/config";
 import type { IconStyle } from "../../lib/icons";
 import { getStatusColor } from "./StatusBadge";
 import { DIMMED_OPACITY, theme } from "../theme";
+import { rowText } from "../text-roles";
 import { padStartWidth, truncateText } from "../utils/format";
 import { fetchOpenIssues, fetchOpenPRs } from "../utils/source-lists";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
@@ -1100,20 +1102,35 @@ export const SourcePicker: Component<SourcePickerProps> = (props) => {
           {sessions().some((s) => s.id === props.activeSessionId) ? "▎" : " "}
         </Text>
         <Text
-          fg={theme.overlay}
+          fg={
+            marks().has(row.key)
+              ? theme.text
+              : rowText(theme.overlay, isCursor())
+          }
+          attributes={
+            marks().has(row.key) ? TextAttributes.BOLD : TextAttributes.NONE
+          }
         >{`${marks().has(row.key) ? "✓" : index() <= 9 ? index() : " "} `}</Text>
-        <Text fg={getStatusColor(status(), null)}>{glyph()} </Text>
-        <Text fg={sourceRowDim(row) ? theme.subtext : theme.text}>
+        <Text fg={rowText(getStatusColor(status(), null), isCursor())}>
+          {glyph()}{" "}
+        </Text>
+        <Text
+          fg={
+            sourceRowDim(row) ? rowText(theme.subtext, isCursor()) : theme.text
+          }
+        >
           {fitted().label}
         </Text>
         <box flexGrow={1} />
         <For each={fitted().middle}>
-          {(phrase) => <Text fg={phrase.fg}>{phrase.text}</Text>}
+          {(phrase) => (
+            <Text fg={rowText(phrase.fg, isCursor())}>{phrase.text}</Text>
+          )}
         </For>
         <For each={fixedCells(cells())}>
           {(cell) => (
             <Text
-              fg={cell.fg}
+              fg={rowText(cell.fg, isCursor())}
             >{` ${padStartWidth(cell.text, cell.width)}`}</Text>
           )}
         </For>

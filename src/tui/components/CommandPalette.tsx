@@ -3,6 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import { MouseButton } from "@opentui/core";
 import type { PaletteMatch } from "../actions";
 import { theme } from "../theme";
+import { menuHighlight, menuHint } from "../text-roles";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { displayWidth, padStartWidth, truncateText } from "../utils/format";
 import { HighlightedText } from "./HighlightedText";
@@ -158,7 +159,7 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
             onSubmit={props.onSubmit}
             focused
             placeholder="Type a command…"
-            placeholderColor={theme.overlay}
+            placeholderColor={menuHint(false)}
             textColor={theme.text}
             focusedTextColor={theme.text}
             cursorColor={theme.blue}
@@ -174,7 +175,7 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
           when={props.matches.length > 0}
           fallback={
             <box height={1}>
-              <Text fg={theme.subtext}>No matching commands</Text>
+              <Text fg={menuHint(false)}>No matching commands</Text>
             </box>
           }
         >
@@ -185,7 +186,7 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
                 flexShrink={0}
                 flexDirection="row"
                 backgroundColor={
-                  row.index === active() ? theme.border : theme.surface
+                  row.index === active() ? menuHighlight() : theme.surface
                 }
                 onMouseDown={(event) => {
                   if (event.button === MouseButton.LEFT)
@@ -201,14 +202,17 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
                 </box>
                 <Show when={showSection()}>
                   <box paddingLeft={GAP} flexShrink={0}>
-                    <Text fg={theme.subtext} wrapMode="none">
+                    <Text fg={menuHint(row.index === active())} wrapMode="none">
                       {padStartWidth(row.match.command.section, sectionWidth())}
                     </Text>
                   </box>
                 </Show>
                 <Show when={keyWidth() > 0}>
                   <box paddingLeft={GAP} flexShrink={0}>
-                    <Text fg={theme.blue} wrapMode="none">
+                    <Text
+                      fg={row.index === active() ? theme.text : theme.blue}
+                      wrapMode="none"
+                    >
                       {padStartWidth(row.match.command.keys ?? "", keyWidth())}
                     </Text>
                   </box>

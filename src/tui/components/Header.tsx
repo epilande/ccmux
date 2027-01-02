@@ -1,6 +1,7 @@
 import type { Component } from "solid-js";
 import type { ConnectionState } from "../utils/sse";
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import { Text } from "./Text";
 
 interface HeaderProps {
@@ -46,7 +47,7 @@ export const Header: Component<HeaderProps> = (props) => {
         <Text flexShrink={0} fg={c(theme.text)}>
           <b>Sessions</b>
         </Text>
-        <Text flexShrink={0} fg={c(theme.overlay)}>
+        <Text flexShrink={0} fg={c(rowText(theme.overlay))}>
           {" "}
           ({props.sessionCount}
           {props.totalCount != null ? `/${props.totalCount}` : ""})
