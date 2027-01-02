@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img alt="ccmux picker showing live agent sessions grouped by project" src="https://github.com/user-attachments/assets/8a49e1fb-e2f2-474a-b418-934820fa307a" width="900">
+  <img alt="ccmux picker showing live agent sessions grouped by project" src="https://github.com/user-attachments/assets/67f626f7-8d76-4932-b4f8-cbcb3f41ccee" width="900">
 </p>
 
 <p align="center">
