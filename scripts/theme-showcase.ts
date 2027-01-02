@@ -2,7 +2,7 @@
 /**
  * Reproducible theme-showcase montage for ccmux.
  *
- * Renders `ccmux picker` once per built-in theme via termctrl, composites each
+ * Renders `ccmux picker` once per built-in theme via thrall, composites each
  * capture onto that theme's own `base` color, labels it, and tiles them all
  * into a single PNG you can attach to a PR.
  *
@@ -15,9 +15,10 @@
  *
  * Options:
  *   --out <path>           Output PNG (default: $TMPDIR/ccmux-theme-showcase.png)
- *   --font-family <name>   Font for termctrl rendering. Default: portable mono
- *                          stack, or $CCMUX_SHOWCASE_FONT if set. For an exact
- *                          local match pass e.g. "DankMono Nerd Font Mono".
+ *   --font-family <name>   Font for rendering: one installed family or a
+ *                          .ttf/.otf/.ttc file, not a comma-separated stack.
+ *                          Default: $CCMUX_SHOWCASE_FONT if set, else thrall's
+ *                          own default ($THRALL_FONT, or the system monospace).
  *   --no-preview           Capture the list only (default shows the preview pane)
  *   --theme a,b,c          Subset of theme names (default: every built-in)
  *   --cols N / --rows N    Capture geometry (default 200x44, or 150x44 no-preview)
@@ -26,34 +27,55 @@
  *   --keep                 Keep the per-theme temp tiles (for debugging)
  *
  * Requirements: a running ccmux daemon (the montage reflects LIVE sessions, so
- * its content is representative, not byte-stable), `termctrl` >= 0.3, and
- * ImageMagick (`magick`) on PATH.
- *
- * Known limitation: termctrl rasterizes via resvg, which does no per-glyph font
- * fallback and cannot draw color-emoji glyphs. A handful of codepoints absent
- * from the chosen font (e.g. Claude Code's transcript markers U+23FA / U+23BF in
- * the preview pane) render as tofu boxes here even though a real terminal shows
- * them via system fallback. ccmux's own UI icons are unaffected (termctrl draws
- * them as geometry). For a pixel-exact match, capture a real terminal instead.
+ * its content is representative, not byte-stable; `CCMUX_PORT` picks the daemon),
+ * `thrall` >= 0.8, and ImageMagick (`magick`) on PATH.
  */
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
-import { tmpdir } from "os";
+import { homedir, tmpdir } from "os";
+import { DAEMON_PORT } from "../src/lib/config";
 import { settleUpgradeNotice } from "../src/lib/upgrade-notice";
 import { BUILTIN_THEMES, BUILTIN_THEME_NAMES } from "../src/tui/themes";
 
-// termctrl render defaults, kept explicit so the computed list/preview divider
-// stays in lockstep with what termctrl actually rasterizes.
+// Render geometry, passed explicitly so the computed list/preview divider stays
+// in lockstep with what thrall actually rasterizes.
 const CELL_W = 9;
 const CELL_H = 18;
 const PADDING = 18;
 const PIXEL_RATIO = 2;
-// termctrl's default frame background; resvg paints it opaque on empty cells, so
-// we recolor exactly this value to each theme's base. Override if termctrl changes it.
-const TERMCTRL_BG = "#0d1117";
+const FONT_SIZE = 14;
+// Frame background thrall paints on empty cells; we recolor exactly this value
+// to each theme's base afterwards.
+const BACKDROP = "#0d1117";
+// Every color is pinned so agent output in the preview pane, which uses the
+// terminal's own palette, renders the same whatever THRALL_THEME says.
+const TERMINAL_THEME = [
+  `background=${BACKDROP}`,
+  "foreground=#c9d1d9",
+  "black=#000000",
+  "red=#cd3131",
+  "green=#0dbc79",
+  "yellow=#e5e510",
+  "blue=#2472c8",
+  "magenta=#bc3fbc",
+  "cyan=#11a8cd",
+  "white=#e5e5e5",
+  "bright-black=#666666",
+  "bright-red=#f14c4c",
+  "bright-green=#23d18b",
+  "bright-yellow=#f5f543",
+  "bright-blue=#3b8eea",
+  "bright-magenta=#d670d6",
+  "bright-cyan=#29b8db",
+  "bright-white=#ffffff",
+].join(",");
+// Capture once the picker has been quiet for SETTLE_MS, or at DEADLINE_MS if it
+// never is (a working session's spinner or a ticking age keeps it moving).
+const SETTLE_MS = 1100;
+const DEADLINE_MS = 8000;
 // ccmux's default previewWidth (percent of width given to the preview pane).
 const PREVIEW_WIDTH_PCT = 40;
-const HEALTH_URL = "http://127.0.0.1:2269/health";
+const HEALTH_URL = `http://127.0.0.1:${DAEMON_PORT}/health`;
 
 const argv = process.argv.slice(2);
 const has = (name: string): boolean => argv.includes(name);
@@ -72,11 +94,7 @@ const int = (name: string, fallback: number): number => {
 
 const PREVIEW = !has("--no-preview");
 const OUT = flag("--out", join(tmpdir(), "ccmux-theme-showcase.png"));
-const FONT = flag(
-  "--font-family",
-  process.env.CCMUX_SHOWCASE_FONT ??
-    "JetBrains Mono, SFMono-Regular, Menlo, monospace",
-);
+const FONT = flag("--font-family", process.env.CCMUX_SHOWCASE_FONT ?? "");
 const COLS = int("--cols", PREVIEW ? 200 : 150);
 const ROWS = int("--rows", 44);
 const TILE_COLS = int("--tile-cols", 2);
@@ -121,16 +139,157 @@ function title(key: string): string {
     .join(" ");
 }
 
-async function run(cmd: string[], stdin?: Uint8Array): Promise<void> {
+const RENDER_ARGS = [
+  "--cell-width",
+  String(CELL_W),
+  "--cell-height",
+  String(CELL_H),
+  "--padding",
+  String(PADDING),
+  "--pixel-ratio",
+  String(PIXEL_RATIO),
+  "--size",
+  String(FONT_SIZE),
+  "--theme",
+  TERMINAL_THEME,
+  ...(FONT ? ["--font", FONT] : []),
+  "--hide-cursor",
+];
+
+/**
+ * Give every cell without a background an explicit BACKDROP one. thrall nudges
+ * low-contrast text over its theme background toward a readable color, which
+ * would repaint the very theme colors we are showcasing; it leaves text on an
+ * explicit background alone.
+ */
+function pinBackground(ansi: string): string {
+  const bg = `48;2;${hexRgb(BACKDROP).join(";")}`;
+  return ansi
+    .split("\r\n")
+    .map(
+      (line) =>
+        `\x1b[${bg}m` +
+        line.replace(/\x1b\[([\d;]*)m/g, (_, params: string) => {
+          // Match whole 38/48 colors first so an RGB part is never read as a code.
+          const pinned = (params || "0").replace(
+            /[34]8;(?:2;\d+;\d+;\d+|5;\d+)|\d+/g,
+            (code) => (code === "0" ? `0;${bg}` : code === "49" ? bg : code),
+          );
+          return `\x1b[${pinned}m`;
+        }),
+    )
+    .join("\r\n");
+}
+
+/** Render a screen of ANSI text to a PNG. */
+async function render(ansi: string, rows: number, out: string): Promise<void> {
+  await run(
+    [
+      "thrall",
+      "save",
+      "--input",
+      "-",
+      "--out",
+      out,
+      "--cols",
+      String(COLS),
+      "--rows",
+      String(rows),
+      ...RENDER_ARGS,
+    ],
+    new TextEncoder().encode(pinBackground(ansi)),
+  );
+}
+
+// A window frame would shift every pixel the crop math relies on.
+const { THRALL_FRAME: _frame, ...childEnv } = process.env;
+
+async function run(cmd: string[], stdin?: Uint8Array): Promise<string> {
   const proc = Bun.spawn(cmd, {
     stdin: stdin ?? "ignore",
-    stdout: "ignore",
+    stdout: "pipe",
     stderr: "pipe",
+    env: childEnv,
   });
-  const code = await proc.exited;
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
   if (code !== 0) {
-    const err = await new Response(proc.stderr).text();
     throw new Error(`${cmd[0]} exited ${code}\n${err.trim()}`);
+  }
+  return out;
+}
+
+// The live thrall session, so an interrupt can end it: sessions outlive us.
+let activeSession: string | null = null;
+
+function stopActiveSession(): void {
+  if (!activeSession) return;
+  Bun.spawnSync(["thrall", "stop", activeSession], {
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  activeSession = null;
+}
+
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  process.on(signal, () => {
+    stopActiveSession();
+    process.exit(code);
+  });
+}
+
+/**
+ * Run `cmd` in a thrall session and save its settled screen to `out`. A one-shot
+ * `thrall save -- cmd` would be shorter, but it has no deadline option and waits
+ * 30s on a screen that never goes quiet.
+ */
+async function capture(
+  session: string,
+  cmd: string[],
+  out: string,
+): Promise<void> {
+  const deadline = Date.now() + DEADLINE_MS;
+  activeSession = session;
+  try {
+    await run([
+      "thrall",
+      "start",
+      session,
+      "--quiet",
+      // Home, not the caller's repo: the picker counts the repo it starts in.
+      "--cwd",
+      homedir(),
+      "--cols",
+      String(COLS),
+      "--rows",
+      String(ROWS),
+      "--until",
+      "Sessions",
+      "--timeout",
+      String(DEADLINE_MS),
+      "--",
+      ...cmd,
+    ]);
+    let screen = "";
+    let quietSince = Date.now();
+    do {
+      const next = await run(["thrall", "show", session, "--ansi"]);
+      if (next !== screen) {
+        screen = next;
+        quietSince = Date.now();
+      }
+      await Bun.sleep(100);
+    } while (Date.now() < deadline && Date.now() - quietSince < SETTLE_MS);
+    // Only the rows: a line break after the last one would scroll the first away.
+    await render(screen.split("\r\n").slice(0, ROWS).join("\r\n"), ROWS, out);
+  } finally {
+    stopActiveSession();
   }
 }
 
@@ -144,15 +303,23 @@ async function daemonHealthy(): Promise<boolean> {
 }
 
 async function main(): Promise<void> {
+  if (!Bun.which("thrall")) {
+    console.error(
+      "thrall is not on PATH. This script renders the picker with it; install\n" +
+        "thrall 0.8 or later and try again.",
+    );
+    process.exit(1);
+  }
+
   if (!(await daemonHealthy())) {
     console.error(
-      "ccmux daemon is not responding on :2269. Start it (`ccmux daemon start`)\n" +
+      `ccmux daemon is not responding on :${DAEMON_PORT}. Start it (\`ccmux daemon start\`)\n` +
         "and make sure some sessions exist -- the montage renders the live picker.",
     );
     process.exit(1);
   }
 
-  // Output pixel geometry (matches termctrl's: (cells*cell + 2*padding) * ratio)
+  // Output pixel geometry (matches thrall's: (cells*cell + 2*padding) * ratio)
   // and the list/preview divider, both derived rather than measured.
   const W = (COLS * CELL_W + 2 * PADDING) * PIXEL_RATIO;
   const H = (ROWS * CELL_H + 2 * PADDING) * PIXEL_RATIO;
@@ -165,7 +332,7 @@ async function main(): Promise<void> {
 
   console.log(
     `Rendering ${THEMES.length} theme(s) at ${COLS}x${ROWS}` +
-      `${PREVIEW ? " with preview" : " (list only)"}, font="${FONT}"`,
+      `${PREVIEW ? " with preview" : " (list only)"}, font="${FONT || "thrall default"}"`,
   );
 
   for (const name of THEMES) {
@@ -191,45 +358,19 @@ async function main(): Promise<void> {
     settleUpgradeNotice(home);
 
     const shot = join(work, `shot-${name}.png`);
-    await run([
-      "termctrl",
-      "save",
-      "--format",
-      "png",
-      "--out",
+    await capture(
+      `ccmux-showcase-${process.pid}-${name}`,
+      [
+        "env",
+        `CCMUX_HOME=${home}`,
+        "ccmux",
+        "picker",
+        PREVIEW ? "--preview" : "--no-preview",
+      ],
       shot,
-      "--host",
-      "opentui",
-      "--cols",
-      String(COLS),
-      "--rows",
-      String(ROWS),
-      "--cell-width",
-      String(CELL_W),
-      "--cell-height",
-      String(CELL_H),
-      "--padding",
-      String(PADDING),
-      "--pixel-ratio",
-      String(PIXEL_RATIO),
-      "--font-family",
-      FONT,
-      "--hide-cursor",
-      "--wait-for",
-      "Sessions",
-      "--settle-ms",
-      "1100",
-      "--deadline-ms",
-      "8000",
-      "--",
-      "env",
-      `CCMUX_HOME=${home}`,
-      "ccmux",
-      "picker",
-      PREVIEW ? "--preview" : "--no-preview",
-    ]);
+    );
 
-    // Recolor termctrl's backdrop to the theme base. Dark themes recolor the
+    // Recolor the backdrop to the theme base. Dark themes recolor the
     // whole frame (preview content stays readable on a dark base). Light themes
     // with a preview pane are region-aware: only the list region takes the light
     // base, the preview pane keeps the neutral dark backdrop so the passthrough
@@ -249,7 +390,7 @@ async function main(): Promise<void> {
         "-fill",
         base,
         "-opaque",
-        TERMCTRL_BG,
+        BACKDROP,
         left,
       ]);
       await run([
@@ -270,7 +411,7 @@ async function main(): Promise<void> {
         "-fill",
         base,
         "-opaque",
-        TERMCTRL_BG,
+        BACKDROP,
         tileBody,
       ]);
     }
@@ -280,34 +421,7 @@ async function main(): Promise<void> {
     const label = `${title(name)}${light ? "  (light)" : ""}`;
     const banner = `\x1b[1;38;2;${r};${g};${b}m  ${label}\x1b[0m`;
     const lbl = join(work, `lbl-${name}.png`);
-    await run(
-      [
-        "termctrl",
-        "save",
-        "--input",
-        "-",
-        "--format",
-        "png",
-        "--out",
-        lbl,
-        "--cols",
-        String(COLS),
-        "--rows",
-        "1",
-        "--cell-width",
-        String(CELL_W),
-        "--cell-height",
-        String(CELL_H),
-        "--padding",
-        String(PADDING),
-        "--pixel-ratio",
-        String(PIXEL_RATIO),
-        "--font-family",
-        FONT,
-        "--hide-cursor",
-      ],
-      new TextEncoder().encode(banner),
-    );
+    await render(banner, 1, lbl);
     const lblc = join(work, `lblc-${name}.png`);
     await run([
       "magick",
@@ -317,7 +431,7 @@ async function main(): Promise<void> {
       "-fill",
       base,
       "-opaque",
-      TERMCTRL_BG,
+      BACKDROP,
       lblc,
     ]);
 
@@ -355,7 +469,7 @@ async function main(): Promise<void> {
     "-geometry",
     `${TILE_WIDTH}x>+16+16`,
     "-background",
-    TERMCTRL_BG,
+    BACKDROP,
     "-depth",
     "8",
     "-define",
