@@ -45,6 +45,7 @@ import {
   row2LeadingIndent,
   rowRoom,
   ROW_INSET,
+  sameColumns,
   sizePaneCells,
   ATTENTION_LABEL_MAX,
   PROMPT_BLOCK_INDENT,
@@ -777,15 +778,22 @@ const FieldCell: Component<{
         </Show>
       );
     }
-    case "cwd":
+    case "cwd": {
+      const label = () =>
+        truncateText(
+          shortenCwd(ctx.session.paneCwd ?? ctx.session.cwd),
+          ctx.maxTextLen(row, "cwd"),
+        );
+      // A box when empty: an empty text still takes a column the budgets
+      // don't count.
       return (
-        <Text fg={dimColor(ctx, theme.overlay)} wrapMode="none">
-          {truncateText(
-            shortenCwd(ctx.session.paneCwd ?? ctx.session.cwd),
-            ctx.maxTextLen(row, "cwd"),
-          )}
-        </Text>
+        <Show when={label()} fallback={<box width={0} />}>
+          <Text fg={dimColor(ctx, theme.overlay)} wrapMode="none">
+            {label()}
+          </Text>
+        </Show>
       );
+    }
     case "branch": {
       // Same `+` worktree marker the default project cell appends
       // (`branchLabelFor`), so moving `branch` into its own column doesn't
@@ -804,9 +812,11 @@ const FieldCell: Component<{
         return room > 0 ? truncateText(branch, room) + marker : "";
       };
       return (
-        <Text fg={dimColor(ctx, theme.blue)} wrapMode="none">
-          {label()}
-        </Text>
+        <Show when={label()} fallback={<box width={0} />}>
+          <Text fg={dimColor(ctx, theme.blue)} wrapMode="none">
+            {label()}
+          </Text>
+        </Show>
       );
     }
     case "pr": {
@@ -823,11 +833,7 @@ const FieldCell: Component<{
           <Text fg={dimColor(ctx, color())}>
             {entry.width === undefined
               ? label()
-              : alignText(
-                  truncateText(label(), entry.width),
-                  entry.width,
-                  side,
-                )}
+              : alignText(label(), entry.width, side)}
           </Text>
         </box>
       );
@@ -968,16 +974,19 @@ export const SessionItem: Component<SessionItemProps> = (props) => {
     );
   });
 
-  // `sizePaneCells` hands back `baseColumns` itself when the pane fits, so a
-  // row that is not tight never remounts its cells.
-  const columns = createMemo(() =>
-    sizePaneCells(
-      baseColumns(),
-      props.session,
-      effectiveWidth(),
-      !!props.sidebar,
-      props.iconStyle,
-    ),
+  // A tight row gets new entries on every session update, and `<For>` would
+  // remount its cells for them, so equal layouts keep the old ones.
+  const columns = createMemo(
+    () =>
+      sizePaneCells(
+        baseColumns(),
+        props.session,
+        effectiveWidth(),
+        !!props.sidebar,
+        props.iconStyle,
+      ),
+    undefined,
+    { equals: (a, b) => !!a && !!b && sameColumns(a, b) },
   );
 
   const maxBranchLen = () => {

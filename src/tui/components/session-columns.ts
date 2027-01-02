@@ -1280,6 +1280,26 @@ export function sizePaneCells(
   return row1 === cols.row1 && row2 === cols.row2 ? cols : { row1, row2 };
 }
 
+/** Whether two layouts draw the same cells at the same widths. */
+export function sameColumns(a: ResolvedColumns, b: ResolvedColumns): boolean {
+  const same = (x: ResolvedEntry[], y: ResolvedEntry[]) =>
+    x === y ||
+    (x.length === y.length &&
+      x.every(
+        (e, i) =>
+          e.field === y[i]!.field &&
+          e.mode === y[i]!.mode &&
+          e.width === y[i]!.width,
+      ));
+  return (
+    a === b ||
+    (same(a.row1.left, b.row1.left) &&
+      same(a.row1.right, b.row1.right) &&
+      same(a.row2.left, b.row2.left) &&
+      same(a.row2.right, b.row2.right))
+  );
+}
+
 /**
  * Abbreviate a `session:window.pane` target to `maxLen` COLUMNS, keeping the
  * `:window.pane` suffix whole and shortening the session name with `~`, then
@@ -1304,8 +1324,10 @@ export function abbreviateTarget(
   return displayWidth(suffix) <= maxLen ? suffix : truncateText("…", maxLen);
 }
 
-/** A target's `:window.pane`, or "" when it names no window. */
+/** A target's `:window.pane`, or "" when it names no window. A group that
+ *  shares one tmux session strips its name, leaving a bare `window.pane`. */
 function targetSuffix(target: string): string {
+  if (/^\d+\.\d+$/.test(target)) return target;
   const colon = target.lastIndexOf(":");
   return colon === -1 ? "" : target.slice(colon);
 }

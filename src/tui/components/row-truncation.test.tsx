@@ -21,6 +21,7 @@ interface Options {
   preview?: boolean;
   columns?: ColumnsConfig;
   overrides?: Parameters<typeof mockEnrichedSession>[0];
+  groupBy?: Parameters<typeof buildFlatItems>[1];
   /** Extra idle rows, enough of them to make the list scroll. */
   filler?: number;
 }
@@ -62,7 +63,12 @@ async function render(opts: Options): Promise<string[]> {
     () => (
       <TickContext.Provider value={{ tick: () => 0 }}>
         <SessionList
-          items={buildFlatItems(rows, "project", new Set(), false)}
+          items={buildFlatItems(
+            rows,
+            opts.groupBy ?? "project",
+            new Set(),
+            false,
+          )}
           selectedIndex={1}
           sidebar={opts.sidebar}
           showPreview={opts.preview}
@@ -81,17 +87,20 @@ async function render(opts: Options): Promise<string[]> {
   return lines;
 }
 
-/** Fails when `text` is drawn cut with anything but `…` after it. */
-function expectWholeOrMarked(line: string, text: string, at: string): void {
-  const start = line.indexOf(text.slice(0, 3));
-  if (start === -1) return;
-  let shared = 3;
-  while (shared < text.length && line[start + shared] === text[shared])
-    shared++;
-  // A cut that lands on the text's own space still has to carry the mark.
-  const next = line.slice(start).slice(shared, shared + 1);
-  const prev = line.slice(start).slice(shared - 1, shared);
-  const ok = shared === text.length || next === "…" || prev === "…";
+/** Fails when `text` is missing, or drawn cut with anything but `…` after
+ *  it. With `mayDrop`, a row too tight for it may leave it out. */
+function expectWholeOrMarked(
+  line: string,
+  text: string,
+  at: string,
+  mayDrop = false,
+): void {
+  let shared = text.length;
+  while (shared > 0 && !line.includes(text.slice(0, shared))) shared--;
+  const ok =
+    shared === text.length ||
+    (shared > 0 && line.includes(text.slice(0, shared) + "…")) ||
+    (mayDrop && shared < 2);
   expect(ok, `${at}: ${line.trimEnd()}`).toBe(true);
 }
 
@@ -113,8 +122,10 @@ describe("row truncation", () => {
           const at = `${width} columns, preview ${preview}`;
           const lines = await render({ width, preview, filler });
           const row = lines.find((l) => l.includes("■"))!;
-          expectWholeOrMarked(row, "Sync offline edits", at);
-          expectWholeOrMarked(row, "feat/offline-sync", at);
+          // Beside a preview the project name alone can take the row.
+          const tight = preview && width < 80;
+          expectWholeOrMarked(row, "Sync offline edits", at, tight);
+          expectWholeOrMarked(row, "feat/offline-sync", at, tight);
           expect(row, at).toContain("ccmux:1.5");
         }
       }
@@ -177,6 +188,25 @@ describe("row truncation", () => {
       expectWholeOrMarked(lines[row + 1]!, "feat/offline-sync", at);
       for (const line of lines)
         expect(displayWidth(line.trimEnd()), at).toBeLessThanOrEqual(width);
+    }
+  });
+
+  it("never cuts the pane number in a group that drops the session name", async () => {
+    for (let width = 18; width <= 34; width++) {
+      const lines = await render({
+        width,
+        sidebar: true,
+        columns: EXTRA_FIELDS,
+        groupBy: "session",
+        overrides: {
+          status: "idle",
+          attentionType: null,
+          pendingTool: null,
+          tmuxTarget: "ccmux:1.10",
+        },
+      });
+      const row = lines.find((l) => l.includes("Codex"))!;
+      expect(row, `${width} columns`).toMatch(/Codex *(…|1\.10)? *$/);
     }
   });
 

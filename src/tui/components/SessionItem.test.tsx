@@ -1349,6 +1349,8 @@ describe("abbreviateTarget", () => {
     expect(abbreviateTarget("ccmux:1.10", 5)).toBe(":1.10");
     expect(abbreviateTarget("ccmux:1.10", 4)).toBe("…");
     expect(abbreviateTarget("ccmux:1.10", 0)).toBe("");
+    expect(abbreviateTarget("1.10", 4)).toBe("1.10");
+    expect(abbreviateTarget("1.10", 3)).toBe("…");
   });
 
   it("cuts an emoji session name on a cluster, never mid-pair", () => {

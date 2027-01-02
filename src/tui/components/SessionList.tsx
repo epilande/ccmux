@@ -366,27 +366,27 @@ export const SessionList: Component<SessionListProps> = (props) => {
   });
 
   const sessionLines = (
-    session: EnrichedSession,
+    _: EnrichedSession,
     item: Extract<FlatItem, { type: "session" }>,
-  ) =>
-    1 +
-    (rowHasContent(session, rowLayout(session).row2) ? 1 : 0) +
-    promptBlock(session).length +
-    (props.sidebar &&
-    item.groupKey === NEEDS_YOU_GROUP_KEY &&
-    session.tmuxTarget &&
-    !drawsPaneTarget(
-      sizePaneCells(
-        rowLayout(session),
+  ) => {
+    // What the row itself is given: a PR badge takes room the pane cell needs.
+    const session = enriched(item);
+    const layout = rowLayout(session);
+    const bandTarget =
+      props.sidebar &&
+      item.groupKey === NEEDS_YOU_GROUP_KEY &&
+      session.tmuxTarget &&
+      !drawsPaneTarget(
+        sizePaneCells(layout, session, effectiveWidth(), true, props.iconStyle),
         session,
-        effectiveWidth(),
-        true,
-        props.iconStyle,
-      ),
-      session,
-    )
-      ? 1
-      : 0);
+      );
+    return (
+      1 +
+      (rowHasContent(session, layout.row2) ? 1 : 0) +
+      promptBlock(session).length +
+      (bandTarget ? 1 : 0)
+    );
+  };
 
   let initialScrollDone = false;
   let prevViewportHeight = 0;
