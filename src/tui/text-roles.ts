@@ -72,8 +72,19 @@ export function rowText(color: string, selected = false): string {
   return selected ? theme.text : quietOn(row());
 }
 
+/** The bar behind a menu's highlighted row, a list's, or a focused field's.
+ *  It is `border`, except where even `text` falls short of
+ *  {@link MIN_TEXT_CONTRAST} on that: there it is `base`, which stands apart
+ *  from `surface` too and is what a theme's text is made to read on. */
+export function menuHighlight(): string {
+  return contrastRatio(theme.text, theme.border) >= MIN_TEXT_CONTRAST
+    ? theme.border
+    : theme.base;
+}
+
 /** Secondary text in a menu, list or field drawn on `surface`, whose
- *  highlighted row is `border`: the same rule as {@link rowText}. */
+ *  highlighted row is {@link menuHighlight}: the same rule as
+ *  {@link rowText}. */
 export function menuHint(highlighted: boolean): string {
   return highlighted ? theme.text : quietOn(raised());
 }

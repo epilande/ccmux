@@ -2144,7 +2144,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
                       <Text
                         fg={
                           line.state === "removed"
-                            ? theme.subtext
+                            ? rowText(theme.subtext)
                             : resultColor(line.state)
                         }
                         flexGrow={1}

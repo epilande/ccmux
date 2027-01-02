@@ -3,7 +3,8 @@ import { testRender } from "@opentui/solid";
 import { RGBA, TextAttributes, type CapturedSpan } from "@opentui/core";
 import { ContextMenu } from "./components/ContextMenu";
 import { CommandPalette } from "./components/CommandPalette";
-import { DropdownTrigger } from "./components/DropdownField";
+import { DropdownOverlay, DropdownTrigger } from "./components/DropdownField";
+import { Header } from "./components/Header";
 import { SessionList } from "./components/SessionList";
 import { mockEnrichedSession } from "./components/test-helpers";
 import { TickContext } from "./store";
@@ -59,6 +60,11 @@ function expectReadable(span: CapturedSpan, at: string) {
   const { fg, ratio } = reads(span);
   if (fg !== theme.text)
     expect(ratio, at).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+}
+
+/** AA outright: on a menu's highlight bar even body text has to reach it. */
+function expectAA(span: CapturedSpan, at: string) {
+  expect(reads(span).ratio, at).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
 }
 
 /** At least its inactive counterpart's contrast. The highlight takes some
@@ -147,7 +153,7 @@ describe.each(BUILTIN_THEME_NAMES)("contrast in %s", (name) => {
     const on = spanOn("Attach", "enter");
     const off = spanOn("Copy", "ctrl-y");
     expectReadable(off, "hint");
-    expectReadable(on, "highlighted hint");
+    expectAA(on, "highlighted hint");
     expectNotDimmer(on, off, "hint");
   });
 
@@ -175,8 +181,10 @@ describe.each(BUILTIN_THEME_NAMES)("contrast in %s", (name) => {
     for (const [on, off] of [
       ["in-first", "in-second"],
       ["f1", "f2"],
-    ] as const)
+    ] as const) {
+      expectAA(spanOn("in-first", on), on);
       expectNotDimmer(spanOn("in-first", on), spanOn("in-second", off), on);
+    }
     expectReadable(spanOn("in-second", "in-second"), "section");
   });
 
@@ -196,7 +204,36 @@ describe.each(BUILTIN_THEME_NAMES)("contrast in %s", (name) => {
     const on = spanOn("on ", "▾");
     const off = spanOn("off", "▾");
     expectReadable(off, "arrow");
+    expectAA(on, "arrow");
+    expectAA(spanOn("on ", "on"), "value");
     expectNotDimmer(on, off, "arrow");
+  });
+
+  it("keeps a dropdown's highlighted option readable", async () => {
+    applyTheme(name);
+    await render(() => (
+      <DropdownOverlay
+        options={[{ label: "first" }, { label: "second" }]}
+        highlight={0}
+        selected={1}
+        left={0}
+        top={0}
+        maxWidth={30}
+        maxRows={5}
+        onSelect={() => {}}
+      />
+    ));
+    for (const cell of ["1", "first"]) expectAA(spanOn("first", cell), cell);
+  });
+
+  it("keeps the session count readable", async () => {
+    applyTheme(name);
+    await render(
+      () => <Header sessionCount={12} connectionState="connected" />,
+      30,
+      1,
+    );
+    expectReadable(spanOn("Sessions", "(12"), "count");
   });
 
   // `agentColorFor` gives a custom agent `overlay`.

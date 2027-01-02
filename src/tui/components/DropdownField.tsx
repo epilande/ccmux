@@ -3,7 +3,7 @@ import { createMemo, For } from "solid-js";
 import { MouseButton } from "@opentui/core";
 import { displayWidth, truncateText } from "../utils/format";
 import { theme } from "../theme";
-import { menuHint, menuText } from "../text-roles";
+import { menuHighlight, menuHint, menuText } from "../text-roles";
 import { Text } from "./Text";
 
 /**
@@ -69,7 +69,7 @@ export const DropdownTrigger: Component<DropdownTriggerProps> = (props) => (
     flexGrow={1}
     paddingLeft={1}
     paddingRight={1}
-    backgroundColor={props.focused ? theme.border : theme.surface}
+    backgroundColor={props.focused ? menuHighlight() : theme.surface}
     onMouseDown={(event) => {
       if (event.button === MouseButton.LEFT) props.onOpen();
     }}
@@ -164,7 +164,7 @@ export const DropdownOverlay: Component<DropdownOverlayProps> = (props) => {
               flexShrink={0}
               paddingLeft={1}
               backgroundColor={
-                index() === props.highlight ? theme.border : theme.surface
+                index() === props.highlight ? menuHighlight() : theme.surface
               }
               onMouseDown={(event) => {
                 if (event.button !== MouseButton.LEFT) return;

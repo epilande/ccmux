@@ -3,7 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import { MouseButton } from "@opentui/core";
 import type { PaletteMatch } from "../actions";
 import { theme } from "../theme";
-import { menuHint } from "../text-roles";
+import { menuHighlight, menuHint } from "../text-roles";
 import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { displayWidth, padStartWidth, truncateText } from "../utils/format";
 import { HighlightedText } from "./HighlightedText";
@@ -186,7 +186,7 @@ export const CommandPalette: Component<CommandPaletteProps> = (props) => {
                 flexShrink={0}
                 flexDirection="row"
                 backgroundColor={
-                  row.index === active() ? theme.border : theme.surface
+                  row.index === active() ? menuHighlight() : theme.surface
                 }
                 onMouseDown={(event) => {
                   if (event.button === MouseButton.LEFT)

@@ -1,5 +1,5 @@
 import { RGBA, TextAttributes } from "@opentui/core";
-import { theme } from "../theme";
+import { applyTheme, resetTheme, theme } from "../theme";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createSignal } from "solid-js";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
@@ -1317,6 +1317,41 @@ describe("Worktrees removal outcomes and cache", () => {
       expect(h.scanCalls()).toBe(2);
     });
   }
+  it("reads a removed line in a light theme, and leaves a failure red", async () => {
+    try {
+      applyTheme("catppuccin-latte");
+      const h = await mount({
+        cursor: row().path,
+        run: async () =>
+          Response.json(
+            runResult([
+              outcome(),
+              outcome({
+                path: "/repo/blocked",
+                removed: false,
+                error: "worktree became busy",
+                steps: [{ step: "recheck", ok: false, detail: "active agent" }],
+              }),
+            ]),
+          ),
+      });
+      await h.keys.pressKey("x");
+      await h.keys.pressKey("y");
+      await h.frame();
+      const fg = (text: string) =>
+        setup!
+          .captureSpans()
+          .lines.flatMap((line) => line.spans)
+          .findLast((span) => span.text.includes(text))
+          ?.fg.toInts();
+      const ints = (color: string) => RGBA.fromHex(color).toInts();
+      // `subtext` is 4.37:1 on Latte's own background.
+      expect(fg("removed with branch")).toEqual(ints(theme.text));
+      expect(fg("worktree became busy")).toEqual(ints(theme.red));
+    } finally {
+      resetTheme();
+    }
+  });
   it("keeps a removal in flight when a refresh's list lands under it", async () => {
     // `R`, then `x` `y` before the refreshed list answers: the list landing
     // mid-removal must not put the panel back on its list with the action
