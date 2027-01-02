@@ -13,6 +13,32 @@ import { BUILTIN_AGENTS } from "./agents";
 const HOST = "probe-host.local";
 
 describe("summaryFromPaneTitle", () => {
+  describe("antigravity", () => {
+    const antigravity = (title: string | null) =>
+      summaryFromPaneTitle("antigravity", title, "/tmp/probe-antigravity", HOST);
+
+    it("takes the summary after the app-name prefix", () => {
+      expect(
+        antigravity("Antigravity CLI · Fix remote-write validation"),
+      ).toBe("Fix remote-write validation");
+    });
+
+    it("reads the bare app name as no summary", () => {
+      expect(antigravity("Antigravity CLI")).toBeNull();
+    });
+
+    it("reads the prefix with no title after it as no summary", () => {
+      expect(antigravity("Antigravity CLI · ")).toBeNull();
+    });
+
+    it("reads a shell or hostname title as no summary", () => {
+      expect(
+        antigravity("(nuc) github.com: agy --conversation=abc"),
+      ).toBeNull();
+      expect(antigravity("probe-host.local")).toBeNull();
+    });
+  });
+
   describe("claude", () => {
     const claude = (title: string | null) =>
       summaryFromPaneTitle("claude", title, "/tmp/probe-claude", HOST);

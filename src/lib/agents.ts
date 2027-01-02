@@ -1317,6 +1317,12 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // The idle footer line also carries the model name right-aligned
     // ("? for shortcuts        Gemini 3.5 Flash (Medium)"), so no end anchor.
     readyPattern: /^\? for shortcuts\b/i,
+    // `Antigravity CLI · <title>` once a conversation has a title, or bare
+    // `Antigravity CLI` before one is assigned.
+    summaryTitle: {
+      match: /^Antigravity CLI\s*\u00B7\s*(.+)$/,
+      empty: [/^Antigravity CLI$/],
+    },
     hooks: { markerDir: MARKERS_DIR, type: "antigravity" },
   },
   {
