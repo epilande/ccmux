@@ -1258,7 +1258,13 @@ export function sizePaneCells(
   const fit = (row: ResolvedRow, rowIndex: 1 | 2): ResolvedRow => {
     const cells = [...row.left, ...row.right];
     if (!cells.some((e) => e.field === "pane")) return row;
-    const room = rowRoom(cols, rowIndex, session, width, sidebar, iconStyle);
+    // Each text cell after the first takes a gap `rowRoom` doesn't count.
+    const textCells = cells.filter(
+      (e) => e.field === "project" || isFreeText(e.field),
+    ).length;
+    const room =
+      rowRoom(cols, rowIndex, session, width, sidebar, iconStyle) -
+      Math.max(0, textCells - 1);
     if (room >= 0) return row;
     const agent = cells.find((e) => e.field === "agent" && e.mode !== "short");
     const spare = agent
@@ -1334,8 +1340,9 @@ function targetSuffix(target: string): string {
 
 /**
  * Whether a row laid out as `cols` (already through {@link sizePaneCells})
- * shows which pane the session is in, so the band's extra target line would
- * only repeat it.
+ * shows its whole target, so the band's extra target line would only repeat
+ * it. A shortened one doesn't count: `my-~:1.5` could be either of two
+ * sessions.
  */
 export function drawsPaneTarget(
   cols: ResolvedColumns,
@@ -1343,14 +1350,13 @@ export function drawsPaneTarget(
 ): boolean {
   const target = session.tmuxTarget;
   if (!target) return false;
-  const suffix = targetSuffix(target);
   return [
     ...cols.row1.left,
     ...cols.row1.right,
     ...cols.row2.left,
     ...cols.row2.right,
   ].some(
-    (e) => e.field === "pane" && displayWidth(suffix) <= entryRightWidth(e),
+    (e) => e.field === "pane" && displayWidth(target) <= entryRightWidth(e),
   );
 }
 

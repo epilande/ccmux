@@ -653,11 +653,13 @@ const FieldCell: Component<{
                 {fitted().prefix}
               </Text>
             </Show>
-            <Text fg={dimColor(ctx, theme.text)} wrapMode="none">
-              <Bold when={ctx.selected || !!ctx.isActiveSession}>
-                {fitted().dirname}
-              </Bold>
-            </Text>
+            <Show when={fitted().dirname}>
+              <Text fg={dimColor(ctx, theme.text)} wrapMode="none">
+                <Bold when={ctx.selected || !!ctx.isActiveSession}>
+                  {fitted().dirname}
+                </Bold>
+              </Text>
+            </Show>
           </Show>
           <Show when={ctx.session.gitBranch}>
             {(branch: () => string) => (

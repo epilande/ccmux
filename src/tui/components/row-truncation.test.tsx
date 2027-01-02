@@ -210,6 +210,26 @@ describe("row truncation", () => {
     }
   });
 
+  it("never cuts the pane number on a crowded, scrolling picker row", async () => {
+    for (const preview of [false, true]) {
+      for (let width = 34; width <= 90; width++) {
+        const lines = await render({
+          width,
+          preview,
+          filler: 12,
+          overrides: {
+            tmuxTarget: "ccmux:1.10",
+            pendingTool: "AskUserQuestion",
+            branchPRs: [{ id: "351", href: "https://example.com/351" }],
+          },
+        });
+        const row = lines.find((l) => l.includes("■"))!;
+        const at = `${width} columns, preview ${preview}: ${row}`;
+        expect(row, at).not.toMatch(/:1(?!\.10)/);
+      }
+    }
+  });
+
   it("marks a fixed cell's cut", async () => {
     const lines = await render({
       width: 140,
@@ -254,6 +274,20 @@ describe("the band's target line in the sidebar", () => {
       expect(lines[row + 1]).toContain("Sync");
       expect(lines[row + 2]).toContain("notes (1)");
     }
+  });
+
+  it("stays when the pane cell shortens the session name", async () => {
+    const lines = await render({
+      width: 30,
+      sidebar: true,
+      columns: EXTRA_FIELDS,
+      overrides: { tmuxTarget: "my-long-api:1.5" },
+      filler: 1,
+    });
+    const row = lines.findIndex((l) => l.includes("■"));
+    expect(lines[row]).toContain("~:1.5");
+    expect(lines[row + 2]).toContain("my-long-api:1.5");
+    expect(lines[row + 3]).toContain("notes (1)");
   });
 
   it("comes back when the rail has no room for the pane cell", async () => {
