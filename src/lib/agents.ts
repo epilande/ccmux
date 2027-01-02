@@ -1241,7 +1241,12 @@ export const BUILTIN_AGENTS: AgentDef[] = [
     // bare `agy ...`, and a bare-word pattern would false-positive on `agy`
     // appearing as an argument. Must not match the desktop IDE launcher
     // (.../Antigravity.app/Contents/Resources/app/bin/antigravity).
-    commandPatterns: [/\/agy(?:\s|$)/i],
+    // Homebrew Cask's `agy` wrapper execs
+    // `.../Caskroom/antigravity-cli/<ver>/antigravity`.
+    commandPatterns: [
+      /\/agy(?:\s|$)/i,
+      /\/antigravity-cli\/[^/]+\/antigravity(?:\s|$)/i,
+    ],
     versionCommand: "agy --version",
     terminalRules: [
       {

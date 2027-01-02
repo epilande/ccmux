@@ -16,6 +16,8 @@ describe("findAgentForProcess", () => {
       "/Users/x/.local/bin/agy",
       "agy -c",
       "agy --conversation abc",
+      "/opt/homebrew/Caskroom/antigravity-cli/1.6.1,5833254750781440/antigravity",
+      "/home/linuxbrew/.linuxbrew/Caskroom/antigravity-cli/1.6.1,5833254750781440/antigravity --conversation abc",
     ]) {
       expect(findAgentForProcess(command, BUILTIN_AGENTS)?.name).toBe(
         "antigravity",
