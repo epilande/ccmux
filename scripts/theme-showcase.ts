@@ -156,6 +156,51 @@ const RENDER_ARGS = [
   "--hide-cursor",
 ];
 
+/**
+ * Give every cell without a background an explicit BACKDROP one. thrall nudges
+ * low-contrast text over its theme background toward a readable color, which
+ * would repaint the very theme colors we are showcasing; it leaves text on an
+ * explicit background alone.
+ */
+function pinBackground(ansi: string): string {
+  const bg = `48;2;${hexRgb(BACKDROP).join(";")}`;
+  return ansi
+    .split("\r\n")
+    .map(
+      (line) =>
+        `\x1b[${bg}m` +
+        line.replace(/\x1b\[([\d;]*)m/g, (_, params: string) => {
+          // Match whole 38/48 colors first so an RGB part is never read as a code.
+          const pinned = (params || "0").replace(
+            /[34]8;(?:2;\d+;\d+;\d+|5;\d+)|\d+/g,
+            (code) => (code === "0" ? `0;${bg}` : code === "49" ? bg : code),
+          );
+          return `\x1b[${pinned}m`;
+        }),
+    )
+    .join("\r\n");
+}
+
+/** Render a screen of ANSI text to a PNG. */
+async function render(ansi: string, rows: number, out: string): Promise<void> {
+  await run(
+    [
+      "thrall",
+      "save",
+      "--input",
+      "-",
+      "--out",
+      out,
+      "--cols",
+      String(COLS),
+      "--rows",
+      String(rows),
+      ...RENDER_ARGS,
+    ],
+    new TextEncoder().encode(pinBackground(ansi)),
+  );
+}
+
 // A window frame would shift every pixel the crop math relies on.
 const { THRALL_FRAME: _frame, ...childEnv } = process.env;
 
@@ -233,15 +278,16 @@ async function capture(
     ]);
     let screen = "";
     let quietSince = Date.now();
-    while (Date.now() < deadline && Date.now() - quietSince < SETTLE_MS) {
-      const next = await run(["thrall", "show", session, "--cells"]);
+    do {
+      const next = await run(["thrall", "show", session, "--ansi"]);
       if (next !== screen) {
         screen = next;
         quietSince = Date.now();
       }
       await Bun.sleep(100);
-    }
-    await run(["thrall", "save", session, "--out", out, ...RENDER_ARGS]);
+    } while (Date.now() < deadline && Date.now() - quietSince < SETTLE_MS);
+    // Only the rows: a line break after the last one would scroll the first away.
+    await render(screen.split("\r\n").slice(0, ROWS).join("\r\n"), ROWS, out);
   } finally {
     stopActiveSession();
   }
@@ -375,22 +421,7 @@ async function main(): Promise<void> {
     const label = `${title(name)}${light ? "  (light)" : ""}`;
     const banner = `\x1b[1;38;2;${r};${g};${b}m  ${label}\x1b[0m`;
     const lbl = join(work, `lbl-${name}.png`);
-    await run(
-      [
-        "thrall",
-        "save",
-        "--input",
-        "-",
-        "--out",
-        lbl,
-        "--cols",
-        String(COLS),
-        "--rows",
-        "1",
-        ...RENDER_ARGS,
-      ],
-      new TextEncoder().encode(banner),
-    );
+    await render(banner, 1, lbl);
     const lblc = join(work, `lblc-${name}.png`);
     await run([
       "magick",
