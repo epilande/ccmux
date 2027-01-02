@@ -4,6 +4,7 @@ import { useSharedTerminalDimensions } from "../utils/use-shared-dimensions";
 import { MouseButton } from "@opentui/core";
 import { truncateText } from "../utils/format";
 import { theme } from "../theme";
+import { menuHint } from "../text-roles";
 import { Text } from "./Text";
 
 export interface ContextMenuItem {
@@ -202,7 +203,7 @@ export const ContextMenu: Component<ContextMenuProps> = (props) => {
             <box flexGrow={1}>
               <Text fg={item.color}>{fittedLabel(item.label, item.hint)}</Text>
             </box>
-            <Text fg={theme.overlay}>{item.hint}</Text>
+            <Text fg={menuHint(isActive(item))}>{item.hint}</Text>
           </box>
         )}
       </For>

@@ -33,7 +33,7 @@ import { useKeyboard, useRenderer } from "@opentui/solid";
 
 import type { KeyEvent, MouseEvent, ScrollBoxRenderable } from "@opentui/core";
 
-import { MouseButton } from "@opentui/core";
+import { MouseButton, TextAttributes } from "@opentui/core";
 
 import { basename, resolve, sep } from "node:path";
 
@@ -111,6 +111,7 @@ import {
 import { getStatusColor } from "./StatusBadge";
 
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import { Text } from "./Text";
 
 /** Where the `/worktrees` read is. It knows nothing about removal. */
@@ -1891,12 +1892,19 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
           {active() ? "▎" : " "}
         </Text>
         <Text
-          fg={theme.overlay}
+          fg={
+            marks().has(entry.key)
+              ? theme.text
+              : rowText(theme.overlay, selected())
+          }
+          attributes={
+            marks().has(entry.key) ? TextAttributes.BOLD : TextAttributes.NONE
+          }
           wrapMode="none"
           flexShrink={0}
         >{`${marks().has(entry.key) ? "✓" : index() <= 9 ? index() : " "} `}</Text>
         <Text
-          fg={getStatusColor(status(), null)}
+          fg={rowText(getStatusColor(status(), null), selected())}
           wrapMode="none"
           flexShrink={0}
         >
@@ -1922,7 +1930,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             {fitName(entry, layout().name)}
           </Text>
           <Show when={layout().branch}>
-            <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
+            <Text fg={rowText(theme.subtext, selected())} wrapMode="none" flexShrink={0}>
               {" ".repeat(BRANCH_GAP) +
                 truncateText(branchText(entry), layout().branch)}
             </Text>
@@ -1935,7 +1943,11 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             </Text>
             <For each={layout().facts}>
               {(segment) => (
-                <Text fg={segment.fg} wrapMode="none" flexShrink={0}>
+                <Text
+                  fg={rowText(segment.fg, selected())}
+                  wrapMode="none"
+                  flexShrink={0}
+                >
                   {segment.text}
                 </Text>
               )}
@@ -1944,7 +1956,7 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             {/* An empty text still takes a column, which a full line of
                 facts has none to give. */}
             <Show when={layout().agents}>
-              <Text fg={theme.subtext} wrapMode="none" flexShrink={0}>
+              <Text fg={rowText(theme.subtext, selected())} wrapMode="none" flexShrink={0}>
                 {layout().agents}
               </Text>
             </Show>
@@ -1972,18 +1984,20 @@ export const WorktreesPanel: Component<WorktreesPanelProps> = (props) => {
             flexShrink={0}
             paddingLeft={BRANCH_GAP}
           >
-            <Text fg={theme.subtext}>
+            <Text fg={rowText(theme.subtext, selected())}>
               {truncateText(branchText(entry), columns().branch)}
             </Text>
           </box>
         </Show>
         <box width={FACTS_GAP} flexShrink={0} />
         <For each={facts()}>
-          {(segment) => <Text fg={segment.fg}>{segment.text}</Text>}
+          {(segment) => (
+            <Text fg={rowText(segment.fg, selected())}>{segment.text}</Text>
+          )}
         </For>
         <box flexGrow={1} />
         <Show when={columns().agents}>
-          <Text fg={theme.subtext}>
+          <Text fg={rowText(theme.subtext, selected())}>
             {padStartWidth(
               truncateText(agentsText(entry), columns().agents),
               columns().agents,

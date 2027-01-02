@@ -5,6 +5,7 @@ import type { StatusMode } from "../../lib/preferences";
 import { getBackgroundIcon } from "../../lib/icons";
 import { getStatusColor } from "./StatusBadge";
 import { theme } from "../theme";
+import { rowText } from "../text-roles";
 import { Text } from "./Text";
 
 interface BackgroundStatusBadgeProps {
@@ -13,6 +14,7 @@ interface BackgroundStatusBadgeProps {
   iconStyle?: IconStyle;
   mode?: StatusMode;
   dimmed?: boolean;
+  selected?: boolean;
 }
 
 /**
@@ -35,7 +37,10 @@ export const BackgroundStatusBadge: Component<BackgroundStatusBadgeProps> = (
     return `${icon()} ${mode === "short" ? text.slice(0, 4) : text.padEnd(7)}`;
   };
   return (
-    <Text fg={props.dimmed ? theme.border : color()} wrapMode="none">
+    <Text
+      fg={props.dimmed ? theme.border : rowText(color(), props.selected)}
+      wrapMode="none"
+    >
       {label()}
     </Text>
   );

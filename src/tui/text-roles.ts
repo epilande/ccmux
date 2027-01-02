@@ -59,6 +59,26 @@ const row = () => theme.base;
 const raised = () => theme.surface;
 
 /**
+ * A list row's text color, given the token it was written with. Quiet text
+ * (`overlay` or `subtext`) is as dim as it can be while still reading at
+ * {@link MIN_TEXT_CONTRAST}; every other color is returned as is.
+ *
+ * On the selected row quiet text takes `text`. The highlight behind it costs
+ * every token some contrast, so keeping the same token made the row under the
+ * cursor the hardest one to read.
+ */
+export function rowText(color: string, selected = false): string {
+  if (color !== theme.overlay && color !== theme.subtext) return color;
+  return selected ? theme.text : quietOn(row());
+}
+
+/** Secondary text in a menu, list or field drawn on `surface`, whose
+ *  highlighted row is `border`: the same rule as {@link rowText}. */
+export function menuHint(highlighted: boolean): string {
+  return highlighted ? theme.text : quietOn(raised());
+}
+
+/**
  * The text group rename draws, each with the background it sits on. A test
  * holds every role to AA in each built-in theme.
  */
@@ -66,7 +86,7 @@ export const TEXT_ROLES = {
   /** A renamed or merged header's `from x` / `N sources` marker. */
   groupMarker: { fg: () => quietOn(row()), bg: row },
   /** The same marker on the selected header. */
-  groupMarkerSelected: { fg: () => quietOn(raised()), bg: raised },
+  groupMarkerSelected: { fg: () => theme.text, bg: raised },
   /** The group preview's `renamed from` / `N sources:` line. */
   groupSources: { fg: () => quietOn(row()), bg: row },
   /** The rename prompt's `Rename … to:` words and its placeholder. */

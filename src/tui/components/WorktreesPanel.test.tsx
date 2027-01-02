@@ -1,3 +1,5 @@
+import { RGBA, TextAttributes } from "@opentui/core";
+import { theme } from "../theme";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createSignal } from "solid-js";
 import type { RepoFactsResponse } from "../../daemon/repo-facts";
@@ -115,6 +117,17 @@ function candidate(overrides: Partial<PruneCandidate> = {}): PruneCandidate {
     sessions: [],
     ...overrides,
   };
+}
+
+/** A mark is the row's only sign that it is picked: body text and bold, so it
+ *  out-reads the number it replaces in every theme. */
+function expectBrightestMark() {
+  const mark = setup!
+    .captureSpans()
+    .lines.flatMap((line) => line.spans)
+    .find((span) => span.text.includes("✓"))!;
+  expect(mark.fg.toInts()).toEqual(RGBA.fromHex(theme.text).toInts());
+  expect(mark.attributes & TextAttributes.BOLD).toBeTruthy();
 }
 
 describe("worktreeHoldsPath", () => {
@@ -532,6 +545,10 @@ describe("Worktrees view", () => {
     const h = await mount({ cursor: row().path });
     await h.keys.pressKey(" ");
     expect(await h.frame()).toContain(" ✓");
+    expectBrightestMark();
+    await h.keys.pressKey("j");
+    await h.frame();
+    expectBrightestMark();
     await h.keys.pressKey("A");
     expect(await h.frame()).toContain(" 2");
   });
